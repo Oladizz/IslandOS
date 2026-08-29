@@ -30,7 +30,7 @@ jobs:
     - name: Build C# UI (EXE)
       run: |
         cd IslandOS.UI
-        dotnet publish -c Release -r win-x64 --self-contained -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o publish
+        dotnet publish -c Release -r win-x64 -p:Platform=x64 --self-contained -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o publish
 
     - name: Package App
       run: |
