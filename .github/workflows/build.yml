@@ -33,11 +33,11 @@ jobs:
     - name: Restore NuGet Packages
       run: |
         cd IslandOS.UI
-        dotnet restore -r win-x64
+        dotnet restore -p:Platform=x64
 
     - name: Build Standalone Windows App
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
 
     - name: Bundle Standalone Executable and Runtime
       run: |
