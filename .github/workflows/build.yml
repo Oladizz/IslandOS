@@ -37,12 +37,12 @@ jobs:
 
     - name: Build Standalone Windows App
       run: |
-        dotnet publish IslandOS.UI\IslandOS.UI.csproj -c Release -r win-x64 --self-contained -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o publish\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
 
     - name: Bundle Standalone Executable and Runtime
       run: |
         mkdir IslandOS-Release
-        copy publish\* IslandOS-Release\
+        copy IslandOS.UI\publish\* IslandOS-Release\
         copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
         
     - name: Generate Runtime Config
