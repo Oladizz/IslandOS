@@ -24,34 +24,36 @@
                         <Ellipse Width="4" Height="4" Fill="#F5A623" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="140,-6,0,0"/>
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="16">
-                            <!-- Inactive Spotify -->
-                            <FontIcon Glyph="&#xE189;" FontSize="16" Foreground="#1DB954" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <!-- Spotify Tab Icon -->
+                            <Border x:Name="SpotifyTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" Tag="Media">
+                                <FontIcon Glyph="&#xE189;" FontSize="16" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
                             
-                            <!-- Active Calendar Pill -->
-                            <Border Background="#26FFFFFF" CornerRadius="16" Padding="14,8">
+                            <!-- Calendar Tab Icon -->
+                            <Border x:Name="CalendarTab" Background="#26FFFFFF" CornerRadius="16" Padding="14,8" PointerPressed="Tab_PointerPressed" Tag="Calendar">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE787;" FontSize="14" Foreground="White"/>
                                     <TextBlock Text="Calendar" Foreground="White" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Border>
 
-                            <!-- Inactive Tasks Icon -->
-                            <Border Background="#1A1A1A" CornerRadius="12" Width="36" Height="32">
+                            <!-- Tasks Tab Icon -->
+                            <Border x:Name="TasksTab" Background="#1A1A1A" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" Tag="Tasks">
                                 <FontIcon Glyph="&#xE73A;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             
-                            <!-- Inactive Clipboard Icon -->
-                            <Border Background="#1A1A1A" CornerRadius="12" Width="36" Height="32">
+                            <!-- Clipboard Tab Icon -->
+                            <Border x:Name="ClipboardTab" Background="#1A1A1A" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" Tag="Clipboard">
                                 <FontIcon Glyph="&#xE77F;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             
-                            <!-- Inactive Shelf Icon -->
-                            <Border Background="#1A1A1A" CornerRadius="12" Width="36" Height="32">
+                            <!-- Shelf Tab Icon -->
+                            <Border x:Name="ShelfTab" Background="#1A1A1A" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" Tag="Shelf">
                                 <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             
-                            <!-- Inactive Pomodoro Icon -->
-                            <Border Background="#1A1A1A" CornerRadius="12" Width="36" Height="32">
+                            <!-- Pomodoro Tab Icon -->
+                            <Border x:Name="PomodoroTab" Background="#1A1A1A" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" Tag="Pomodoro">
                                 <FontIcon Glyph="&#xE916;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                         </StackPanel>
