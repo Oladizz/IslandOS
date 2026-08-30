@@ -42,7 +42,8 @@ jobs:
     - name: Package App
       run: |
         mkdir IslandOS-Release
-        copy IslandOS.UI\publish\IslandOS.UI.exe IslandOS-Release\
+        copy IslandOS.UI\publish\IslandOS.exe IslandOS-Release\
+        copy IslandOS.UI\publish\IslandOS.exe IslandOS-Release\IslandOS.UI.exe
         copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
         if (Test-Path IslandOS.UI\publish\*.dll) { copy IslandOS.UI\publish\*.dll IslandOS-Release\ }
         if (Test-Path IslandOS.UI\publish\*.pri) { copy IslandOS.UI\publish\*.pri IslandOS-Release\ }
