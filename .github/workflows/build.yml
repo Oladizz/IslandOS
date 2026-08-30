@@ -12,6 +12,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Setup MSBuild
+      uses: microsoft/setup-msbuild@v2
+
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
@@ -27,16 +30,41 @@ jobs:
         cd IslandOS.Core
         cargo build --release
 
-    - name: Publish Complete Standalone Package
+    - name: Restore NuGet Packages
       run: |
         cd IslandOS.UI
-        dotnet publish -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:UseRidGraph=true -o ../IslandOS-Release
+        dotnet restore -r win-x64
 
-    - name: Copy Rust Core DLL into App Folder
+    - name: Build Standalone Windows App
       run: |
-        copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
 
-    - name: Upload Finished Standalone App
+    - name: Bundle Standalone Executable and Runtime
+      run: |
+        mkdir IslandOS-Release
+        copy IslandOS.UI\publish\* IslandOS-Release\
+        copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
+        
+    - name: Generate Runtime Config
+      run: |
+        $config = @{
+          runtimeOptions = @{
+            tfm = "net8.0"
+            frameworks = @(
+              @{
+                name = "Microsoft.NETCore.App"
+                version = "8.0.0"
+              },
+              @{
+                name = "Microsoft.WindowsDesktop.App"
+                version = "8.0.0"
+              }
+            )
+          }
+        } | ConvertTo-Json -Depth 5
+        Set-Content -Path "IslandOS-Release\IslandOS.runtimeconfig.json" -Value $config
+
+    - name: Upload Standalone App
       uses: actions/upload-artifact@v4
       with:
         name: IslandOS-Windows-App
