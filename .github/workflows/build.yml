@@ -64,7 +64,18 @@ jobs:
         } | ConvertTo-Json -Depth 5
         Set-Content -Path "IslandOS-Release\IslandOS.runtimeconfig.json" -Value $config
 
-    - name: Upload Standalone App
+    - name: Build Setup Wizard (Inno Setup)
+      uses: Minionguyjpro/Inno-Setup-Action@v1.2.2
+      with:
+        path: installer.iss
+
+    - name: Upload Setup Wizard (.exe)
+      uses: actions/upload-artifact@v4
+      with:
+        name: IslandOS-Installer-Setup
+        path: IslandOS-Installer\IslandOS-Setup.exe
+
+    - name: Upload Standalone App (.zip)
       uses: actions/upload-artifact@v4
       with:
         name: IslandOS-Windows-App
