@@ -12,6 +12,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Setup MSBuild
+      uses: microsoft/setup-msbuild@v2
+
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
@@ -27,16 +30,25 @@ jobs:
         cd IslandOS.Core
         cargo build --release
 
-    - name: Publish 100% Standalone Executable
+    - name: Restore NuGet Packages
       run: |
         cd IslandOS.UI
-        dotnet publish -c Release -r win-x64 -p:Platform=x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -o ../IslandOS-Release
+        dotnet restore -r win-x64
 
-    - name: Copy Rust Core DLL into App Folder
+    - name: Build and Publish Self-Contained App (EXE)
       run: |
-        copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
 
-    - name: Upload Finished Standalone App
+    - name: Package App
+      run: |
+        mkdir IslandOS-Release
+        copy IslandOS.UI\publish\IslandOS.exe IslandOS-Release\
+        copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
+        if (Test-Path IslandOS.UI\publish\*.dll) { copy IslandOS.UI\publish\*.dll IslandOS-Release\ }
+        if (Test-Path IslandOS.UI\publish\*.pri) { copy IslandOS.UI\publish\*.pri IslandOS-Release\ }
+        if (Test-Path IslandOS.UI\publish\*.winmd) { copy IslandOS.UI\publish\*.winmd IslandOS-Release\ }
+
+    - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
         name: IslandOS-Windows-App
