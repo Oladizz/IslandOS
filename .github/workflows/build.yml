@@ -37,7 +37,7 @@ jobs:
 
     - name: Build and Publish Self-Contained App (EXE)
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:UseRidGraph=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
 
     - name: Package App
       run: |
