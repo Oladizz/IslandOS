@@ -1,4 +1,5 @@
-; IslandOS Inno Setup Script
+; IslandOS Inno Setup Script — One-Click Installer
+; No .NET or runtime prerequisites required.
 
 #define MyAppName "IslandOS"
 #define MyAppVersion "1.0.0"
@@ -16,6 +17,8 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
+DisableDirPage=yes
+DisableReadyPage=yes
 OutputDir=IslandOS-Installer
 OutputBaseFilename=IslandOS-Setup
 Compression=lzma2/max
@@ -23,12 +26,14 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+UninstallDisplayIcon={app}\{#MyAppExeName}
+CloseApplications=force
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checked
 Name: "startupicon"; Description: "Start IslandOS when Windows boots"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
@@ -41,3 +46,6 @@ Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: st
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: filesandirs; Name: "{app}"
