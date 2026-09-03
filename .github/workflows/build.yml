@@ -53,6 +53,24 @@ jobs:
         # Copy the Rust core DLL alongside the exe
         Copy-Item IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\ -Force
         # List contents for debugging
+
+    - name: Test Run App
+      shell: powershell
+      run: |
+        Write-Host "Starting IslandOS.exe..."
+        $process = Start-Process -FilePath "IslandOS-Release\IslandOS.exe" -PassThru -NoNewWindow
+        Start-Sleep -Seconds 10
+        if ($process.HasExited) {
+            Write-Host "App crashed with exit code: $($process.ExitCode)"
+            if (Test-Path "$env:APPDATA\IslandOS\islandos.log") {
+                Write-Host "--- islandos.log ---"
+                Get-Content "$env:APPDATA\IslandOS\islandos.log"
+            }
+            exit 1
+        } else {
+            Write-Host "App is running successfully! It did not crash."
+            Stop-Process -Id $process.Id -Force
+        }
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length
 
