@@ -37,7 +37,7 @@ jobs:
 
     - name: Publish Self-Contained Windows App
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:PublishReadyToRun=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:PublishDir=publish\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
 
     - name: Bundle Release Package
       run: |
