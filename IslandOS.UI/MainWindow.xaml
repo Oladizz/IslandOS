@@ -150,9 +150,9 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="0:00" Foreground="#8C8C8C" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                        <Slider Grid.Column="1" VerticalAlignment="Center" IsEnabled="False" Maximum="100" Value="25" Foreground="White" Background="#333333"/>
-                        <TextBlock Grid.Column="2" Text="0:00" Foreground="#8C8C8C" FontSize="14" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        <TextBlock x:Name="MediaPositionText" Text="0:00" Foreground="#8C8C8C" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <Slider x:Name="MediaProgressSlider" Grid.Column="1" VerticalAlignment="Center" IsEnabled="False" Maximum="100" Value="0" Foreground="White" Background="#333333"/>
+                        <TextBlock x:Name="MediaDurationText" Grid.Column="2" Text="0:00" Foreground="#8C8C8C" FontSize="14" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </Grid>
                     
                     <Grid>
@@ -182,7 +182,7 @@
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Spacing="6" VerticalAlignment="Center">
                 <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Padding="0,16,0,0">
                     <Grid Margin="0,0,0,16">
-                        <TextBlock Text="THURSDAY, 27 AUGUST" Foreground="White" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="White" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                             <Button Content="&lt;" Background="Transparent" BorderThickness="0" Foreground="White" Padding="8,4"/>
                             <TextBlock Text="Today" Foreground="White" FontSize="14" VerticalAlignment="Center"/>
@@ -190,62 +190,32 @@
                         </StackPanel>
                     </Grid>
                     
-                    <StackPanel Spacing="8" Margin="-12,0">
-                        <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,0">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Rectangle Width="4" Height="16" Fill="#1DB954" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="Marta's birthday" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="2" Text="All day" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
-                            </Grid>
-                        </Border>
-                        
-                        <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,0">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Rectangle Width="4" Height="16" Fill="#4285F4" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="Design review: the notch panel" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12">
-                                    <Border Background="#333333" CornerRadius="12" Padding="8,4">
-                                        <StackPanel Orientation="Horizontal" Spacing="4">
-                                            <FontIcon Glyph="&#xE71A;" FontSize="12" Foreground="White"/>
-                                            <TextBlock Text="Meet" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                    <ListView x:Name="CalendarListView" MaxHeight="260" SelectionMode="None" Margin="-12,0">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,4">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Rectangle Width="4" Height="16" Fill="{Binding ColorBrush}" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12">
+                                            <Border Background="#333333" CornerRadius="12" Padding="8,4" Visibility="{Binding TagVisibility}">
+                                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                                    <FontIcon Glyph="&#xE71A;" FontSize="12" Foreground="White"/>
+                                                    <TextBlock Text="{Binding TagText}" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <TextBlock Text="{Binding TimeText}" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                    </Border>
-                                    <TextBlock Text="18:37" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-                        
-                        <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,0" BorderBrush="#4285F4" BorderThickness="1">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Rectangle Width="4" Height="16" Fill="#4285F4" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="Onboarding walkthrough with Ana" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12">
-                                    <Border Background="#333333" CornerRadius="12" Padding="8,4">
-                                        <StackPanel Orientation="Horizontal" Spacing="4">
-                                            <FontIcon Glyph="&#xE71A;" FontSize="12" Foreground="White"/>
-                                            <TextBlock Text="Zoom" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <TextBlock Text="49m left" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-                    </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </StackPanel>
 
                 <!-- 3. TASKS PANEL -->

@@ -51,6 +51,7 @@ namespace IslandOS.UI
         // Tasks & Clipboard
         private System.Collections.ObjectModel.ObservableCollection<TaskItem> _tasksList = new System.Collections.ObjectModel.ObservableCollection<TaskItem>();
         private System.Collections.ObjectModel.ObservableCollection<ClipboardItem> _clipboardHistory = new System.Collections.ObjectModel.ObservableCollection<ClipboardItem>();
+        private System.Collections.ObjectModel.ObservableCollection<CalendarEventItem> _calendarList = new System.Collections.ObjectModel.ObservableCollection<CalendarEventItem>();
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
@@ -94,11 +95,13 @@ namespace IslandOS.UI
                 StartAudioWaveform();
                 LoadShelf();
                 LoadSettings();
+                LoadCalendarEvents();
                 SetupMediaSync();
                 SetupClipboardManager();
                 
                 TasksListView.ItemsSource = _tasksList;
                 ClipboardListView.ItemsSource = _clipboardHistory;
+                CalendarListView.ItemsSource = _calendarList;
             }
             catch (Exception ex)
             {
@@ -184,8 +187,13 @@ namespace IslandOS.UI
                 {
                     _smtcManager.CurrentSessionChanged += SmtcManager_CurrentSessionChanged;
                     var session = _smtcManager.GetCurrentSession();
-                    if (session != null) session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
+                    if (session != null)
+                    {
+                        session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
+                        session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => UpdateTimeline(session));
+                    }
                     UpdateMedia(session);
+                    UpdateTimeline(session);
                 }
             }
             catch {}
@@ -194,8 +202,15 @@ namespace IslandOS.UI
         private void SmtcManager_CurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
         {
             var session = sender.GetCurrentSession();
-            if (session != null) session.PlaybackInfoChanged += (s, e) => DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
-            DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
+            if (session != null)
+            {
+                session.PlaybackInfoChanged += (s, e) => DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
+                session.TimelinePropertiesChanged += (s, e) => DispatcherQueue.TryEnqueue(() => UpdateTimeline(session));
+            }
+            DispatcherQueue.TryEnqueue(() => {
+                UpdateMedia(session);
+                UpdateTimeline(session);
+            });
         }
 
         private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
@@ -247,6 +262,26 @@ namespace IslandOS.UI
                         var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
                         await bitmap.SetSourceAsync(stream);
                         AlbumArtImage.Source = bitmap;
+                    });
+                }
+            }
+            catch {}
+        }
+        
+        private void UpdateTimeline(GlobalSystemMediaTransportControlsSession session)
+        {
+            if (session == null) return;
+            try
+            {
+                var timeline = session.GetTimelineProperties();
+                if (timeline != null)
+                {
+                    DispatcherQueue.TryEnqueue(() => {
+                        MediaProgressSlider.Maximum = timeline.EndTime.TotalSeconds;
+                        MediaProgressSlider.Value = timeline.Position.TotalSeconds;
+                        
+                        MediaPositionText.Text = $"{(int)timeline.Position.TotalMinutes}:{timeline.Position.Seconds:D2}";
+                        MediaDurationText.Text = $"{(int)timeline.EndTime.TotalMinutes}:{timeline.EndTime.Seconds:D2}";
                     });
                 }
             }
@@ -755,6 +790,48 @@ namespace IslandOS.UI
             }
         }
 
+        private async void LoadCalendarEvents()
+        {
+            try
+            {
+                var store = await Windows.ApplicationModel.Appointments.AppointmentManager.RequestStoreAsync(Windows.ApplicationModel.Appointments.AppointmentStoreAccessType.AllCalendarsReadOnly);
+                var appts = await store.FindAppointmentsAsync(DateTime.Now.Date, TimeSpan.FromDays(1));
+                
+                DispatcherQueue.TryEnqueue(() => {
+                    CalendarDateText.Text = DateTime.Now.ToString("dddd, d MMMM").ToUpper();
+                    _calendarList.Clear();
+                    foreach (var a in appts)
+                    {
+                        string tag = "";
+                        if (a.Location.Contains("zoom", StringComparison.OrdinalIgnoreCase) || (a.Details != null && a.Details.Contains("zoom", StringComparison.OrdinalIgnoreCase))) tag = "Zoom";
+                        else if (a.Location.Contains("meet", StringComparison.OrdinalIgnoreCase) || (a.Details != null && a.Details.Contains("meet", StringComparison.OrdinalIgnoreCase))) tag = "Meet";
+                        else if (a.Location.Contains("teams", StringComparison.OrdinalIgnoreCase) || (a.Details != null && a.Details.Contains("teams", StringComparison.OrdinalIgnoreCase))) tag = "Teams";
+                        
+                        _calendarList.Add(new CalendarEventItem {
+                            Title = a.Subject,
+                            TimeText = a.AllDay ? "All day" : a.StartTime.ToString("HH:mm"),
+                            ColorBrush = new SolidColorBrush(Microsoft.UI.Colors.Blue),
+                            TagText = tag
+                        });
+                    }
+                    if (_calendarList.Count == 0)
+                    {
+                        _calendarList.Add(new CalendarEventItem { Title = "No events for today", TimeText = "", ColorBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray) });
+                    }
+                });
+            }
+            catch
+            {
+                // Fallback for unpackaged apps without capability
+                DispatcherQueue.TryEnqueue(() => {
+                    _calendarList.Clear();
+                    _calendarList.Add(new CalendarEventItem { Title = "IslandOS Requires Calendar Permission", TimeText = "", ColorBrush = new SolidColorBrush(Microsoft.UI.Colors.Red) });
+                    _calendarList.Add(new CalendarEventItem { Title = "Please package the app to read Windows Appointments", TimeText = "", ColorBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray) });
+                });
+            }
+        }
+        
+        // --- DATA BINDING MODELS ---
         // --- CALENDAR LOGIC ---
         private void SetupCalendar()
         {
@@ -844,5 +921,14 @@ namespace IslandOS.UI
     {
         public string Text { get; set; }
         public string TimeString { get; set; }
+    }
+    
+    public class CalendarEventItem
+    {
+        public string Title { get; set; }
+        public string TimeText { get; set; }
+        public Microsoft.UI.Xaml.Media.SolidColorBrush ColorBrush { get; set; }
+        public string TagText { get; set; }
+        public Microsoft.UI.Xaml.Visibility TagVisibility => string.IsNullOrEmpty(TagText) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     }
 }
