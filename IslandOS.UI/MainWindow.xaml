@@ -93,7 +93,10 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Border Width="72" Height="72" CornerRadius="8" Background="#1A1A1A" Grid.Column="0" BorderBrush="#33FFFFFF" BorderThickness="1">
-                            <FontIcon Glyph="&#xE189;" FontSize="32" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Grid CornerRadius="8">
+                                <FontIcon Glyph="&#xE189;" FontSize="32" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Image x:Name="AlbumArtImage" Stretch="UniformToFill" />
+                            </Grid>
                         </Border>
                         <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
                             <TextBlock x:Name="MediaTitleText" Text="Not Playing" Foreground="White" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -148,16 +151,49 @@
 
                 <!-- 3. TASKS PANEL -->
                 <StackPanel x:Name="TasksPanel" Visibility="Collapsed">
-                    <Border Background="#111111" CornerRadius="12" Padding="12,8" Margin="0,0,0,12" BorderBrush="#22FFFFFF" BorderThickness="1">
-                        <TextBlock Text="Add a new task..." Foreground="#555555" FontSize="13"/>
-                    </Border>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="TaskInputBox" PlaceholderText="Add a new task..." Background="#111111" BorderBrush="#33FFFFFF" Foreground="White" CornerRadius="8" Height="36" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown"/>
+                        <Button Grid.Column="1" Content="Add" Click="AddTask_Click" Background="#26FFFFFF" Foreground="White" BorderThickness="0" CornerRadius="8" Margin="8,0,0,0" Height="36"/>
+                    </Grid>
+                    <ListView x:Name="TasksListView" MaxHeight="200" SelectionMode="None">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox IsChecked="{Binding IsCompleted, Mode=TwoWay}" Checked="Task_Checked" Unchecked="Task_Checked" MinWidth="0" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontSize="14" VerticalAlignment="Center" TextDecorations="{Binding Decoration}"/>
+                                    <Button Grid.Column="2" Background="Transparent" BorderThickness="0" Padding="4" Tag="{Binding Id}" Click="DeleteTask_Click">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="12" Foreground="#FF4444"/>
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </StackPanel>
 
                 <!-- 4. CLIPBOARD PANEL -->
                 <StackPanel x:Name="ClipboardPanel" Visibility="Collapsed">
-                    <Border Background="#111111" CornerRadius="12" Padding="12,8" Margin="0,0,0,12" BorderBrush="#22FFFFFF" BorderThickness="1">
-                        <TextBlock Text="Search clipboard history..." Foreground="#555555" FontSize="13"/>
-                    </Border>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="Recent Copied Text" Foreground="White" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button Content="Clear" Background="Transparent" Foreground="#FF4444" BorderThickness="0" HorizontalAlignment="Right" Click="ClearClipboard_Click"/>
+                    </Grid>
+                    <ListView x:Name="ClipboardListView" MaxHeight="200" SelectionMode="Single" SelectionChanged="ClipboardListView_SelectionChanged">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#111111" CornerRadius="8" Padding="12,8" Margin="0,4" BorderBrush="#22FFFFFF" BorderThickness="1">
+                                    <TextBlock Text="{Binding}" Foreground="#CCCCCC" FontSize="13" TextTrimming="CharacterEllipsis" MaxLines="2"/>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </StackPanel>
 
                 <!-- 5. POMODORO PANEL -->

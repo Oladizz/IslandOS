@@ -46,6 +46,10 @@ namespace IslandOS.UI
         // Media Data
         private GlobalSystemMediaTransportControlsSessionManager _smtcManager;
         private GlobalSystemMediaTransportControlsSession _currentSession;
+        
+        // Tasks & Clipboard
+        private System.Collections.ObjectModel.ObservableCollection<TaskItem> _tasksList = new System.Collections.ObjectModel.ObservableCollection<TaskItem>();
+        private System.Collections.ObjectModel.ObservableCollection<string> _clipboardHistory = new System.Collections.ObjectModel.ObservableCollection<string>();
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
@@ -83,11 +87,81 @@ namespace IslandOS.UI
                 StartAudioWaveform();
                 LoadShelf();
                 SetupMediaSync();
+                SetupClipboardManager();
+                
+                TasksListView.ItemsSource = _tasksList;
+                ClipboardListView.ItemsSource = _clipboardHistory;
             }
             catch (Exception ex)
             {
                 App.WriteCrashLog("MainWindow constructor failed", ex);
                 throw;
+            }
+        }
+        
+        // --- TASKS LOGIC ---
+        private void AddTask_Click(object sender, RoutedEventArgs e)
+        {
+            if (!string.IsNullOrWhiteSpace(TaskInputBox.Text))
+            {
+                _tasksList.Add(new TaskItem() { Title = TaskInputBox.Text });
+                TaskInputBox.Text = "";
+            }
+        }
+        private void TaskInputBox_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == Windows.System.VirtualKey.Enter) AddTask_Click(null, null);
+        }
+        private void DeleteTask_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button b && b.Tag is string id)
+            {
+                for (int i = 0; i < _tasksList.Count; i++)
+                    if (_tasksList[i].Id == id) { _tasksList.RemoveAt(i); break; }
+            }
+        }
+        private void Task_Checked(object sender, RoutedEventArgs e) { } // DataBinding handles state
+
+        // --- CLIPBOARD LOGIC ---
+        private void SetupClipboardManager()
+        {
+            Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += async (s, e) =>
+            {
+                try
+                {
+                    var dataPackageView = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+                    if (dataPackageView.Contains(StandardDataFormats.Text))
+                    {
+                        string text = await dataPackageView.GetTextAsync();
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            DispatcherQueue.TryEnqueue(() => {
+                                if (!_clipboardHistory.Contains(text))
+                                {
+                                    _clipboardHistory.Insert(0, text);
+                                    if (_clipboardHistory.Count > 15) _clipboardHistory.RemoveAt(15);
+                                }
+                            });
+                        }
+                    }
+                }
+                catch {}
+            };
+        }
+        
+        private void ClearClipboard_Click(object sender, RoutedEventArgs e)
+        {
+            _clipboardHistory.Clear();
+            Windows.ApplicationModel.DataTransfer.Clipboard.Clear();
+        }
+        
+        private void ClipboardListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (ClipboardListView.SelectedItem is string text)
+            {
+                var package = new DataPackage();
+                package.SetText(text);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
             }
         }
         
@@ -123,6 +197,14 @@ namespace IslandOS.UI
                 {
                     MediaTitleText.Text = string.IsNullOrEmpty(info.Title) ? "Unknown" : info.Title;
                     MediaArtistText.Text = string.IsNullOrEmpty(info.Artist) ? "Unknown" : info.Artist;
+                    
+                    if (info.Thumbnail != null)
+                    {
+                        var stream = await info.Thumbnail.OpenReadAsync();
+                        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+                        await bitmap.SetSourceAsync(stream);
+                        AlbumArtImage.Source = bitmap;
+                    }
                 }
             }
             catch {}
@@ -554,5 +636,30 @@ namespace IslandOS.UI
                 _targetHeight = 440; // Expand island down to fit events panel
             }
         }
+    }
+
+    public class TaskItem : System.ComponentModel.INotifyPropertyChanged
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString();
+        
+        private string _title;
+        public string Title { get => _title; set { _title = value; Notify("Title"); } }
+        
+        private bool _isCompleted;
+        public bool IsCompleted { 
+            get => _isCompleted; 
+            set { 
+                _isCompleted = value; 
+                Decoration = value ? Windows.UI.Text.TextDecorations.Strikethrough : Windows.UI.Text.TextDecorations.None;
+                Notify("IsCompleted"); 
+                Notify("Decoration");
+            } 
+        }
+        
+        private Windows.UI.Text.TextDecorations _decoration = Windows.UI.Text.TextDecorations.None;
+        public Windows.UI.Text.TextDecorations Decoration { get => _decoration; set { _decoration = value; Notify("Decoration"); } }
+
+        public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+        private void Notify(string prop) => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(prop));
     }
 }
