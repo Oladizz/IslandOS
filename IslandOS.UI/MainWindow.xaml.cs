@@ -91,7 +91,6 @@ namespace IslandOS.UI
                 _animTimer.Interval = TimeSpan.FromMilliseconds(16);
                 _animTimer.Tick += AnimTimer_Tick;
 
-                SetupCalendar();
                 StartAudioWaveform();
                 LoadShelf();
                 LoadSettings();
@@ -832,64 +831,6 @@ namespace IslandOS.UI
         }
         
         // --- DATA BINDING MODELS ---
-        // --- CALENDAR LOGIC ---
-        private void SetupCalendar()
-        {
-            var now = DateTime.Now;
-            CalendarMonthText.Text = now.ToString("MMMM yyyy");
-            
-            CalendarDatesGrid.ColumnDefinitions.Clear();
-            CalendarDatesGrid.RowDefinitions.Clear();
-            for (int i=0; i<7; i++) CalendarDatesGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = new GridLength(1, GridUnitType.Star) });
-            for (int i=0; i<6; i++) CalendarDatesGrid.RowDefinitions.Add(new RowDefinition() { Height = GridLength.Auto });
-
-            int day = 1;
-            int daysInMonth = DateTime.DaysInMonth(now.Year, now.Month);
-            
-            for (int r = 0; r < 6; r++)
-            {
-                for (int c = 0; c < 7; c++)
-                {
-                    if (day <= daysInMonth)
-                    {
-                        var tb = new TextBlock() { 
-                            Text = day.ToString(), 
-                            HorizontalAlignment = HorizontalAlignment.Center, 
-                            Margin = new Thickness(0, 8, 0, 8),
-                            FontSize = 13,
-                            Foreground = new SolidColorBrush((day == now.Day) ? Microsoft.UI.Colors.White : Windows.UI.Color.FromArgb(255, 140, 140, 140)),
-                            FontWeight = (day == now.Day) ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal
-                        };
-                        
-                        var container = new Border() { 
-                            Background = (day == now.Day) ? new SolidColorBrush(Microsoft.UI.Colors.DeepSkyBlue) : new SolidColorBrush(Microsoft.UI.Colors.Transparent), 
-                            CornerRadius = new CornerRadius(16), 
-                            Width = 28, Height = 28,
-                            Tag = day.ToString()
-                        };
-                        container.Child = tb;
-                        container.PointerPressed += CalendarDay_PointerPressed;
-                        container.PointerEntered += (s,e) => { if (container.Background is SolidColorBrush b && b.Color == Microsoft.UI.Colors.Transparent) container.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(20,255,255,255)); };
-                        container.PointerExited += (s,e) => { if (container.Background is SolidColorBrush b && b.Color == Windows.UI.Color.FromArgb(20,255,255,255)) container.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent); };
-                        
-                        Grid.SetRow(container, r);
-                        Grid.SetColumn(container, c);
-                        CalendarDatesGrid.Children.Add(container);
-                        day++;
-                    }
-                }
-            }
-        }
-        
-        private void CalendarDay_PointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            if (sender is Border b && b.Tag is string day)
-            {
-                EventsTitle.Text = $"Events for {CalendarMonthText.Text.Split(' ')[0]} {day}";
-                CalendarEventsPanel.Visibility = Visibility.Visible;
-                _targetHeight = 440; // Expand island down to fit events panel
-            }
-        }
     }
 
     public class TaskItem : System.ComponentModel.INotifyPropertyChanged
