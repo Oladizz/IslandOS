@@ -620,11 +620,34 @@ namespace IslandOS.UI
         }
         
         // --- POMODORO TIMER ---
-        private void Pomodoro_Toggle(object sender, RoutedEventArgs e)
+        private void StartTimer_Click(object sender, RoutedEventArgs e)
         {
-            _isTimerRunning = !_isTimerRunning;
-            if (_isTimerRunning) _pomodoroTimer.Start();
-            else _pomodoroTimer.Stop();
+            if (_isTimerRunning)
+            {
+                _pomodoroTimer.Stop();
+                _isTimerRunning = false;
+            }
+            else
+            {
+                if (_timeRemaining <= 0)
+                {
+                    _timeRemaining = 25 * 60;
+                    TimerStatus.Text = "FOCUS";
+                    TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35)); // #F5A623
+                }
+                _pomodoroTimer.Start();
+                _isTimerRunning = true;
+            }
+        }
+        
+        private void ResetTimer_Click(object sender, RoutedEventArgs e)
+        {
+            _pomodoroTimer.Stop();
+            _isTimerRunning = false;
+            _timeRemaining = 25 * 60;
+            TimerText.Text = "25:00";
+            TimerStatus.Text = "FOCUS";
+            TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35)); // #F5A623
         }
 
         private void PomodoroTimer_Tick(object sender, object e)
@@ -640,7 +663,7 @@ namespace IslandOS.UI
             {
                 _pomodoroTimer.Stop();
                 _isTimerRunning = false;
-                TimerStatus.Text = "BREAK TIME";
+                TimerStatus.Text = "BREAK";
                 TimerStatus.Foreground = new SolidColorBrush(Microsoft.UI.Colors.Green);
                 
                 // JIGGLE NOTIFICATION

@@ -117,32 +117,60 @@
             <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,12,0,0" Opacity="0" Visibility="Collapsed">
                 
                 <!-- 1. MEDIA PANEL -->
-                <StackPanel x:Name="MediaPanel" Visibility="Collapsed">
-                    <Grid>
+                <StackPanel x:Name="MediaPanel" Visibility="Collapsed" Padding="0,16,0,0">
+                    <Grid Margin="0,0,0,16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <Border Width="72" Height="72" CornerRadius="8" Background="#1A1A1A" Grid.Column="0" BorderBrush="#33FFFFFF" BorderThickness="1">
-                            <Grid CornerRadius="8">
+                        
+                        <Border Width="88" Height="88" CornerRadius="12" Background="#1A1A1A" Grid.Column="0">
+                            <Grid CornerRadius="12">
                                 <FontIcon Glyph="&#xE189;" FontSize="32" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 <Image x:Name="AlbumArtImage" Stretch="UniformToFill" />
                             </Grid>
                         </Border>
-                        <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="MediaTitleText" Text="Not Playing" Foreground="White" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="MediaArtistText" Text="Waiting for media..." Foreground="#8C8C8C" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        
+                        <StackPanel Grid.Column="1" Margin="20,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="MediaTitleText" Text="NOT PLAYING" Foreground="White" FontSize="26" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                            <TextBlock x:Name="MediaArtistText" Text="WAITING..." Foreground="#8C8C8C" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-                            <Button Background="Transparent" BorderThickness="0" Padding="8" Click="MediaPrev_Click">
+                        
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Rectangle Width="2" Height="12" Fill="White" RadiusX="1" RadiusY="1"/>
+                            <Rectangle Width="2" Height="8" Fill="White" RadiusX="1" RadiusY="1"/>
+                            <Rectangle Width="2" Height="14" Fill="White" RadiusX="1" RadiusY="1"/>
+                        </StackPanel>
+                    </Grid>
+                    
+                    <Grid Margin="0,0,0,24">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="0:00" Foreground="#8C8C8C" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <Slider Grid.Column="1" VerticalAlignment="Center" IsEnabled="False" Maximum="100" Value="25" Foreground="White" Background="#333333"/>
+                        <TextBlock Grid.Column="2" Text="0:00" Foreground="#8C8C8C" FontSize="14" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    </Grid>
+                    
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="16">
+                            <Button Background="Transparent" BorderThickness="0" CornerRadius="24" Width="48" Height="48" Padding="0" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8B1;" FontSize="16" Foreground="#8C8C8C"/>
+                            </Button>
+                            <Button Background="#1A1A1A" BorderThickness="0" CornerRadius="24" Width="48" Height="48" Padding="0" Click="MediaPrev_Click" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE892;" FontSize="16" Foreground="White"/>
                             </Button>
-                            <Button Background="Transparent" BorderThickness="0" Padding="8" Click="MediaPlayPause_Click">
-                                <FontIcon Glyph="&#xE768;" FontSize="22" Foreground="White"/>
+                            <Button Background="#333333" BorderThickness="0" CornerRadius="24" Width="72" Height="48" Padding="0" Click="MediaPlayPause_Click" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE768;" FontSize="18" Foreground="White"/>
                             </Button>
-                            <Button Background="Transparent" BorderThickness="0" Padding="8" Click="MediaNext_Click">
+                            <Button Background="#1A1A1A" BorderThickness="0" CornerRadius="24" Width="48" Height="48" Padding="0" Click="MediaNext_Click" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE893;" FontSize="16" Foreground="White"/>
+                            </Button>
+                            <Button Background="Transparent" BorderThickness="0" CornerRadius="24" Width="48" Height="48" Padding="0" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8EE;" FontSize="16" Foreground="#8C8C8C"/>
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -152,31 +180,70 @@
                 <StackPanel x:Name="CalendarPanel" Visibility="Visible">
                     <Grid Margin="0,0,0,12">
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Spacing="6" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE76B;" FontSize="12" Foreground="#8C8C8C"/>
-                            <TextBlock Text="Today" Foreground="#8C8C8C" FontSize="13" FontWeight="SemiBold"/>
-                            <FontIcon Glyph="&#xE76C;" FontSize="12" Foreground="#8C8C8C"/>
+                <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Padding="0,16,0,0">
+                    <Grid Margin="0,0,0,16">
+                        <TextBlock Text="THURSDAY, 27 AUGUST" Foreground="White" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                            <Button Content="&lt;" Background="Transparent" BorderThickness="0" Foreground="White" Padding="8,4"/>
+                            <TextBlock Text="Today" Foreground="White" FontSize="14" VerticalAlignment="Center"/>
+                            <Button Content="&gt;" Background="Transparent" BorderThickness="0" Foreground="White" Padding="8,4"/>
                         </StackPanel>
-                        <TextBlock x:Name="CalendarMonthText" Text="Month" Foreground="White" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Grid>
-                    <Grid x:Name="CalendarDaysGrid">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="M" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                        <TextBlock Grid.Column="1" Text="T" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                        <TextBlock Grid.Column="2" Text="W" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                        <TextBlock Grid.Column="3" Text="T" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                        <TextBlock Grid.Column="4" Text="F" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                        <TextBlock Grid.Column="5" Text="S" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                        <TextBlock Grid.Column="6" Text="S" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
-                    </Grid>
-                    <Grid x:Name="CalendarDatesGrid" Margin="0,8,0,0"></Grid>
                     
-                    <StackPanel x:Name="CalendarEventsPanel" Visibility="Collapsed" Margin="0,16,0,0">
-                        <TextBlock x:Name="EventsTitle" Text="Events" Foreground="White" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                        <Border Background="#1A1A1A" CornerRadius="8" Padding="12">
-                            <TextBlock Text="No events for this day." Foreground="#8C8C8C" FontSize="12"/>
+                    <StackPanel Spacing="8" Margin="-12,0">
+                        <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Rectangle Width="4" Height="16" Fill="#1DB954" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="Marta's birthday" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2" Text="All day" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        
+                        <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Rectangle Width="4" Height="16" Fill="#4285F4" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="Design review: the notch panel" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12">
+                                    <Border Background="#333333" CornerRadius="12" Padding="8,4">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <FontIcon Glyph="&#xE71A;" FontSize="12" Foreground="White"/>
+                                            <TextBlock Text="Meet" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock Text="18:37" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        
+                        <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,0" BorderBrush="#4285F4" BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Rectangle Width="4" Height="16" Fill="#4285F4" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="Onboarding walkthrough with Ana" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12">
+                                    <Border Background="#333333" CornerRadius="12" Padding="8,4">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <FontIcon Glyph="&#xE71A;" FontSize="12" Foreground="White"/>
+                                            <TextBlock Text="Zoom" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock Text="49m left" Foreground="#555555" FontSize="13" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Grid>
                         </Border>
                     </StackPanel>
                 </StackPanel>
@@ -257,10 +324,51 @@
                 </StackPanel>
 
                 <!-- 5. POMODORO PANEL -->
-                <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Margin="0,8,0,0">
-                    <TextBlock x:Name="TimerText" Text="25:00" Foreground="White" FontSize="44" FontWeight="Black" HorizontalAlignment="Center"/>
-                    <TextBlock x:Name="TimerStatus" Text="FOCUS" Foreground="#F5A623" FontSize="11" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
-                    <Button Content="Start / Pause" Click="Pomodoro_Toggle" HorizontalAlignment="Center" Margin="0,12,0,0" Background="#26FFFFFF" Foreground="White" BorderThickness="0" CornerRadius="8"/>
+                <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Padding="0,16,0,0">
+                    <Border Background="#1A1A1A" BorderBrush="#33F5A623" BorderThickness="1" CornerRadius="20" Padding="20">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            
+                            <!-- Timer Text -->
+                            <Grid Grid.Row="0" Margin="0,0,0,24">
+                                <TextBlock x:Name="TimerText" Text="25:00" Foreground="White" FontSize="64" FontWeight="Bold" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-4,0,0,0"/>
+                                <TextBlock x:Name="TimerStatus" Text="FOCUS" Foreground="#F5A623" FontSize="42" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            
+                            <!-- Controls -->
+                            <Grid Grid.Row="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <Button Click="StartTimer_Click" Background="#33F5A623" BorderThickness="0" CornerRadius="16" Width="64" Height="40" Padding="0">
+                                        <FontIcon Glyph="&#xE768;" FontSize="18" Foreground="#F5A623"/>
+                                    </Button>
+                                    <Button Click="ResetTimer_Click" Background="#26FFFFFF" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0">
+                                        <FontIcon Glyph="&#xE72C;" FontSize="16" Foreground="White"/>
+                                    </Button>
+                                    <Button Background="#26FFFFFF" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0">
+                                        <FontIcon Glyph="&#xE893;" FontSize="16" Foreground="White"/>
+                                    </Button>
+                                </StackPanel>
+                                
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                    <Border Background="#F5A623" CornerRadius="20" Width="40" Height="40">
+                                        <FontIcon Glyph="&#xE73E;" FontSize="16" Foreground="#111111" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <Ellipse Width="36" Height="36" Stroke="#33FFFFFF" StrokeThickness="2"/>
+                                    <Ellipse Width="36" Height="36" Stroke="#33FFFFFF" StrokeThickness="2"/>
+                                    <Ellipse Width="36" Height="36" Stroke="#33FFFFFF" StrokeThickness="2"/>
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
                 </StackPanel>
 
                 <!-- 6. SHELF PANEL -->
