@@ -17,21 +17,40 @@ namespace IslandOS.UI
     {
         private AppWindow _appWindow;
         private bool _startupConfigurationComplete;
-        private DispatcherTimer _hoverTimer;
         private DispatcherTimer _pomodoroTimer;
         private int _timeRemaining = 25 * 60;
         private bool _isTimerRunning = false;
-        private bool _isExpanded = false;
+        
+        // Window Animation State
+        private DispatcherTimer _animTimer;
+        private double _currentWidth = 160;
+        private double _currentHeight = 44;
+        private double _targetWidth = 160;
+        private double _targetHeight = 44;
+        private double _currentRadius = 22;
+        private double _targetRadius = 22;
+        private int _screenWidth = 1920;
+        private bool _isHovered = false;
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        
+        [DllImport("user32.dll")]
+        public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+        
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
+        
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr hObject);
 
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_LAYERED = 0x00080000;
-        private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
+        
+        private IntPtr _hwnd;
 
         public MainWindow()
         {
@@ -45,6 +64,11 @@ namespace IslandOS.UI
                 _pomodoroTimer = new DispatcherTimer();
                 _pomodoroTimer.Interval = TimeSpan.FromSeconds(1);
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
+
+                // Set up Window Animation Timer (runs at ~60fps)
+                _animTimer = new DispatcherTimer();
+                _animTimer.Interval = TimeSpan.FromMilliseconds(16);
+                _animTimer.Tick += AnimTimer_Tick;
 
                 // Setup Calendar
                 SetupCalendar();
@@ -74,10 +98,10 @@ namespace IslandOS.UI
         {
             try
             {
-                IntPtr hwnd = WindowNative.GetWindowHandle(this);
-                if (hwnd == IntPtr.Zero) return;
+                _hwnd = WindowNative.GetWindowHandle(this);
+                if (_hwnd == IntPtr.Zero) return;
 
-                WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+                WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
                 _appWindow = AppWindow.GetFromWindowId(windowId);
                 if (_appWindow == null) return;
 
@@ -91,22 +115,23 @@ namespace IslandOS.UI
                     presenter.IsResizable = false;
                 }
 
-                // Transparent background setup
-                this.SystemBackdrop = null; // No acrylic/mica, pure transparent
+                // Transparent background setup (no acrylic, pure raw)
+                this.SystemBackdrop = null; 
                 this.ExtendsContentIntoTitleBar = true;
 
-                // Make window a layered tool window to fully support transparency and hide from Alt+Tab
-                int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED | WS_EX_TOOLWINDOW);
+                // Make window a tool window to fully support hiding from Alt+Tab
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TOOLWINDOW);
 
-                // Resize to full screen width (invisible wrapper) so notch can sit in middle
                 var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
                 if (displayArea != null)
                 {
-                    // Full width, short height so it doesn't block clicks below the notch
-                    _appWindow.Resize(new Windows.Graphics.SizeInt32(displayArea.WorkArea.Width, 600));
-                    _appWindow.Move(new Windows.Graphics.PointInt32(0, 0));
+                    _screenWidth = displayArea.WorkArea.Width;
                 }
+                
+                // Initialize perfectly tight window sizes
+                ApplyWindowBounds();
+                _animTimer.Start();
             }
             catch (Exception ex)
             {
@@ -114,83 +139,110 @@ namespace IslandOS.UI
             }
         }
 
-        // --- ANIMATIONS & MORPHING ---
+        // --- SLOW MORPHING WINDOW ANIMATION ---
+
+        private void AnimTimer_Tick(object sender, object e)
+        {
+            // Lerp sizes for a slow, smooth, deliberate morph over time
+            // Lerp factor of 0.08 means it takes about 1 second to fully transition
+            double lerp = 0.08;
+            
+            bool changed = false;
+            
+            if (Math.Abs(_currentWidth - _targetWidth) > 0.5)
+            {
+                _currentWidth += (_targetWidth - _currentWidth) * lerp;
+                changed = true;
+            }
+            else _currentWidth = _targetWidth;
+            
+            if (Math.Abs(_currentHeight - _targetHeight) > 0.5)
+            {
+                _currentHeight += (_targetHeight - _currentHeight) * lerp;
+                changed = true;
+            }
+            else _currentHeight = _targetHeight;
+            
+            if (Math.Abs(_currentRadius - _targetRadius) > 0.5)
+            {
+                _currentRadius += (_targetRadius - _currentRadius) * lerp;
+                changed = true;
+            }
+            else _currentRadius = _targetRadius;
+
+            if (changed && _hwnd != IntPtr.Zero)
+            {
+                ApplyWindowBounds();
+            }
+        }
+
+        private void ApplyWindowBounds()
+        {
+            int w = (int)_currentWidth;
+            int h = (int)_currentHeight;
+            int r = (int)_currentRadius * 2; // CreateRoundRectRgn diameter
+            int x = (_screenWidth - w) / 2;
+            int y = 12; // 12px from top
+
+            // Move and resize the actual window container
+            _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
+            
+            // Set the window region to perfectly clip the background out! (creates true pill shape)
+            IntPtr hRgn = CreateRoundRectRgn(0, 0, w, h, r, r);
+            SetWindowRgn(_hwnd, hRgn, true);
+            DeleteObject(hRgn);
+        }
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            _isExpanded = true;
-            AnimateExpansion(true);
+            _isHovered = true;
+            
+            // Expand to 4x pill width slowly
+            _targetWidth = 640; 
+            _targetHeight = 320;
+            _targetRadius = 24; // slightly less round when expanded
+
+            CollapsedText.Visibility = Visibility.Collapsed;
+            
+            foreach (UIElement child in NavStack.Children)
+            {
+                if (child is Border b) b.Visibility = Visibility.Visible;
+            }
+            
+            ContentArea.Visibility = Visibility.Visible;
+            ActiveIndicator.Opacity = 1;
+            CloseButton.Opacity = 1;
+            SettingsIcon.Opacity = 1;
+            
+            Storyboard sb = new Storyboard();
+            DoubleAnimation opacityAnim = new DoubleAnimation() { To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(800)) };
+            Storyboard.SetTarget(opacityAnim, ContentArea);
+            Storyboard.SetTargetProperty(opacityAnim, "Opacity");
+            sb.Children.Add(opacityAnim);
+            sb.Begin();
         }
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            _isExpanded = false;
-            AnimateExpansion(false);
-        }
-
-        private void PillBorder_PointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            // Optional: force expand on click if needed
-        }
-
-        private void AnimateExpansion(bool expand)
-        {
-            // Spring/Morph animation simulation
-            Storyboard sb = new Storyboard();
+            _isHovered = false;
             
-            DoubleAnimation widthAnim = new DoubleAnimation();
-            widthAnim.To = expand ? 550 : 160;
-            widthAnim.Duration = new Duration(TimeSpan.FromMilliseconds(300));
-            widthAnim.EnableDependentAnimation = true;
-            Storyboard.SetTarget(widthAnim, IslandContainer);
-            Storyboard.SetTargetProperty(widthAnim, "Width");
+            // Shrink back to tiny pill
+            _targetWidth = 160;
+            _targetHeight = 44;
+            _targetRadius = 22; // fully rounded pill
 
-            DoubleAnimation radiusAnim = new DoubleAnimation();
-            radiusAnim.To = expand ? 32 : 20;
-            radiusAnim.Duration = new Duration(TimeSpan.FromMilliseconds(300));
-            radiusAnim.EnableDependentAnimation = true;
-            Storyboard.SetTarget(radiusAnim, PillBorder);
-            Storyboard.SetTargetProperty(radiusAnim, "CornerRadius");
-
-            sb.Children.Add(widthAnim);
-            sb.Children.Add(radiusAnim);
-
-            if (expand)
+            CollapsedText.Visibility = Visibility.Visible;
+            
+            foreach (UIElement child in NavStack.Children)
             {
-                CollapsedText.Visibility = Visibility.Collapsed;
-                
-                foreach (UIElement child in NavStack.Children)
-                {
-                    if (child is Border b) b.Visibility = Visibility.Visible;
-                }
-                
-                ContentArea.Visibility = Visibility.Visible;
-                ActiveIndicator.Opacity = 1;
-                CloseButton.Opacity = 1;
-                SettingsIcon.Opacity = 1;
-                
-                DoubleAnimation opacityAnim = new DoubleAnimation() { To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(400)) };
-                Storyboard.SetTarget(opacityAnim, ContentArea);
-                Storyboard.SetTargetProperty(opacityAnim, "Opacity");
-                sb.Children.Add(opacityAnim);
+                if (child is Border b) b.Visibility = Visibility.Collapsed;
             }
-            else
-            {
-                CollapsedText.Visibility = Visibility.Visible;
-                
-                foreach (UIElement child in NavStack.Children)
-                {
-                    if (child is Border b) b.Visibility = Visibility.Collapsed;
-                }
-                
-                ContentArea.Opacity = 0;
-                ContentArea.Visibility = Visibility.Collapsed;
-                ActiveIndicator.Opacity = 0;
-                CloseButton.Opacity = 0;
-                SettingsIcon.Opacity = 0;
-            }
-
-            sb.Begin();
+            
+            ContentArea.Opacity = 0;
+            ContentArea.Visibility = Visibility.Collapsed;
+            ActiveIndicator.Opacity = 0;
+            CloseButton.Opacity = 0;
+            SettingsIcon.Opacity = 0;
         }
 
         // --- NAVIGATION & INDICATOR ---
@@ -205,11 +257,8 @@ namespace IslandOS.UI
                 
                 Storyboard sb = new Storyboard();
                 DoubleAnimation moveAnim = new DoubleAnimation();
-                // Calculate center of the tab relative to the NavStack
                 moveAnim.To = point.X + (border.ActualWidth / 2) - 2; 
-                moveAnim.Duration = new Duration(TimeSpan.FromMilliseconds(300));
-                
-                // Easing function for smooth slide
+                moveAnim.Duration = new Duration(TimeSpan.FromMilliseconds(400));
                 moveAnim.EasingFunction = new CircleEase() { EasingMode = EasingMode.EaseOut };
                 
                 Storyboard.SetTarget(moveAnim, IndicatorTransform);
@@ -312,7 +361,6 @@ namespace IslandOS.UI
         {
             if (e.DataView.Contains(StandardDataFormats.StorageItems))
             {
-                // Visually indicate item dropped
                 if (sender is Border border)
                 {
                     border.Background = new SolidColorBrush(Microsoft.UI.Colors.DeepSkyBlue);
@@ -328,8 +376,6 @@ namespace IslandOS.UI
             var now = DateTime.Now;
             CalendarMonthText.Text = now.ToString("MMMM yyyy");
             
-            // Simple generic calendar setup
-            // (Real app would compute days of month, here we just fill some dots)
             CalendarDatesGrid.ColumnDefinitions.Clear();
             CalendarDatesGrid.RowDefinitions.Clear();
             for (int i=0; i<7; i++) CalendarDatesGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = new GridLength(1, GridUnitType.Star) });
