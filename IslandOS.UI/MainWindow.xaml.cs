@@ -441,19 +441,9 @@ namespace IslandOS.UI
             CloseButton.Opacity = 0;
             SettingsIcon.Opacity = 0;
             
-            // Hide settings if open
-            SettingsPanel.Visibility = Visibility.Collapsed;
-            MediaPanel.Visibility = Visibility.Visible;
-            
-            // Highlight the media tab by default
-            foreach (UIElement child in NavStack.Children)
-            {
-                if (child is Border b)
-                {
-                    if (b.Tag as string == "Media") b.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 255, 255, 255));
-                    else b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                }
-            }
+            // Hide settings if open and restore last tab (actually, just let the user see the same state they left it in)
+            // Or if we hide settings, we should restore a tab. For now, let's just let Settings stay open if they left it open.
+            // This prevents overlapping panels and resets.
         }
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
