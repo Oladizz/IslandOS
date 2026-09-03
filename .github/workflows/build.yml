@@ -37,21 +37,13 @@ jobs:
 
     - name: Publish Self-Contained Windows App
       run: |
-        dotnet publish IslandOS.UI\IslandOS.UI.csproj `
-          -c Release `
-          -r win-x64 `
-          --self-contained true `
-          -p:PublishReadyToRun=true `
-          -p:WindowsPackageType=None `
-          -p:WindowsAppSDKSelfContained=true `
-          -p:UseAppHost=true `
-          -o publish
+        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:PublishReadyToRun=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:PublishDir=publish\
 
     - name: Bundle Release Package
       run: |
         New-Item -ItemType Directory -Force -Path IslandOS-Release | Out-Null
         # Copy the full self-contained publish output
-        Copy-Item publish\* IslandOS-Release\ -Recurse -Force
+        Copy-Item IslandOS.UI\publish\* IslandOS-Release\ -Recurse -Force
         # Copy the Rust core DLL alongside the exe
         Copy-Item IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\ -Force
         # List contents for debugging
