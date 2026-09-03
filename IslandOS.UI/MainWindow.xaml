@@ -131,7 +131,7 @@
 
                     <!-- 5. POMODORO PANEL -->
                     <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Grid.Row="1" Margin="0,16,0,0">
-                        <TextBlock Text="25:00" Foreground="White" FontSize="44" FontWeight="Heavy" HorizontalAlignment="Center"/>
+                        <TextBlock Text="25:00" Foreground="White" FontSize="44" FontWeight="Black" HorizontalAlignment="Center"/>
                         <TextBlock Text="FOCUS" Foreground="#F5A623" FontSize="11" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                     </StackPanel>
 
