@@ -35,15 +35,12 @@ jobs:
         cd IslandOS.UI
         dotnet restore -p:Platform=x64
 
-    - name: Publish Single-File Self-Contained App
+    - name: Publish Self-Contained Windows App
       run: |
         dotnet publish IslandOS.UI\IslandOS.UI.csproj `
           -c Release `
           -r win-x64 `
           --self-contained true `
-          -p:PublishSingleFile=true `
-          -p:IncludeNativeLibrariesForSelfExtract=true `
-          -p:IncludeAllContentForSelfExtract=true `
           -p:PublishReadyToRun=true `
           -p:WindowsPackageType=None `
           -p:WindowsAppSDKSelfContained=true `
@@ -53,14 +50,10 @@ jobs:
     - name: Bundle Release Package
       run: |
         New-Item -ItemType Directory -Force -Path IslandOS-Release | Out-Null
-        # Copy the single-file exe and any remaining files (e.g. .pdb)
-        Copy-Item publish\IslandOS.exe IslandOS-Release\ -Force
+        # Copy the full self-contained publish output
+        Copy-Item publish\* IslandOS-Release\ -Recurse -Force
         # Copy the Rust core DLL alongside the exe
         Copy-Item IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\ -Force
-        # Copy any remaining native DLLs that weren't embedded
-        Get-ChildItem publish\*.dll -ErrorAction SilentlyContinue | ForEach-Object {
-          Copy-Item $_.FullName IslandOS-Release\ -Force
-        }
         # List contents for debugging
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length
