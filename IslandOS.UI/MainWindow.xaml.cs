@@ -1003,6 +1003,153 @@ namespace IslandOS.UI
             }
         }
         
+        private DateTime _currentGridMonth = DateTime.Now;
+
+        private void CalendarViewToggle_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button b && b.Tag is string tag)
+            {
+                if (tag == "List")
+                {
+                    CalendarListView.Visibility = Visibility.Visible;
+                    CalendarGridView.Visibility = Visibility.Collapsed;
+                    CalendarListViewBtn.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(51, 255, 255, 255));
+                    CalendarGridViewBtn.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                    ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+                    ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                }
+                else
+                {
+                    CalendarListView.Visibility = Visibility.Collapsed;
+                    CalendarGridView.Visibility = Visibility.Visible;
+                    CalendarGridViewBtn.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(51, 255, 255, 255));
+                    CalendarListViewBtn.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                    ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+                    ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                    
+                    GenerateCalendarGrids();
+                }
+            }
+        }
+
+        private void CalendarPrevMonth_Click(object sender, RoutedEventArgs e)
+        {
+            _currentGridMonth = _currentGridMonth.AddMonths(-1);
+            GenerateCalendarGrids();
+        }
+
+        private void CalendarNextMonth_Click(object sender, RoutedEventArgs e)
+        {
+            _currentGridMonth = _currentGridMonth.AddMonths(1);
+            GenerateCalendarGrids();
+        }
+
+        private void CalendarToday_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            _currentGridMonth = DateTime.Now;
+            GenerateCalendarGrids();
+        }
+
+        private async void GenerateCalendarGrids()
+        {
+            LeftMonthGrid.Children.Clear();
+            RightMonthGrid.Children.Clear();
+            LeftMonthGrid.RowDefinitions.Clear();
+            LeftMonthGrid.ColumnDefinitions.Clear();
+            RightMonthGrid.RowDefinitions.Clear();
+            RightMonthGrid.ColumnDefinitions.Clear();
+
+            DateTime leftMonth = _currentGridMonth;
+            DateTime rightMonth = _currentGridMonth.AddMonths(1);
+
+            LeftMonthText.Text = leftMonth.ToString("MMMM");
+            RightMonthText.Text = rightMonth.ToString("MMMM");
+            
+            // Build real events hashset to check if a day has events
+            HashSet<DateTime> daysWithEvents = new HashSet<DateTime>();
+            try
+            {
+                var store = await Windows.ApplicationModel.Appointments.AppointmentManager.RequestStoreAsync(Windows.ApplicationModel.Appointments.AppointmentStoreAccessType.AllCalendarsReadOnly);
+                var appts = await store.FindAppointmentsAsync(new DateTime(leftMonth.Year, leftMonth.Month, 1).AddDays(-7), TimeSpan.FromDays(70));
+                foreach(var a in appts)
+                {
+                    daysWithEvents.Add(a.StartTime.Date);
+                }
+            } catch {}
+
+            PopulateMonthGrid(LeftMonthGrid, leftMonth, daysWithEvents);
+            PopulateMonthGrid(RightMonthGrid, rightMonth, daysWithEvents);
+        }
+
+        private void PopulateMonthGrid(Grid grid, DateTime month, HashSet<DateTime> events)
+        {
+            for (int i=0; i<7; i++) grid.ColumnDefinitions.Add(new ColumnDefinition() { Width = new GridLength(1, GridUnitType.Star) });
+            for (int i=0; i<7; i++) grid.RowDefinitions.Add(new RowDefinition() { Height = GridLength.Auto });
+            
+            string[] daysOfWeek = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+            for(int i=0; i<7; i++)
+            {
+                var header = new TextBlock() { Text = daysOfWeek[i], Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140)), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, Margin=new Thickness(0,0,0,8) };
+                Grid.SetColumn(header, i);
+                Grid.SetRow(header, 0);
+                grid.Children.Add(header);
+            }
+            
+            DateTime firstDayOfMonth = new DateTime(month.Year, month.Month, 1);
+            int startDayOfWeek = (int)firstDayOfMonth.DayOfWeek;
+            if (startDayOfWeek == 0) startDayOfWeek = 7; // Sunday = 7
+            
+            DateTime currentDay = firstDayOfMonth.AddDays(-(startDayOfWeek - 1));
+            
+            for(int r = 1; r < 7; r++)
+            {
+                for (int c = 0; c < 7; c++)
+                {
+                    bool isCurrentMonth = currentDay.Month == month.Month;
+                    bool isToday = currentDay.Date == DateTime.Now.Date;
+                    bool hasEvent = events.Contains(currentDay.Date);
+
+                    var container = new Border() {
+                        CornerRadius = new CornerRadius(8),
+                        Width = 24, Height = 28,
+                        Background = isToday ? new SolidColorBrush(Microsoft.UI.Colors.White) : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    };
+
+                    var text = new TextBlock() {
+                        Text = currentDay.Day.ToString(),
+                        FontSize = 13,
+                        FontWeight = isToday ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
+                        Foreground = isToday ? new SolidColorBrush(Microsoft.UI.Colors.Black) : (isCurrentMonth ? new SolidColorBrush(Microsoft.UI.Colors.White) : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 100, 100))),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = hasEvent ? new Thickness(0,0,0,4) : new Thickness(0)
+                    };
+                    
+                    var innerGrid = new Grid();
+                    innerGrid.Children.Add(text);
+
+                    if (hasEvent)
+                    {
+                        var dot = new Windows.UI.Xaml.Shapes.Ellipse() {
+                            Width = 3, Height = 3,
+                            Fill = isToday ? new SolidColorBrush(Microsoft.UI.Colors.Black) : new SolidColorBrush(Microsoft.UI.Colors.White),
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            Margin = new Thickness(0,0,0,4)
+                        };
+                        innerGrid.Children.Add(dot);
+                    }
+                    
+                    container.Child = innerGrid;
+                    Grid.SetRow(container, r);
+                    Grid.SetColumn(container, c);
+                    grid.Children.Add(container);
+                    
+                    currentDay = currentDay.AddDays(1);
+                }
+            }
+        }
         // --- DATA BINDING MODELS ---
     }
 

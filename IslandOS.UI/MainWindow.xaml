@@ -201,15 +201,22 @@
                 <!-- 2. CALENDAR PANEL -->
                 <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Padding="0,16,0,0">
                     <Grid Margin="0,0,0,16">
-                        <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="White" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                            <Button Content="&lt;" Background="Transparent" BorderThickness="0" Foreground="White" Padding="8,4"/>
-                            <TextBlock Text="Today" Foreground="White" FontSize="14" VerticalAlignment="Center"/>
-                            <Button Content="&gt;" Background="Transparent" BorderThickness="0" Foreground="White" Padding="8,4"/>
+                        <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="White" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="300" HorizontalAlignment="Left"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                            <Button Click="CalendarPrevMonth_Click" Content="&lt;" Background="Transparent" BorderThickness="0" Foreground="#8C8C8C" Padding="8,4"/>
+                            <TextBlock Text="Today" PointerPressed="CalendarToday_PointerPressed" Foreground="White" FontSize="14" VerticalAlignment="Center" Margin="4,0"/>
+                            <Button Click="CalendarNextMonth_Click" Content="&gt;" Background="Transparent" BorderThickness="0" Foreground="#8C8C8C" Padding="8,4"/>
+                            <Rectangle Width="1" Height="16" Fill="#33FFFFFF" Margin="8,0"/>
+                            <Button x:Name="CalendarListViewBtn" Click="CalendarViewToggle_Click" Tag="List" Background="#33FFFFFF" BorderThickness="0" CornerRadius="8" Padding="6,4">
+                                <FontIcon Glyph="&#xE1FD;" FontSize="14" Foreground="White"/>
+                            </Button>
+                            <Button x:Name="CalendarGridViewBtn" Click="CalendarViewToggle_Click" Tag="Grid" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="6,4">
+                                <FontIcon Glyph="&#xE787;" FontSize="14" Foreground="#8C8C8C"/>
+                            </Button>
                         </StackPanel>
                     </Grid>
                     
-                    <ListView x:Name="CalendarListView" MaxHeight="260" SelectionMode="None" Margin="-12,0">
+                    <ListView x:Name="CalendarListView" MaxHeight="260" SelectionMode="None" Margin="-12,0" Visibility="Visible">
                         <ListView.ItemTemplate>
                             <DataTemplate>
                                 <Border Background="#1A1A1A" CornerRadius="16" Padding="16,12" Margin="12,4">
@@ -235,6 +242,23 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
+
+                    <Grid x:Name="CalendarGridView" Visibility="Collapsed" MaxHeight="260">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock x:Name="LeftMonthText" Text="August" Foreground="#8C8C8C" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                            <Grid x:Name="LeftMonthGrid"/>
+                        </StackPanel>
+                        
+                        <StackPanel Grid.Column="1" Margin="16,0,0,0">
+                            <TextBlock x:Name="RightMonthText" Text="September" Foreground="#8C8C8C" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                            <Grid x:Name="RightMonthGrid"/>
+                        </StackPanel>
+                    </Grid>
                 </StackPanel>
 
                 <!-- 3. TASKS PANEL -->
