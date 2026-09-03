@@ -16,6 +16,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Control;
 using Windows.System;
 using System.Diagnostics;
+using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
