@@ -174,7 +174,9 @@ namespace IslandOS.UI
                 if (_smtcManager != null)
                 {
                     _smtcManager.CurrentSessionChanged += SmtcManager_CurrentSessionChanged;
-                    UpdateMedia(_smtcManager.GetCurrentSession());
+                    var session = _smtcManager.GetCurrentSession();
+                    if (session != null) session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
+                    UpdateMedia(session);
                 }
             }
             catch {}
@@ -182,29 +184,61 @@ namespace IslandOS.UI
 
         private void SmtcManager_CurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
         {
-            DispatcherQueue.TryEnqueue(() => UpdateMedia(sender.GetCurrentSession()));
+            var session = sender.GetCurrentSession();
+            if (session != null) session.PlaybackInfoChanged += (s, e) => DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
+            DispatcherQueue.TryEnqueue(() => UpdateMedia(session));
         }
 
         private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
         {
-            if (session == null) return;
+            if (session == null)
+            {
+                DispatcherQueue.TryEnqueue(() => {
+                    CollapsedText.Visibility = Visibility.Visible;
+                    CollapsedMedia.Visibility = Visibility.Collapsed;
+                });
+                return;
+            }
+            
             _currentSession = session;
             
             try
             {
                 var info = await session.TryGetMediaPropertiesAsync();
-                if (info != null)
-                {
-                    MediaTitleText.Text = string.IsNullOrEmpty(info.Title) ? "Unknown" : info.Title;
-                    MediaArtistText.Text = string.IsNullOrEmpty(info.Artist) ? "Unknown" : info.Artist;
-                    
-                    if (info.Thumbnail != null)
+                var playbackInfo = session.GetPlaybackInfo();
+                
+                DispatcherQueue.TryEnqueue(() => {
+                    if (info != null)
                     {
-                        var stream = await info.Thumbnail.OpenReadAsync();
+                        MediaTitleText.Text = string.IsNullOrEmpty(info.Title) ? "Unknown" : info.Title;
+                        MediaArtistText.Text = string.IsNullOrEmpty(info.Artist) ? "Unknown" : info.Artist;
+                    }
+
+                    if (playbackInfo != null)
+                    {
+                        bool isPlaying = playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                        if (isPlaying || playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused)
+                        {
+                            CollapsedText.Visibility = Visibility.Collapsed;
+                            CollapsedMedia.Visibility = Visibility.Visible;
+                            CollapsedPlayPauseIcon.Glyph = isPlaying ? "\uE769" : "\uE768";
+                        }
+                        else
+                        {
+                            CollapsedText.Visibility = Visibility.Visible;
+                            CollapsedMedia.Visibility = Visibility.Collapsed;
+                        }
+                    }
+                });
+                
+                if (info != null && info.Thumbnail != null)
+                {
+                    var stream = await info.Thumbnail.OpenReadAsync();
+                    DispatcherQueue.TryEnqueue(async () => {
                         var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
                         await bitmap.SetSourceAsync(stream);
                         AlbumArtImage.Source = bitmap;
-                    }
+                    });
                 }
             }
             catch {}
