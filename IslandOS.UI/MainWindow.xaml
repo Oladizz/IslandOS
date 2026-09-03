@@ -5,7 +5,7 @@
     xmlns:media="using:Microsoft.UI.Xaml.Media"
     Title="IslandOS">
 
-    <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited">
+    <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited" PointerPressed="Island_PointerPressed" AllowDrop="True" DragEnter="Island_DragEnter" HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="20" Padding="0,0,0,40">
         <Grid.RenderTransform>
             <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
         </Grid.RenderTransform>
@@ -35,6 +35,13 @@
                     <Grid x:Name="CollapsedContent" VerticalAlignment="Center" HorizontalAlignment="Stretch" Width="136" Background="Transparent" PointerPressed="CollapsedContent_PointerPressed">
                         <!-- Default state -->
                         <TextBlock x:Name="CollapsedText" Text="Oladizz" Foreground="White" FontWeight="SemiBold" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        
+                        <!-- Battery State -->
+                        <StackPanel x:Name="CollapsedBattery" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
+                            <StackPanel.RenderTransform><TranslateTransform x:Name="BatteryTransform" X="20"/></StackPanel.RenderTransform>
+                            <FontIcon x:Name="BatteryIcon" Glyph="&#xE83F;" FontSize="14" Foreground="#1DB954"/>
+                            <TextBlock x:Name="BatteryText" Text="100%" Foreground="#1DB954" FontWeight="Bold" FontSize="14" VerticalAlignment="Center"/>
+                        </StackPanel>
                         
                         <!-- Media state -->
                         <Grid x:Name="CollapsedMedia" Visibility="Collapsed">

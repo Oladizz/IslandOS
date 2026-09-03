@@ -97,6 +97,7 @@ namespace IslandOS.UI
                 LoadCalendarEvents();
                 SetupMediaSync();
                 SetupClipboardManager();
+                SetupBatteryMonitor();
                 
                 TasksListView.ItemsSource = _tasksList;
                 ClipboardListView.ItemsSource = _clipboardHistory;
@@ -285,6 +286,108 @@ namespace IslandOS.UI
                 }
             }
             catch {}
+        }
+        
+        // --- BATTERY LOGIC ---
+        private DispatcherTimer _batteryTimer;
+        private Windows.System.Power.BatteryStatus _lastBatteryStatus;
+        
+        private void SetupBatteryMonitor()
+        {
+            try
+            {
+                Windows.System.Power.PowerManager.BatteryStatusChanged += (s, e) => DispatcherQueue.TryEnqueue(UpdateBatteryUI);
+                Windows.System.Power.PowerManager.RemainingChargePercentChanged += (s, e) => DispatcherQueue.TryEnqueue(UpdateBatteryUI);
+                
+                _lastBatteryStatus = Windows.System.Power.PowerManager.BatteryStatus;
+                
+                _batteryTimer = new DispatcherTimer();
+                _batteryTimer.Interval = TimeSpan.FromMinutes(2);
+                _batteryTimer.Tick += (s, e) => ShowBatteryForAMinute();
+                _batteryTimer.Start();
+                
+                UpdateBatteryUI();
+            }
+            catch {}
+        }
+        
+        private void UpdateBatteryUI()
+        {
+            try
+            {
+                int charge = Windows.System.Power.PowerManager.RemainingChargePercent;
+                var status = Windows.System.Power.PowerManager.BatteryStatus;
+                
+                BatteryText.Text = $"{charge}%";
+                
+                if (status == Windows.System.Power.BatteryStatus.Charging)
+                {
+                    BatteryIcon.Glyph = "\uE83E"; // Battery charging icon
+                    BatteryIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84)); // Green
+                    BatteryText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84));
+                    
+                    if (_lastBatteryStatus != Windows.System.Power.BatteryStatus.Charging)
+                    {
+                        ShowBatteryForAMinute();
+                    }
+                }
+                else
+                {
+                    BatteryIcon.Glyph = "\uE83F"; // Battery normal icon
+                    BatteryIcon.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+                    BatteryText.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+                }
+                
+                _lastBatteryStatus = status;
+            }
+            catch {}
+        }
+        
+        private void ShowBatteryForAMinute()
+        {
+            if (_isExpanded) return;
+            
+            CollapsedText.Visibility = Visibility.Collapsed;
+            CollapsedMedia.Visibility = Visibility.Collapsed;
+            CollapsedBattery.Visibility = Visibility.Visible;
+            
+            Storyboard sb = new Storyboard();
+            DoubleAnimation slideIn = new DoubleAnimation() { To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(300)), EasingFunction = new CircleEase() { EasingMode = EasingMode.EaseOut } };
+            DoubleAnimation fadeIn = new DoubleAnimation() { To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(300)) };
+            
+            Storyboard.SetTarget(slideIn, BatteryTransform);
+            Storyboard.SetTargetProperty(slideIn, "X");
+            Storyboard.SetTarget(fadeIn, CollapsedBattery);
+            Storyboard.SetTargetProperty(fadeIn, "Opacity");
+            
+            sb.Children.Add(slideIn);
+            sb.Children.Add(fadeIn);
+            sb.Begin();
+            
+            // Hide after 1 minute (60,000 ms)
+            Task.Delay(60000).ContinueWith(_ => DispatcherQueue.TryEnqueue(() => {
+                if (CollapsedBattery.Visibility == Visibility.Visible)
+                {
+                    Storyboard sbOut = new Storyboard();
+                    DoubleAnimation slideOut = new DoubleAnimation() { To = -20, Duration = new Duration(TimeSpan.FromMilliseconds(300)), EasingFunction = new CircleEase() { EasingMode = EasingMode.EaseIn } };
+                    DoubleAnimation fadeOut = new DoubleAnimation() { To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(300)) };
+                    
+                    Storyboard.SetTarget(slideOut, BatteryTransform);
+                    Storyboard.SetTargetProperty(slideOut, "X");
+                    Storyboard.SetTarget(fadeOut, CollapsedBattery);
+                    Storyboard.SetTargetProperty(fadeOut, "Opacity");
+                    
+                    sbOut.Completed += (s, e) => {
+                        CollapsedBattery.Visibility = Visibility.Collapsed;
+                        BatteryTransform.X = 20; // reset
+                        UpdateMedia(_currentSession); // restore text or media
+                    };
+                    
+                    sbOut.Children.Add(slideOut);
+                    sbOut.Children.Add(fadeOut);
+                    sbOut.Begin();
+                }
+            }));
         }
 
         private async void MediaPlayPause_Click(object sender, RoutedEventArgs e)
@@ -485,6 +588,11 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             if (!_expandOnClick) ExpandIsland();
+        }
+        
+        private void Island_DragEnter(object sender, DragEventArgs e)
+        {
+            ExpandIsland();
         }
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
