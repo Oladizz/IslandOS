@@ -132,12 +132,60 @@ namespace IslandOS.UI
         }
         
         // --- TASKS LOGIC ---
+        private string _pendingTaskTime = null;
+
+        private void TaskTimeToggle_Click(object sender, RoutedEventArgs e)
+        {
+            TaskDefaultInputGrid.Visibility = Visibility.Collapsed;
+            TaskTimeSelectionGrid.Visibility = Visibility.Visible;
+            TaskTimePicker.Time = DateTime.Now.TimeOfDay;
+        }
+
+        private void TaskTimeCancel_Click(object sender, RoutedEventArgs e)
+        {
+            TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;
+            TaskDefaultInputGrid.Visibility = Visibility.Visible;
+            _pendingTaskTime = null;
+            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140));
+        }
+
+        private void TaskTimeDone_Click(object sender, RoutedEventArgs e)
+        {
+            TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;
+            TaskDefaultInputGrid.Visibility = Visibility.Visible;
+            
+            DateTime dt = DateTime.Today.Add(TaskTimePicker.Time);
+            _pendingTaskTime = dt.ToString("h:mm tt");
+            
+            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+        }
+
+        private void UpdateTaskIndicator()
+        {
+            int pending = _tasksList.Count(t => !t.IsCompleted);
+            if (pending > 0)
+            {
+                CollapsedTaskIndicator.Visibility = Visibility.Visible;
+                CollapsedTaskCount.Text = pending.ToString();
+            }
+            else
+            {
+                CollapsedTaskIndicator.Visibility = Visibility.Collapsed;
+            }
+        }
+
         private void AddTask_Click(object sender, RoutedEventArgs e)
         {
             if (!string.IsNullOrWhiteSpace(TaskInputBox.Text))
             {
-                _tasksList.Add(new TaskItem() { Title = TaskInputBox.Text });
+                _tasksList.Add(new TaskItem() { 
+                    Title = TaskInputBox.Text,
+                    TimeText = _pendingTaskTime
+                });
                 TaskInputBox.Text = "";
+                _pendingTaskTime = null;
+                TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                UpdateTaskIndicator();
             }
         }
         private void TaskInputBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -149,10 +197,10 @@ namespace IslandOS.UI
             if (sender is Button b && b.Tag is string id)
             {
                 for (int i = 0; i < _tasksList.Count; i++)
-                    if (_tasksList[i].Id == id) { _tasksList.RemoveAt(i); break; }
+                    if (_tasksList[i].Id == id) { _tasksList.RemoveAt(i); UpdateTaskIndicator(); break; }
             }
         }
-        private void Task_Checked(object sender, RoutedEventArgs e) { } // DataBinding handles state
+        private void Task_Checked(object sender, RoutedEventArgs e) { UpdateTaskIndicator(); }
 
         // --- CLIPBOARD LOGIC ---
         private void SetupClipboardManager()
@@ -1160,6 +1208,9 @@ namespace IslandOS.UI
         private string _title;
         public string Title { get => _title; set { _title = value; Notify("Title"); } }
         
+        public string TimeText { get; set; }
+        public Microsoft.UI.Xaml.Visibility TimeVisibility => string.IsNullOrEmpty(TimeText) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+
         private bool _isCompleted;
         public bool IsCompleted { 
             get => _isCompleted; 
