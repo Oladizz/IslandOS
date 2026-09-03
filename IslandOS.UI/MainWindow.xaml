@@ -61,37 +61,52 @@
                     </Grid>
 
                     <!-- Tabs -->
-                    <Border x:Name="SpotifyTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" Visibility="Collapsed">
+                    <Border x:Name="SpotifyTab" Background="Transparent" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
-                        <FontIcon Glyph="&#xE189;" FontSize="16" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE189;" FontSize="14" Foreground="#1DB954" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="SpotifyTabText" Text="Media" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
                     
-                    <Border x:Name="CalendarTab" Background="Transparent" CornerRadius="16" Padding="14,8" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" Visibility="Collapsed">
-                        <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="40" CenterY="16"/></Border.RenderTransform>
+                    <Border x:Name="CalendarTab" Background="Transparent" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" Visibility="Collapsed">
+                        <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE787;" FontSize="14" Foreground="White"/>
-                            <TextBlock Text="Calendar" Foreground="White" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <FontIcon Glyph="&#xE787;" FontSize="14" Foreground="#8C8C8C" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CalendarTabText" Text="Calendar" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                         </StackPanel>
                     </Border>
 
-                    <Border x:Name="TasksTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Tasks" Visibility="Collapsed">
+                    <Border x:Name="TasksTab" Background="Transparent" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Tasks" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
-                        <FontIcon Glyph="&#xE73A;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE73A;" FontSize="14" Foreground="#8C8C8C" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TasksTabText" Text="Tasks" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
                     
-                    <Border x:Name="ClipboardTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Clipboard" Visibility="Collapsed">
+                    <Border x:Name="ClipboardTab" Background="Transparent" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Clipboard" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
-                        <FontIcon Glyph="&#xE77F;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE77F;" FontSize="14" Foreground="#8C8C8C" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ClipboardTabText" Text="Clipboard" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
                     
-                    <Border x:Name="ShelfTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Shelf" Visibility="Collapsed">
+                    <Border x:Name="ShelfTab" Background="Transparent" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Shelf" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
-                        <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#8C8C8C" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ShelfTabText" Text="Shelf" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
                     
-                    <Border x:Name="PomodoroTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Pomodoro" Visibility="Collapsed">
+                    <Border x:Name="PomodoroTab" Background="Transparent" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Pomodoro" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
-                        <FontIcon Glyph="&#xE916;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE916;" FontSize="14" Foreground="#8C8C8C" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="PomodoroTabText" Text="Pomodoro" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
                 

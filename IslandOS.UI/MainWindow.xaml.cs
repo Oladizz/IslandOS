@@ -479,8 +479,17 @@ namespace IslandOS.UI
             
             foreach (UIElement child in NavStack.Children)
             {
-                if (child is Border b) b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                if (child is Border b)
+                {
+                    b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                    if (b.Child is StackPanel sp && sp.Children.Count > 1)
+                    {
+                        if (sp.Children[0] is FontIcon icon) icon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140)); // #8C8C8C
+                        if (sp.Children[1] is TextBlock tb) tb.Visibility = Visibility.Collapsed;
+                    }
+                }
             }
+            ActiveIndicator.Opacity = 0;
         }
         
         private void ExpandOnClickToggle_Toggled(object sender, RoutedEventArgs e)
@@ -522,23 +531,13 @@ namespace IslandOS.UI
                 var transform = border.TransformToVisual(NavStack);
                 var point = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
                 
-                Storyboard sb = new Storyboard();
-                DoubleAnimation moveAnim = new DoubleAnimation();
-                moveAnim.To = point.X + (border.ActualWidth / 2) - 2; 
-                moveAnim.Duration = new Duration(TimeSpan.FromMilliseconds(400));
-                moveAnim.EasingFunction = new CircleEase() { EasingMode = EasingMode.EaseOut };
-                
-                Storyboard.SetTarget(moveAnim, IndicatorTransform);
-                Storyboard.SetTargetProperty(moveAnim, "X");
-                sb.Children.Add(moveAnim);
-                sb.Begin();
-
                 MediaPanel.Visibility = Visibility.Collapsed;
                 CalendarPanel.Visibility = Visibility.Collapsed;
                 TasksPanel.Visibility = Visibility.Collapsed;
                 ClipboardPanel.Visibility = Visibility.Collapsed;
                 PomodoroPanel.Visibility = Visibility.Collapsed;
                 ShelfPanel.Visibility = Visibility.Collapsed;
+                SettingsPanel.Visibility = Visibility.Collapsed;
 
                 switch (tag)
                 {
@@ -552,9 +551,44 @@ namespace IslandOS.UI
                 
                 foreach (UIElement child in NavStack.Children)
                 {
-                    if (child is Border b && b != border) b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                    if (child is Border b)
+                    {
+                        b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                        if (b.Child is StackPanel sp && sp.Children.Count > 1)
+                        {
+                            if (sp.Children[0] is FontIcon icon) icon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140)); // #8C8C8C
+                            if (sp.Children[1] is TextBlock tb) tb.Visibility = Visibility.Collapsed;
+                        }
+                    }
                 }
-                border.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 255, 255, 255));
+                
+                border.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(25, 255, 255, 255)); // Lighter dark pill
+                if (border.Child is StackPanel activeSp && activeSp.Children.Count > 1)
+                {
+                    if (activeSp.Children[0] is FontIcon icon)
+                    {
+                        if (tag == "Media") icon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84)); // Spotify green
+                        else icon.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+                    }
+                    if (activeSp.Children[1] is TextBlock activeTb) activeTb.Visibility = Visibility.Visible;
+                }
+                
+                // Animate indicator under the new center of the expanded tab
+                ActiveIndicator.Opacity = 1;
+                border.UpdateLayout();
+                var newTransform = border.TransformToVisual(NavStack);
+                var newPoint = newTransform.TransformPoint(new Windows.Foundation.Point(0, 0));
+                
+                Storyboard sb = new Storyboard();
+                DoubleAnimation moveAnim = new DoubleAnimation();
+                moveAnim.To = newPoint.X + (border.ActualWidth / 2) - 2; 
+                moveAnim.Duration = new Duration(TimeSpan.FromMilliseconds(300));
+                moveAnim.EasingFunction = new CircleEase() { EasingMode = EasingMode.EaseOut };
+                
+                Storyboard.SetTarget(moveAnim, IndicatorTransform);
+                Storyboard.SetTargetProperty(moveAnim, "X");
+                sb.Children.Add(moveAnim);
+                sb.Begin();
             }
         }
 
