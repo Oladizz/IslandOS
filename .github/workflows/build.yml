@@ -44,6 +44,10 @@ jobs:
         New-Item -ItemType Directory -Force -Path IslandOS-Release | Out-Null
         # Copy the full self-contained publish output
         Copy-Item IslandOS.UI\publish\* IslandOS-Release\ -Recurse -Force
+        # Unpackaged WinUI 3 apps require the PRI to be named resources.pri, but MSBuild outputs AssemblyName.pri
+        if (Test-Path IslandOS-Release\IslandOS.pri) {
+          Rename-Item IslandOS-Release\IslandOS.pri resources.pri
+        }
         # Copy the Rust core DLL alongside the exe
         Copy-Item IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\ -Force
         # List contents for debugging
