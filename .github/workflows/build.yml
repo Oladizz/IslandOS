@@ -66,6 +66,10 @@ jobs:
                 Write-Host "--- islandos.log ---"
                 Get-Content "$env:APPDATA\IslandOS\islandos.log"
             }
+            if (Test-Path "$env:APPDATA\IslandOS\launch.log") {
+                Write-Host "--- launch.log ---"
+                Get-Content "$env:APPDATA\IslandOS\launch.log"
+            }
             exit 1
         } else {
             Write-Host "App is running successfully! It did not crash."
