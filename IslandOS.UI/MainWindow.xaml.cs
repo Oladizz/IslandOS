@@ -30,7 +30,8 @@ namespace IslandOS.UI
         private double _currentRadius = 22;
         private double _targetRadius = 22;
         private int _screenWidth = 1920;
-        private bool _isHovered = false;
+        
+        private Random _rnd = new Random();
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
@@ -60,24 +61,50 @@ namespace IslandOS.UI
                 this.Activated += OnWindowActivated;
                 RootGrid.Loaded += OnWindowLoaded;
                 
-                // Set up Pomodoro Timer
                 _pomodoroTimer = new DispatcherTimer();
                 _pomodoroTimer.Interval = TimeSpan.FromSeconds(1);
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
 
-                // Set up Window Animation Timer (runs at ~60fps)
                 _animTimer = new DispatcherTimer();
                 _animTimer.Interval = TimeSpan.FromMilliseconds(16);
                 _animTimer.Tick += AnimTimer_Tick;
 
-                // Setup Calendar
                 SetupCalendar();
+                
+                // Start Audio Waveform Animation
+                StartAudioWaveform();
             }
             catch (Exception ex)
             {
                 App.WriteCrashLog("MainWindow constructor failed", ex);
                 throw;
             }
+        }
+        
+        private void StartAudioWaveform()
+        {
+            AnimateWaveBar(Wave1);
+            AnimateWaveBar(Wave2);
+            AnimateWaveBar(Wave3);
+            AnimateWaveBar(Wave4);
+            AnimateWaveBar(Wave5);
+        }
+
+        private void AnimateWaveBar(ScaleTransform wave)
+        {
+            Storyboard sb = new Storyboard();
+            DoubleAnimation anim = new DoubleAnimation();
+            anim.To = _rnd.NextDouble() * 0.8 + 0.2; // Random scale between 0.2 and 1.0
+            anim.Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(150, 300))); // Random fluid speed
+            anim.EasingFunction = new SineEase() { EasingMode = EasingMode.EaseInOut };
+            
+            Storyboard.SetTarget(anim, wave);
+            Storyboard.SetTargetProperty(anim, "ScaleY");
+            sb.Children.Add(anim);
+            
+            // Loop by firing another animation when this one completes
+            sb.Completed += (s, e) => AnimateWaveBar(wave);
+            sb.Begin();
         }
 
         private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
@@ -115,11 +142,9 @@ namespace IslandOS.UI
                     presenter.IsResizable = false;
                 }
 
-                // Transparent background setup (no acrylic, pure raw)
                 this.SystemBackdrop = null; 
                 this.ExtendsContentIntoTitleBar = true;
 
-                // Make window a tool window to fully support hiding from Alt+Tab
                 int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
                 SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TOOLWINDOW);
 
@@ -129,7 +154,6 @@ namespace IslandOS.UI
                     _screenWidth = displayArea.WorkArea.Width;
                 }
                 
-                // Initialize perfectly tight window sizes
                 ApplyWindowBounds();
                 _animTimer.Start();
             }
@@ -139,14 +163,9 @@ namespace IslandOS.UI
             }
         }
 
-        // --- SLOW MORPHING WINDOW ANIMATION ---
-
         private void AnimTimer_Tick(object sender, object e)
         {
-            // Lerp sizes for a slow, smooth, deliberate morph over time
-            // Lerp factor of 0.08 means it takes about 1 second to fully transition
             double lerp = 0.08;
-            
             bool changed = false;
             
             if (Math.Abs(_currentWidth - _targetWidth) > 0.5)
@@ -180,14 +199,12 @@ namespace IslandOS.UI
         {
             int w = (int)_currentWidth;
             int h = (int)_currentHeight;
-            int r = (int)_currentRadius * 2; // CreateRoundRectRgn diameter
+            int r = (int)_currentRadius * 2;
             int x = (_screenWidth - w) / 2;
-            int y = 12; // 12px from top
+            int y = 12;
 
-            // Move and resize the actual window container
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
             
-            // Set the window region to perfectly clip the background out! (creates true pill shape)
             IntPtr hRgn = CreateRoundRectRgn(0, 0, w, h, r, r);
             SetWindowRgn(_hwnd, hRgn, true);
             DeleteObject(hRgn);
@@ -195,14 +212,11 @@ namespace IslandOS.UI
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            _isHovered = true;
-            
-            // Expand to 4x pill width slowly
             _targetWidth = 640; 
             _targetHeight = 320;
-            _targetRadius = 24; // slightly less round when expanded
+            _targetRadius = 24;
 
-            CollapsedText.Visibility = Visibility.Collapsed;
+            CollapsedContent.Visibility = Visibility.Collapsed;
             
             foreach (UIElement child in NavStack.Children)
             {
@@ -224,14 +238,11 @@ namespace IslandOS.UI
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            _isHovered = false;
-            
-            // Shrink back to tiny pill
             _targetWidth = 160;
             _targetHeight = 44;
-            _targetRadius = 22; // fully rounded pill
+            _targetRadius = 22;
 
-            CollapsedText.Visibility = Visibility.Visible;
+            CollapsedContent.Visibility = Visibility.Visible;
             
             foreach (UIElement child in NavStack.Children)
             {
@@ -245,13 +256,10 @@ namespace IslandOS.UI
             SettingsIcon.Opacity = 0;
         }
 
-        // --- NAVIGATION & INDICATOR ---
-
         private void Tab_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
             if (sender is Border border && border.Tag is string tag)
             {
-                // Animate indicator dot to the selected tab
                 var transform = border.TransformToVisual(NavStack);
                 var point = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
                 
@@ -266,7 +274,6 @@ namespace IslandOS.UI
                 sb.Children.Add(moveAnim);
                 sb.Begin();
 
-                // Switch panels
                 MediaPanel.Visibility = Visibility.Collapsed;
                 CalendarPanel.Visibility = Visibility.Collapsed;
                 TasksPanel.Visibility = Visibility.Collapsed;
@@ -284,12 +291,11 @@ namespace IslandOS.UI
                     case "Shelf": ShelfPanel.Visibility = Visibility.Visible; break;
                 }
                 
-                // Update active appearance
                 foreach (UIElement child in NavStack.Children)
                 {
                     if (child is Border b && b != border) b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 }
-                border.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 255, 255, 255)); // #26FFFFFF
+                border.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 255, 255, 255));
             }
         }
 
@@ -322,8 +328,6 @@ namespace IslandOS.UI
             sb.Children.Add(scaleY);
             sb.Begin();
         }
-
-        // --- POMODORO TIMER ---
         
         private void Pomodoro_Toggle(object sender, RoutedEventArgs e)
         {
@@ -350,8 +354,6 @@ namespace IslandOS.UI
             }
         }
 
-        // --- SHELF DRAG & DROP ---
-
         private void Shelf_DragOver(object sender, DragEventArgs e)
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
@@ -368,8 +370,6 @@ namespace IslandOS.UI
                 }
             }
         }
-
-        // --- CALENDAR LOGIC ---
         
         private void SetupCalendar()
         {

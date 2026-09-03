@@ -5,7 +5,6 @@
     xmlns:media="using:Microsoft.UI.Xaml.Media"
     Title="IslandOS">
 
-    <!-- The root grid fills the entire Window, which is now animated in size via C# -->
     <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited">
         <Grid x:Name="ExpandedContent" Margin="16,10,16,10">
             <Grid.RowDefinitions>
@@ -28,8 +27,30 @@
                 </Ellipse>
 
                 <StackPanel x:Name="NavStack" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
-                    <!-- Placeholder text when collapsed -->
-                    <TextBlock x:Name="CollapsedText" Text="IslandOS" Foreground="White" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Visible" Margin="0,0,0,0"/>
+                    
+                    <!-- Collapsed State: Name and Audio Waveform -->
+                    <StackPanel x:Name="CollapsedContent" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock Text="Oladizz" Foreground="White" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+                        
+                        <!-- Hardware Accelerated Audio Waveform -->
+                        <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="4,0,0,0">
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.5" CenterY="7"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.8" CenterY="7"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.4" CenterY="7"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave5" ScaleY="0.6" CenterY="7"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                        </StackPanel>
+                    </StackPanel>
 
                     <!-- Spotify Tab Icon -->
                     <Border x:Name="SpotifyTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" Visibility="Collapsed">
