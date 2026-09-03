@@ -35,34 +35,15 @@ jobs:
         cd IslandOS.UI
         dotnet restore -p:Platform=x64
 
-    - name: Build Standalone Windows App
+    - name: Publish Self-Contained Windows App
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
+        dotnet publish IslandOS.UI\IslandOS.UI.csproj -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:UseAppHost=true -o publish
 
     - name: Bundle Standalone Executable and Runtime
       run: |
-        mkdir IslandOS-Release
-        copy IslandOS.UI\publish\* IslandOS-Release\
-        copy IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\
-        
-    - name: Generate Runtime Config
-      run: |
-        $config = @{
-          runtimeOptions = @{
-            tfm = "net8.0"
-            frameworks = @(
-              @{
-                name = "Microsoft.NETCore.App"
-                version = "8.0.0"
-              },
-              @{
-                name = "Microsoft.WindowsDesktop.App"
-                version = "8.0.0"
-              }
-            )
-          }
-        } | ConvertTo-Json -Depth 5
-        Set-Content -Path "IslandOS-Release\IslandOS.runtimeconfig.json" -Value $config
+        New-Item -ItemType Directory -Force -Path IslandOS-Release | Out-Null
+        Copy-Item IslandOS.UI\publish\* IslandOS-Release\ -Recurse -Force
+        Copy-Item IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\ -Force
 
     - name: Build Setup Wizard (Inno Setup)
       uses: Minionguyjpro/Inno-Setup-Action@v1.2.2

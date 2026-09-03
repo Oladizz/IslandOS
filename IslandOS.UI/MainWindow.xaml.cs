@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -10,21 +9,64 @@ namespace IslandOS.UI
     public sealed partial class MainWindow : Window
     {
         private AppWindow _appWindow;
+        private bool _startupConfigurationComplete;
 
         public MainWindow()
         {
             try
             {
                 this.InitializeComponent();
+                this.Activated += OnWindowActivated;
+                this.Loaded += OnWindowLoaded;
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("MainWindow constructor failed", ex);
+                throw;
+            }
+        }
 
+        private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+        {
+            if (_startupConfigurationComplete)
+            {
+                return;
+            }
+
+            _startupConfigurationComplete = true;
+            ConfigureWindowLayout();
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            if (_startupConfigurationComplete)
+            {
+                return;
+            }
+
+            _startupConfigurationComplete = true;
+            ConfigureWindowLayout();
+        }
+
+        private void ConfigureWindowLayout()
+        {
+            try
+            {
                 IntPtr hwnd = WindowNative.GetWindowHandle(this);
+                if (hwnd == IntPtr.Zero)
+                {
+                    return;
+                }
+
                 WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
                 _appWindow = AppWindow.GetFromWindowId(windowId);
+                if (_appWindow == null)
+                {
+                    return;
+                }
 
-                // Configure modern desktop window position & size
                 _appWindow.Resize(new Windows.Graphics.SizeInt32(600, 500));
-                
-                // Center the Dynamic Island at the top of the primary monitor
+
                 var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
                 if (displayArea != null)
                 {
@@ -34,9 +76,7 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
-                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                string logFile = System.IO.Path.Combine(appData, "IslandOS", "islandos.log");
-                try { System.IO.File.AppendAllText(logFile, $"[{DateTime.Now}] MainWindow Init Exception:\n{ex}\n"); } catch { }
+                App.WriteCrashLog("MainWindow.ConfigureWindowLayout failed", ex);
             }
         }
 
