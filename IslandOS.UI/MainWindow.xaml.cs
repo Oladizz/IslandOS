@@ -17,7 +17,7 @@ namespace IslandOS.UI
             {
                 this.InitializeComponent();
                 this.Activated += OnWindowActivated;
-                this.Loaded += OnWindowLoaded;
+                RootGrid.Loaded += OnWindowLoaded;
             }
             catch (Exception ex)
             {
