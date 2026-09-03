@@ -684,14 +684,14 @@ namespace IslandOS.UI
             get => _isCompleted; 
             set { 
                 _isCompleted = value; 
-                Decoration = value ? Windows.UI.Text.TextDecorations.Strikethrough : Windows.UI.Text.TextDecorations.None;
+                Decoration = value ? global::Windows.UI.Text.TextDecorations.Strikethrough : global::Windows.UI.Text.TextDecorations.None;
                 Notify("IsCompleted"); 
                 Notify("Decoration");
             } 
         }
         
-        private Windows.UI.Text.TextDecorations _decoration = Windows.UI.Text.TextDecorations.None;
-        public Windows.UI.Text.TextDecorations Decoration { get => _decoration; set { _decoration = value; Notify("Decoration"); } }
+        private global::Windows.UI.Text.TextDecorations _decoration = global::Windows.UI.Text.TextDecorations.None;
+        public global::Windows.UI.Text.TextDecorations Decoration { get => _decoration; set { _decoration = value; Notify("Decoration"); } }
 
         public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
         private void Notify(string prop) => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(prop));
