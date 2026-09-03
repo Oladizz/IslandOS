@@ -49,7 +49,7 @@ namespace IslandOS.UI
         
         // Tasks & Clipboard
         private System.Collections.ObjectModel.ObservableCollection<TaskItem> _tasksList = new System.Collections.ObjectModel.ObservableCollection<TaskItem>();
-        private System.Collections.ObjectModel.ObservableCollection<string> _clipboardHistory = new System.Collections.ObjectModel.ObservableCollection<string>();
+        private System.Collections.ObjectModel.ObservableCollection<ClipboardItem> _clipboardHistory = new System.Collections.ObjectModel.ObservableCollection<ClipboardItem>();
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
@@ -143,9 +143,9 @@ namespace IslandOS.UI
                         if (!string.IsNullOrWhiteSpace(text))
                         {
                             DispatcherQueue.TryEnqueue(() => {
-                                if (!_clipboardHistory.Contains(text))
+                                if (!_clipboardHistory.Any(c => c.Text == text))
                                 {
-                                    _clipboardHistory.Insert(0, text);
+                                    _clipboardHistory.Insert(0, new ClipboardItem { Text = text, TimeString = DateTime.Now.ToString("HH:mm") });
                                     if (_clipboardHistory.Count > 15) _clipboardHistory.RemoveAt(15);
                                 }
                             });
@@ -164,11 +164,12 @@ namespace IslandOS.UI
         
         private void ClipboardListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (ClipboardListView.SelectedItem is string text)
+            if (e.AddedItems.Count > 0 && e.AddedItems[0] is ClipboardItem item)
             {
-                var package = new DataPackage();
-                package.SetText(text);
+                var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                package.SetText(item.Text);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                ClipboardListView.SelectedItem = null; // Reset selection
             }
         }
         
@@ -804,12 +805,20 @@ namespace IslandOS.UI
                 _isCompleted = value; 
                 Notify("IsCompleted"); 
                 Notify("StrikethroughVisibility");
+                Notify("IncompleteVisibility");
             } 
         }
         
         public Microsoft.UI.Xaml.Visibility StrikethroughVisibility => IsCompleted ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+        public Microsoft.UI.Xaml.Visibility IncompleteVisibility => IsCompleted ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
 
         public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
         private void Notify(string prop) => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(prop));
+    }
+    
+    public class ClipboardItem
+    {
+        public string Text { get; set; }
+        public string TimeString { get; set; }
     }
 }
