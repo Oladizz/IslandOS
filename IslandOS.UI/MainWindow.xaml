@@ -3,9 +3,24 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:media="using:Microsoft.UI.Xaml.Media"
+    xmlns:tb="using:H.NotifyIcon"
     Title="IslandOS">
 
-    <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited" PointerPressed="Island_PointerPressed" AllowDrop="True" DragEnter="Island_DragEnter" HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="20" Padding="0,0,0,40">
+    <Grid x:Name="RootLayout">
+        <!-- SYSTEM TRAY ICON -->
+        <tb:TaskbarIcon x:Name="TrayIcon"
+                        ToolTipText="IslandOS"
+                        IconSource="/Assets/Square44x44Logo.scale-200.png"
+                        LeftClickCommand="{x:Bind ShowWindowCommand}">
+            <tb:TaskbarIcon.ContextFlyout>
+                <MenuFlyout>
+                    <MenuFlyoutItem Text="Show Island" Click="ShowIsland_Click"/>
+                    <MenuFlyoutItem Text="Exit" Click="ExitApp_Click"/>
+                </MenuFlyout>
+            </tb:TaskbarIcon.ContextFlyout>
+        </tb:TaskbarIcon>
+
+        <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited" PointerPressed="Island_PointerPressed" AllowDrop="True" DragEnter="Island_DragEnter" HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="20" Padding="0,0,0,40">
         <Grid.RenderTransform>
             <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
         </Grid.RenderTransform>
@@ -369,5 +384,6 @@
 
             </Grid>
         </Grid>
+    </Grid>
     </Grid>
 </Window>

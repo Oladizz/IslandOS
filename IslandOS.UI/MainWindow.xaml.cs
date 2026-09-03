@@ -64,6 +64,21 @@ namespace IslandOS.UI
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
 
+        [DllImport("comctl32.dll")]
+        public static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass, IntPtr dwRefData);
+
+        [DllImport("comctl32.dll")]
+        public static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        public delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
+        private SubclassProc _subclassProc;
+
         // Settings Data
         private string _settingsDataPath;
         private bool _expandOnClick = false;
@@ -71,6 +86,11 @@ namespace IslandOS.UI
 
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
+        
+        // Command for Tray Icon Click
+        public System.Windows.Input.ICommand ShowWindowCommand { get; } = new RelayCommand(ToggleIslandVisibility);
+        private static MainWindow _instance;
+        private bool _isHidden = false;
 
         public MainWindow()
         {
@@ -468,7 +488,8 @@ namespace IslandOS.UI
                 this.ExtendsContentIntoTitleBar = true;
 
                 int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TOOLWINDOW);
+                const int WS_EX_APPWINDOW = 0x00040000;
+                SetWindowLong(_hwnd, GWL_EXSTYLE, (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
 
                 var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
                 if (displayArea != null)
@@ -477,12 +498,55 @@ namespace IslandOS.UI
                 }
                 
                 ApplyWindowBounds();
+                
+                // Set up global hotkey (Win + Shift + I) -> MOD_WIN (0x0008) | MOD_SHIFT (0x0004) = 0x000C, 'I' is 0x49
+                RegisterHotKey(_hwnd, 1, 0x000C, 0x49);
+                _subclassProc = new SubclassProc(WindowProc);
+                SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
+                
                 _animTimer.Start();
+                _instance = this;
             }
             catch (Exception ex)
             {
                 App.WriteCrashLog("MainWindow.ConfigureWindowLayout failed", ex);
             }
+        }
+        
+        private IntPtr WindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData)
+        {
+            if (uMsg == 0x0312) // WM_HOTKEY
+            {
+                ToggleIslandVisibility(null);
+            }
+            return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+        }
+
+        private static void ToggleIslandVisibility(object parameter)
+        {
+            if (_instance == null) return;
+            if (_instance._isHidden)
+            {
+                _instance._isHidden = false;
+                _instance._appWindow.Show();
+            }
+            else
+            {
+                if (!_instance._isExpanded) _instance.ExpandIsland();
+                else _instance.CollapseIsland();
+            }
+        }
+        
+        private void ShowIsland_Click(object sender, RoutedEventArgs e)
+        {
+            _isHidden = false;
+            _appWindow.Show();
+        }
+
+        private void ExitApp_Click(object sender, RoutedEventArgs e)
+        {
+            UnregisterHotKey(_hwnd, 1);
+            Application.Current.Exit();
         }
 
         private void AnimTimer_Tick(object sender, object e)
@@ -960,7 +1024,7 @@ namespace IslandOS.UI
         }
         
         public Microsoft.UI.Xaml.Visibility StrikethroughVisibility => IsCompleted ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-        public Microsoft.UI.Xaml.Visibility IncompleteVisibility => IsCompleted ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+        public Microsoft.UI.Xaml.Visibility IncompleteVisibility => _isCompleted ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
 
         public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
         private void Notify(string prop) => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(prop));
@@ -979,5 +1043,14 @@ namespace IslandOS.UI
         public Microsoft.UI.Xaml.Media.SolidColorBrush ColorBrush { get; set; }
         public string TagText { get; set; }
         public Microsoft.UI.Xaml.Visibility TagVisibility => string.IsNullOrEmpty(TagText) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+    }
+    
+    public class RelayCommand : System.Windows.Input.ICommand
+    {
+        private Action<object> _execute;
+        public RelayCommand(Action<object> execute) => _execute = execute;
+        public bool CanExecute(object parameter) => true;
+        public event EventHandler CanExecuteChanged { add { } remove { } }
+        public void Execute(object parameter) => _execute(parameter);
     }
 }
