@@ -35,15 +35,21 @@ jobs:
         cd IslandOS.UI
         dotnet restore -p:Platform=x64
 
-    - name: Publish Self-Contained Windows App
+    - name: Build to generate PRI
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:OutputPath=publish\
+        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /t:Build /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true
+
+    - name: Publish Self-Contained AppHost
+      run: |
+        msbuild IslandOS.UI\IslandOS.UI.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:PublishDir=publish\
 
     - name: Bundle Release Package
       run: |
         New-Item -ItemType Directory -Force -Path IslandOS-Release | Out-Null
         # Copy the full self-contained publish output
         Copy-Item IslandOS.UI\publish\* IslandOS-Release\ -Recurse -Force
+        # Copy the valid PRI generated from the Build target, and rename it to resources.pri
+        Copy-Item IslandOS.UI\bin\x64\Release\net8.0-windows10.0.19041.0\win-x64\IslandOS.pri IslandOS-Release\resources.pri -Force
         # Copy the Rust core DLL alongside the exe
         Copy-Item IslandOS.Core\target\release\islandos_core.dll IslandOS-Release\ -Force
         # List contents for debugging
