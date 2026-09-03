@@ -62,6 +62,11 @@ namespace IslandOS.UI
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
 
+        // Settings Data
+        private string _settingsDataPath;
+        private bool _expandOnClick = false;
+        private bool _isExpanded = false;
+
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
 
@@ -74,6 +79,7 @@ namespace IslandOS.UI
                 RootGrid.Loaded += OnWindowLoaded;
                 
                 _shelfDataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS", "shelf.json");
+                _settingsDataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS", "settings.json");
                 
                 _pomodoroTimer = new DispatcherTimer();
                 _pomodoroTimer.Interval = TimeSpan.FromSeconds(1);
@@ -86,6 +92,7 @@ namespace IslandOS.UI
                 SetupCalendar();
                 StartAudioWaveform();
                 LoadShelf();
+                LoadSettings();
                 SetupMediaSync();
                 SetupClipboardManager();
                 
@@ -385,8 +392,10 @@ namespace IslandOS.UI
             DeleteObject(hRgn);
         }
 
-        private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
+        private void ExpandIsland()
         {
+            if (_isExpanded) return;
+            _isExpanded = true;
             _targetWidth = 640; 
             _targetHeight = 360;
             _targetRadius = 24;
@@ -411,8 +420,10 @@ namespace IslandOS.UI
             sb.Begin();
         }
 
-        private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
+        private void CollapseIsland()
         {
+            if (!_isExpanded) return;
+            _isExpanded = false;
             _targetWidth = 160;
             _targetHeight = 44;
             _targetRadius = 22;
@@ -429,6 +440,89 @@ namespace IslandOS.UI
             ActiveIndicator.Opacity = 0;
             CloseButton.Opacity = 0;
             SettingsIcon.Opacity = 0;
+            
+            // Hide settings if open
+            SettingsPanel.Visibility = Visibility.Collapsed;
+            MediaPanel.Visibility = Visibility.Visible;
+            
+            // Highlight the media tab by default
+            foreach (UIElement child in NavStack.Children)
+            {
+                if (child is Border b)
+                {
+                    if (b.Tag as string == "Media") b.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 255, 255, 255));
+                    else b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                }
+            }
+        }
+
+        private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_expandOnClick) ExpandIsland();
+        }
+
+        private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_expandOnClick) CollapseIsland();
+        }
+        
+        private void CollapsedContent_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (_expandOnClick && !_isExpanded) ExpandIsland();
+        }
+        
+        private void CloseButton_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (_expandOnClick && _isExpanded) CollapseIsland();
+        }
+        
+        private void SettingsIcon_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            MediaPanel.Visibility = Visibility.Collapsed;
+            CalendarPanel.Visibility = Visibility.Collapsed;
+            TasksPanel.Visibility = Visibility.Collapsed;
+            ClipboardPanel.Visibility = Visibility.Collapsed;
+            PomodoroPanel.Visibility = Visibility.Collapsed;
+            ShelfPanel.Visibility = Visibility.Collapsed;
+            
+            SettingsPanel.Visibility = Visibility.Visible;
+            
+            foreach (UIElement child in NavStack.Children)
+            {
+                if (child is Border b) b.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            }
+        }
+        
+        private void ExpandOnClickToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            _expandOnClick = ExpandOnClickToggle.IsOn;
+            SaveSettings();
+        }
+        
+        private void LoadSettings()
+        {
+            try
+            {
+                if (File.Exists(_settingsDataPath))
+                {
+                    var data = JsonSerializer.Deserialize<Dictionary<string, bool>>(File.ReadAllText(_settingsDataPath));
+                    if (data != null && data.ContainsKey("ExpandOnClick"))
+                    {
+                        _expandOnClick = data["ExpandOnClick"];
+                        ExpandOnClickToggle.IsOn = _expandOnClick;
+                    }
+                }
+            } catch {}
+        }
+        
+        private void SaveSettings()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_settingsDataPath));
+                var data = new Dictionary<string, bool> { { "ExpandOnClick", _expandOnClick } };
+                File.WriteAllText(_settingsDataPath, JsonSerializer.Serialize(data));
+            } catch {}
         }
 
         private void Tab_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -684,14 +778,12 @@ namespace IslandOS.UI
             get => _isCompleted; 
             set { 
                 _isCompleted = value; 
-                Decoration = value ? global::Windows.UI.Text.TextDecorations.Strikethrough : global::Windows.UI.Text.TextDecorations.None;
                 Notify("IsCompleted"); 
-                Notify("Decoration");
+                Notify("StrikethroughVisibility");
             } 
         }
         
-        private global::Windows.UI.Text.TextDecorations _decoration = global::Windows.UI.Text.TextDecorations.None;
-        public global::Windows.UI.Text.TextDecorations Decoration { get => _decoration; set { _decoration = value; Notify("Decoration"); } }
+        public Microsoft.UI.Xaml.Visibility StrikethroughVisibility => IsCompleted ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
 
         public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
         private void Notify(string prop) => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(prop));

@@ -18,7 +18,7 @@
             <!-- TOP NAVIGATION PILL -->
             <Grid x:Name="TopNav" HorizontalAlignment="Stretch" Margin="0,0,0,0">
                 <!-- Navigation Close (X) Button -->
-                <Border x:Name="CloseButton" Background="#33FFFFFF" CornerRadius="12" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-24,120,0" Opacity="0">
+                <Border x:Name="CloseButton" Background="#33FFFFFF" CornerRadius="12" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-24,120,0" Opacity="0" PointerPressed="CloseButton_PointerPressed">
                     <FontIcon Glyph="&#xE711;" FontSize="10" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
                 
@@ -32,7 +32,7 @@
                 <StackPanel x:Name="NavStack" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
                     
                     <!-- Collapsed State -->
-                    <Grid x:Name="CollapsedContent" VerticalAlignment="Center" HorizontalAlignment="Stretch" Width="136">
+                    <Grid x:Name="CollapsedContent" VerticalAlignment="Center" HorizontalAlignment="Stretch" Width="136" Background="Transparent" PointerPressed="CollapsedContent_PointerPressed">
                         <!-- Default state -->
                         <TextBlock x:Name="CollapsedText" Text="Oladizz" Foreground="White" FontWeight="SemiBold" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         
@@ -95,7 +95,7 @@
                     </Border>
                 </StackPanel>
                 
-                <FontIcon x:Name="SettingsIcon" Glyph="&#xE713;" FontSize="18" Foreground="#555555" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0"/>
+                <FontIcon x:Name="SettingsIcon" Glyph="&#xE713;" FontSize="18" Foreground="#555555" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0" PointerPressed="SettingsIcon_PointerPressed"/>
             </Grid>
 
             <!-- CONTENT PANELS -->
@@ -186,7 +186,10 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <CheckBox IsChecked="{Binding IsCompleted, Mode=TwoWay}" Checked="Task_Checked" Unchecked="Task_Checked" MinWidth="0" Margin="0,0,8,0"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontSize="14" VerticalAlignment="Center" TextDecorations="{Binding Decoration}"/>
+                                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Title}" Foreground="White" FontSize="14"/>
+                                        <Rectangle Height="1" Fill="#8C8C8C" VerticalAlignment="Center" Visibility="{Binding StrikethroughVisibility}"/>
+                                    </Grid>
                                     <Button Grid.Column="2" Background="Transparent" BorderThickness="0" Padding="4" Tag="{Binding Id}" Click="DeleteTask_Click">
                                         <FontIcon Glyph="&#xE74D;" FontSize="12" Foreground="#FF4444"/>
                                     </Button>
@@ -234,6 +237,12 @@
                         <Border x:Name="ShelfSlot2" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Tag="2" Grid.Column="2" Background="#111111" CornerRadius="12" Height="80" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF" PointerPressed="ShelfSlot_PointerPressed"><TextBlock Text="Empty" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
                         <Border x:Name="ShelfSlot3" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Tag="3" Grid.Column="3" Background="#111111" CornerRadius="12" Height="80" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF" PointerPressed="ShelfSlot_PointerPressed"><TextBlock Text="Empty" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
                     </Grid>
+                </StackPanel>
+
+                <!-- 7. SETTINGS PANEL -->
+                <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Margin="0,12,0,0">
+                    <TextBlock Text="Settings" Foreground="White" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12"/>
+                    <ToggleSwitch x:Name="ExpandOnClickToggle" Header="Expand Island on Click (instead of Hover)" Foreground="White" Toggled="ExpandOnClickToggle_Toggled"/>
                 </StackPanel>
 
             </Grid>
