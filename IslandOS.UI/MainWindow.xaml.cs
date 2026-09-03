@@ -1179,7 +1179,7 @@ namespace IslandOS.UI
 
                     if (hasEvent)
                     {
-                        var dot = new Windows.UI.Xaml.Shapes.Ellipse() {
+                        var dot = new Microsoft.UI.Xaml.Shapes.Ellipse() {
                             Width = 3, Height = 3,
                             Fill = isToday ? new SolidColorBrush(Microsoft.UI.Colors.Black) : new SolidColorBrush(Microsoft.UI.Colors.White),
                             HorizontalAlignment = HorizontalAlignment.Center,

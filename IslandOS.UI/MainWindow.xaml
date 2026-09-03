@@ -20,7 +20,7 @@
             </tb:TaskbarIcon.ContextFlyout>
         </tb:TaskbarIcon>
 
-        <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited" PointerPressed="Island_PointerPressed" AllowDrop="True" DragEnter="Island_DragEnter" HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="20" Padding="0,0,0,40">
+        <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited" AllowDrop="True" DragEnter="Island_DragEnter" HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="20" Padding="0,0,0,40">
         <Grid.RenderTransform>
             <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
         </Grid.RenderTransform>
