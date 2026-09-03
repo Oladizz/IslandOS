@@ -54,7 +54,7 @@ namespace IslandOS.UI
             e.Handled = true;
         }
 
-        private static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
+        private static void CurrentDomain_UnhandledException(object sender, System.UnhandledExceptionEventArgs e)
         {
             Exception ex = e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown exception");
             WriteCrashLog("AppDomain.CurrentDomain.UnhandledException", ex);
