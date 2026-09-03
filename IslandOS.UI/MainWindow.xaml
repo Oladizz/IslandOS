@@ -177,9 +177,6 @@
                 </StackPanel>
 
                 <!-- 2. CALENDAR PANEL -->
-                <StackPanel x:Name="CalendarPanel" Visibility="Visible">
-                    <Grid Margin="0,0,0,12">
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Spacing="6" VerticalAlignment="Center">
                 <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Padding="0,16,0,0">
                     <Grid Margin="0,0,0,16">
                         <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="White" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
