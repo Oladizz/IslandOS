@@ -1,4 +1,7 @@
 using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Text.Json;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -9,6 +12,8 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using WinRT.Interop;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Media.Control;
+using Windows.System;
 using System.Diagnostics;
 
 namespace IslandOS.UI
@@ -32,26 +37,29 @@ namespace IslandOS.UI
         private int _screenWidth = 1920;
         
         private Random _rnd = new Random();
+        private IntPtr _hwnd;
+        
+        // Shelf Data
+        private string[] _shelfItems = new string[4];
+        private string _shelfDataPath;
+
+        // Media Data
+        private GlobalSystemMediaTransportControlsSessionManager _smtcManager;
+        private GlobalSystemMediaTransportControlsSession _currentSession;
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-        
         [DllImport("user32.dll")]
         public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
-        
         [DllImport("gdi32.dll")]
         public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
-        
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
 
         private const int GWL_EXSTYLE = -20;
-        private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
-        
-        private IntPtr _hwnd;
 
         public MainWindow()
         {
@@ -60,6 +68,8 @@ namespace IslandOS.UI
                 this.InitializeComponent();
                 this.Activated += OnWindowActivated;
                 RootGrid.Loaded += OnWindowLoaded;
+                
+                _shelfDataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS", "shelf.json");
                 
                 _pomodoroTimer = new DispatcherTimer();
                 _pomodoroTimer.Interval = TimeSpan.FromSeconds(1);
@@ -70,9 +80,9 @@ namespace IslandOS.UI
                 _animTimer.Tick += AnimTimer_Tick;
 
                 SetupCalendar();
-                
-                // Start Audio Waveform Animation
                 StartAudioWaveform();
+                LoadShelf();
+                SetupMediaSync();
             }
             catch (Exception ex)
             {
@@ -81,6 +91,57 @@ namespace IslandOS.UI
             }
         }
         
+        // --- MEDIA SYNC ---
+        private async void SetupMediaSync()
+        {
+            try
+            {
+                _smtcManager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                if (_smtcManager != null)
+                {
+                    _smtcManager.CurrentSessionChanged += SmtcManager_CurrentSessionChanged;
+                    UpdateMedia(_smtcManager.GetCurrentSession());
+                }
+            }
+            catch {}
+        }
+
+        private void SmtcManager_CurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
+        {
+            DispatcherQueue.TryEnqueue(() => UpdateMedia(sender.GetCurrentSession()));
+        }
+
+        private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
+        {
+            if (session == null) return;
+            _currentSession = session;
+            
+            try
+            {
+                var info = await session.TryGetMediaPropertiesAsync();
+                if (info != null)
+                {
+                    MediaTitleText.Text = string.IsNullOrEmpty(info.Title) ? "Unknown" : info.Title;
+                    MediaArtistText.Text = string.IsNullOrEmpty(info.Artist) ? "Unknown" : info.Artist;
+                }
+            }
+            catch {}
+        }
+
+        private async void MediaPlayPause_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSession != null) await _currentSession.TryTogglePlayPauseAsync();
+        }
+        private async void MediaPrev_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSession != null) await _currentSession.TrySkipPreviousAsync();
+        }
+        private async void MediaNext_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSession != null) await _currentSession.TrySkipNextAsync();
+        }
+
+        // --- AUDIO WAVEFORM ---
         private void StartAudioWaveform()
         {
             AnimateWaveBar(Wave1);
@@ -94,15 +155,14 @@ namespace IslandOS.UI
         {
             Storyboard sb = new Storyboard();
             DoubleAnimation anim = new DoubleAnimation();
-            anim.To = _rnd.NextDouble() * 0.8 + 0.2; // Random scale between 0.2 and 1.0
-            anim.Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(150, 300))); // Random fluid speed
+            anim.To = _rnd.NextDouble() * 0.8 + 0.2; 
+            anim.Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(150, 300))); 
             anim.EasingFunction = new SineEase() { EasingMode = EasingMode.EaseInOut };
             
             Storyboard.SetTarget(anim, wave);
             Storyboard.SetTargetProperty(anim, "ScaleY");
             sb.Children.Add(anim);
             
-            // Loop by firing another animation when this one completes
             sb.Completed += (s, e) => AnimateWaveBar(wave);
             sb.Begin();
         }
@@ -204,7 +264,6 @@ namespace IslandOS.UI
             int y = 12;
 
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
-            
             IntPtr hRgn = CreateRoundRectRgn(0, 0, w, h, r, r);
             SetWindowRgn(_hwnd, hRgn, true);
             DeleteObject(hRgn);
@@ -213,7 +272,7 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _targetWidth = 640; 
-            _targetHeight = 320;
+            _targetHeight = 360;
             _targetRadius = 24;
 
             CollapsedContent.Visibility = Visibility.Collapsed;
@@ -302,17 +361,13 @@ namespace IslandOS.UI
         private void Tab_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             if (sender is Border border && border.RenderTransform is ScaleTransform scale)
-            {
                 AnimateScale(scale, 1.15);
-            }
         }
 
         private void Tab_PointerExited(object sender, PointerRoutedEventArgs e)
         {
             if (sender is Border border && border.RenderTransform is ScaleTransform scale)
-            {
                 AnimateScale(scale, 1.0);
-            }
         }
 
         private void AnimateScale(ScaleTransform scale, double to)
@@ -329,6 +384,7 @@ namespace IslandOS.UI
             sb.Begin();
         }
         
+        // --- POMODORO TIMER ---
         private void Pomodoro_Toggle(object sender, RoutedEventArgs e)
         {
             _isTimerRunning = !_isTimerRunning;
@@ -351,6 +407,59 @@ namespace IslandOS.UI
                 _isTimerRunning = false;
                 TimerStatus.Text = "BREAK TIME";
                 TimerStatus.Foreground = new SolidColorBrush(Microsoft.UI.Colors.Green);
+                
+                // JIGGLE NOTIFICATION
+                Storyboard sb = new Storyboard();
+                DoubleAnimation jiggle = new DoubleAnimation() { To = 15, Duration = new Duration(TimeSpan.FromMilliseconds(60)), AutoReverse = true, RepeatBehavior = new RepeatBehavior(6) };
+                Storyboard.SetTarget(jiggle, RootTransform);
+                Storyboard.SetTargetProperty(jiggle, "X");
+                sb.Children.Add(jiggle);
+                sb.Begin();
+            }
+        }
+
+        // --- SHELF DRAG & DROP & PERSISTENCE ---
+        private void LoadShelf()
+        {
+            try
+            {
+                if (File.Exists(_shelfDataPath))
+                {
+                    var data = JsonSerializer.Deserialize<string[]>(File.ReadAllText(_shelfDataPath));
+                    if (data != null && data.Length == 4)
+                    {
+                        _shelfItems = data;
+                        UpdateShelfUI(0, ShelfSlot0);
+                        UpdateShelfUI(1, ShelfSlot1);
+                        UpdateShelfUI(2, ShelfSlot2);
+                        UpdateShelfUI(3, ShelfSlot3);
+                    }
+                }
+            } catch {}
+        }
+        
+        private void SaveShelf()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_shelfDataPath));
+                File.WriteAllText(_shelfDataPath, JsonSerializer.Serialize(_shelfItems));
+            } catch {}
+        }
+        
+        private void UpdateShelfUI(int index, Border slot)
+        {
+            if (!string.IsNullOrEmpty(_shelfItems[index]))
+            {
+                var ext = Path.GetExtension(_shelfItems[index]).ToLower();
+                slot.Background = new SolidColorBrush(Microsoft.UI.Colors.DeepSkyBlue);
+                slot.Child = new StackPanel() {
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = {
+                        new FontIcon() { Glyph = "", FontSize = 24, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) },
+                        new TextBlock() { Text = ext, FontSize = 10, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0,4,0,0) }
+                    }
+                };
             }
         }
 
@@ -359,18 +468,35 @@ namespace IslandOS.UI
             e.AcceptedOperation = DataPackageOperation.Copy;
         }
 
-        private void Shelf_Drop(object sender, DragEventArgs e)
+        private async void Shelf_Drop(object sender, DragEventArgs e)
         {
             if (e.DataView.Contains(StandardDataFormats.StorageItems))
             {
-                if (sender is Border border)
+                var items = await e.DataView.GetStorageItemsAsync();
+                if (items.Count > 0 && sender is Border border && border.Tag is string tagStr && int.TryParse(tagStr, out int index))
                 {
-                    border.Background = new SolidColorBrush(Microsoft.UI.Colors.DeepSkyBlue);
-                    border.Child = new FontIcon() { Glyph = "", FontSize = 24, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+                    _shelfItems[index] = items[0].Path;
+                    UpdateShelfUI(index, border);
+                    SaveShelf();
                 }
             }
         }
         
+        private async void ShelfSlot_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (sender is Border border && border.Tag is string tagStr && int.TryParse(tagStr, out int index))
+            {
+                if (!string.IsNullOrEmpty(_shelfItems[index]) && File.Exists(_shelfItems[index]))
+                {
+                    try {
+                        var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(_shelfItems[index]);
+                        await Launcher.LaunchFileAsync(file);
+                    } catch {}
+                }
+            }
+        }
+
+        // --- CALENDAR LOGIC ---
         private void SetupCalendar()
         {
             var now = DateTime.Now;
@@ -379,14 +505,16 @@ namespace IslandOS.UI
             CalendarDatesGrid.ColumnDefinitions.Clear();
             CalendarDatesGrid.RowDefinitions.Clear();
             for (int i=0; i<7; i++) CalendarDatesGrid.ColumnDefinitions.Add(new ColumnDefinition() { Width = new GridLength(1, GridUnitType.Star) });
-            for (int i=0; i<5; i++) CalendarDatesGrid.RowDefinitions.Add(new RowDefinition() { Height = GridLength.Auto });
+            for (int i=0; i<6; i++) CalendarDatesGrid.RowDefinitions.Add(new RowDefinition() { Height = GridLength.Auto });
 
             int day = 1;
-            for (int r = 0; r < 5; r++)
+            int daysInMonth = DateTime.DaysInMonth(now.Year, now.Month);
+            
+            for (int r = 0; r < 6; r++)
             {
                 for (int c = 0; c < 7; c++)
                 {
-                    if (day <= DateTime.DaysInMonth(now.Year, now.Month))
+                    if (day <= daysInMonth)
                     {
                         var tb = new TextBlock() { 
                             Text = day.ToString(), 
@@ -397,23 +525,33 @@ namespace IslandOS.UI
                             FontWeight = (day == now.Day) ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal
                         };
                         
-                        if (day == now.Day)
-                        {
-                            var bg = new Border() { Background = new SolidColorBrush(Microsoft.UI.Colors.DeepSkyBlue), CornerRadius = new CornerRadius(16), Width = 28, Height = 28 };
-                            bg.Child = tb;
-                            Grid.SetRow(bg, r);
-                            Grid.SetColumn(bg, c);
-                            CalendarDatesGrid.Children.Add(bg);
-                        }
-                        else
-                        {
-                            Grid.SetRow(tb, r);
-                            Grid.SetColumn(tb, c);
-                            CalendarDatesGrid.Children.Add(tb);
-                        }
+                        var container = new Border() { 
+                            Background = (day == now.Day) ? new SolidColorBrush(Microsoft.UI.Colors.DeepSkyBlue) : new SolidColorBrush(Microsoft.UI.Colors.Transparent), 
+                            CornerRadius = new CornerRadius(16), 
+                            Width = 28, Height = 28,
+                            Tag = day.ToString()
+                        };
+                        container.Child = tb;
+                        container.PointerPressed += CalendarDay_PointerPressed;
+                        container.PointerEntered += (s,e) => { if (container.Background is SolidColorBrush b && b.Color == Microsoft.UI.Colors.Transparent) container.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(20,255,255,255)); };
+                        container.PointerExited += (s,e) => { if (container.Background is SolidColorBrush b && b.Color == Windows.UI.Color.FromArgb(20,255,255,255)) container.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent); };
+                        
+                        Grid.SetRow(container, r);
+                        Grid.SetColumn(container, c);
+                        CalendarDatesGrid.Children.Add(container);
                         day++;
                     }
                 }
+            }
+        }
+        
+        private void CalendarDay_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (sender is Border b && b.Tag is string day)
+            {
+                EventsTitle.Text = $"Events for {CalendarMonthText.Text.Split(' ')[0]} {day}";
+                CalendarEventsPanel.Visibility = Visibility.Visible;
+                _targetHeight = 440; // Expand island down to fit events panel
             }
         }
     }

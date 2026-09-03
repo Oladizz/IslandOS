@@ -6,6 +6,9 @@
     Title="IslandOS">
 
     <Grid x:Name="RootGrid" Background="#E6000000" PointerEntered="Island_PointerEntered" PointerExited="Island_PointerExited">
+        <Grid.RenderTransform>
+            <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
+        </Grid.RenderTransform>
         <Grid x:Name="ExpandedContent" Margin="16,10,16,10">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -28,37 +31,24 @@
 
                 <StackPanel x:Name="NavStack" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
                     
-                    <!-- Collapsed State: Name and Audio Waveform -->
+                    <!-- Collapsed State -->
                     <StackPanel x:Name="CollapsedContent" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock Text="Oladizz" Foreground="White" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
-                        
-                        <!-- Hardware Accelerated Audio Waveform -->
                         <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="4,0,0,0">
-                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
-                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform>
-                            </Rectangle>
-                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
-                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.5" CenterY="7"/></Rectangle.RenderTransform>
-                            </Rectangle>
-                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
-                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.8" CenterY="7"/></Rectangle.RenderTransform>
-                            </Rectangle>
-                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
-                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.4" CenterY="7"/></Rectangle.RenderTransform>
-                            </Rectangle>
-                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5">
-                                <Rectangle.RenderTransform><ScaleTransform x:Name="Wave5" ScaleY="0.6" CenterY="7"/></Rectangle.RenderTransform>
-                            </Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.5" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.8" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.4" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave5" ScaleY="0.6" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
                         </StackPanel>
                     </StackPanel>
 
-                    <!-- Spotify Tab Icon -->
+                    <!-- Tabs -->
                     <Border x:Name="SpotifyTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
                         <FontIcon Glyph="&#xE189;" FontSize="16" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     
-                    <!-- Calendar Tab Icon -->
                     <Border x:Name="CalendarTab" Background="Transparent" CornerRadius="16" Padding="14,8" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="40" CenterY="16"/></Border.RenderTransform>
                         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -67,35 +57,31 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Tasks Tab Icon -->
                     <Border x:Name="TasksTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Tasks" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
                         <FontIcon Glyph="&#xE73A;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     
-                    <!-- Clipboard Tab Icon -->
                     <Border x:Name="ClipboardTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Clipboard" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
                         <FontIcon Glyph="&#xE77F;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     
-                    <!-- Shelf Tab Icon -->
                     <Border x:Name="ShelfTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Shelf" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
                         <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     
-                    <!-- Pomodoro Tab Icon -->
                     <Border x:Name="PomodoroTab" Background="Transparent" CornerRadius="12" Width="36" Height="32" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Pomodoro" Visibility="Collapsed">
                         <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1" CenterX="18" CenterY="16"/></Border.RenderTransform>
                         <FontIcon Glyph="&#xE916;" FontSize="14" Foreground="#8C8C8C" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                 </StackPanel>
-                <!-- Settings Gear Icon -->
+                
                 <FontIcon x:Name="SettingsIcon" Glyph="&#xE713;" FontSize="18" Foreground="#555555" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0"/>
             </Grid>
 
-            <!-- CONTENT PANELS (Opacity 0 by default) -->
+            <!-- CONTENT PANELS -->
             <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,12,0,0" Opacity="0" Visibility="Collapsed">
                 
                 <!-- 1. MEDIA PANEL -->
@@ -110,14 +96,19 @@
                             <FontIcon Glyph="&#xE189;" FontSize="32" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="Feather" Foreground="White" FontSize="16" FontWeight="SemiBold"/>
-                            <TextBlock Text="Sabrina Carpenter" Foreground="#8C8C8C" FontSize="13" Margin="0,2,0,0"/>
-                            <ProgressBar Value="45" Maximum="100" Height="3" Margin="0,12,0,0" Foreground="White" Background="#33FFFFFF"/>
+                            <TextBlock x:Name="MediaTitleText" Text="Not Playing" Foreground="White" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="MediaArtistText" Text="Waiting for media..." Foreground="#8C8C8C" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE892;" FontSize="16" Foreground="White"/>
-                            <FontIcon Glyph="&#xE768;" FontSize="22" Foreground="White"/>
-                            <FontIcon Glyph="&#xE893;" FontSize="16" Foreground="White"/>
+                            <Button Background="Transparent" BorderThickness="0" Padding="8" Click="MediaPrev_Click">
+                                <FontIcon Glyph="&#xE892;" FontSize="16" Foreground="White"/>
+                            </Button>
+                            <Button Background="Transparent" BorderThickness="0" Padding="8" Click="MediaPlayPause_Click">
+                                <FontIcon Glyph="&#xE768;" FontSize="22" Foreground="White"/>
+                            </Button>
+                            <Button Background="Transparent" BorderThickness="0" Padding="8" Click="MediaNext_Click">
+                                <FontIcon Glyph="&#xE893;" FontSize="16" Foreground="White"/>
+                            </Button>
                         </StackPanel>
                     </Grid>
                 </StackPanel>
@@ -130,17 +121,12 @@
                             <TextBlock Text="Today" Foreground="#8C8C8C" FontSize="13" FontWeight="SemiBold"/>
                             <FontIcon Glyph="&#xE76C;" FontSize="12" Foreground="#8C8C8C"/>
                         </StackPanel>
-                        <TextBlock x:Name="CalendarMonthText" Text="November 2024" Foreground="White" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CalendarMonthText" Text="Month" Foreground="White" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Grid>
                     <Grid x:Name="CalendarDaysGrid">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="M" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
                         <TextBlock Grid.Column="1" Text="T" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
@@ -150,9 +136,14 @@
                         <TextBlock Grid.Column="5" Text="S" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
                         <TextBlock Grid.Column="6" Text="S" Foreground="#555555" HorizontalAlignment="Center" FontSize="12"/>
                     </Grid>
-                    <!-- Date numbers generated in C# -->
-                    <Grid x:Name="CalendarDatesGrid" Margin="0,8,0,0">
-                    </Grid>
+                    <Grid x:Name="CalendarDatesGrid" Margin="0,8,0,0"></Grid>
+                    
+                    <StackPanel x:Name="CalendarEventsPanel" Visibility="Collapsed" Margin="0,16,0,0">
+                        <TextBlock x:Name="EventsTitle" Text="Events" Foreground="White" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border Background="#1A1A1A" CornerRadius="8" Padding="12">
+                            <TextBlock Text="No events for this day." Foreground="#8C8C8C" FontSize="12"/>
+                        </Border>
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- 3. TASKS PANEL -->
@@ -178,23 +169,17 @@
 
                 <!-- 6. SHELF PANEL -->
                 <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Margin="0,12,0,0">
-                    <TextBlock Text="Drag and drop files here" Foreground="#8C8C8C" FontSize="12" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                    <TextBlock Text="Drag and drop files here to pin them" Foreground="#8C8C8C" FontSize="12" HorizontalAlignment="Center" Margin="0,0,0,12"/>
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="80"/>
-                            <RowDefinition Height="80"/>
-                        </Grid.RowDefinitions>
                         
-                        <Border AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Grid.Row="0" Grid.Column="0" Background="#111111" CornerRadius="12" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF"/>
-                        <Border AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Grid.Row="0" Grid.Column="1" Background="#111111" CornerRadius="12" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF"/>
-                        <Border AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Grid.Row="0" Grid.Column="2" Background="#111111" CornerRadius="12" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF"/>
-                        <Border AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Grid.Row="0" Grid.Column="3" Background="#111111" CornerRadius="12" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF"/>
+                        <Border x:Name="ShelfSlot0" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Tag="0" Grid.Column="0" Background="#111111" CornerRadius="12" Height="80" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF" PointerPressed="ShelfSlot_PointerPressed"><TextBlock Text="Empty" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                        <Border x:Name="ShelfSlot1" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Tag="1" Grid.Column="1" Background="#111111" CornerRadius="12" Height="80" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF" PointerPressed="ShelfSlot_PointerPressed"><TextBlock Text="Empty" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                        <Border x:Name="ShelfSlot2" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Tag="2" Grid.Column="2" Background="#111111" CornerRadius="12" Height="80" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF" PointerPressed="ShelfSlot_PointerPressed"><TextBlock Text="Empty" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                        <Border x:Name="ShelfSlot3" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop" Tag="3" Grid.Column="3" Background="#111111" CornerRadius="12" Height="80" Margin="4" BorderThickness="1" BorderBrush="#33FFFFFF" PointerPressed="ShelfSlot_PointerPressed"><TextBlock Text="Empty" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
                     </Grid>
                 </StackPanel>
 
