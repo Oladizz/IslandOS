@@ -648,8 +648,13 @@ namespace IslandOS.UI
         {
             if (_isExpanded) return;
             _isExpanded = true;
-            _targetWidth = 640; 
-            _targetHeight = 360;
+            if (MediaPanel.Visibility == Visibility.Visible) { _targetWidth = 460; _targetHeight = 160; }
+            else if (CalendarPanel.Visibility == Visibility.Visible) { _targetWidth = 640; _targetHeight = 360; }
+            else if (TasksPanel.Visibility == Visibility.Visible) { _targetWidth = 460; _targetHeight = 340; }
+            else if (ClipboardPanel.Visibility == Visibility.Visible) { _targetWidth = 460; _targetHeight = 340; }
+            else if (PomodoroPanel.Visibility == Visibility.Visible) { _targetWidth = 460; _targetHeight = 240; }
+            else if (ShelfPanel.Visibility == Visibility.Visible) { _targetWidth = 640; _targetHeight = 340; }
+            else { _targetWidth = 640; _targetHeight = 360; }
             _targetRadius = 24;
 
             CollapsedContent.Visibility = Visibility.Collapsed;
@@ -798,12 +803,12 @@ namespace IslandOS.UI
 
                 switch (tag)
                 {
-                    case "Media": MediaPanel.Visibility = Visibility.Visible; break;
-                    case "Calendar": CalendarPanel.Visibility = Visibility.Visible; break;
-                    case "Tasks": TasksPanel.Visibility = Visibility.Visible; break;
-                    case "Clipboard": ClipboardPanel.Visibility = Visibility.Visible; break;
-                    case "Pomodoro": PomodoroPanel.Visibility = Visibility.Visible; break;
-                    case "Shelf": ShelfPanel.Visibility = Visibility.Visible; break;
+                    case "Media": MediaPanel.Visibility = Visibility.Visible; _targetWidth = 460; _targetHeight = 160; break;
+                    case "Calendar": CalendarPanel.Visibility = Visibility.Visible; _targetWidth = 640; _targetHeight = 360; break;
+                    case "Tasks": TasksPanel.Visibility = Visibility.Visible; _targetWidth = 460; _targetHeight = 340; break;
+                    case "Clipboard": ClipboardPanel.Visibility = Visibility.Visible; _targetWidth = 460; _targetHeight = 340; break;
+                    case "Pomodoro": PomodoroPanel.Visibility = Visibility.Visible; _targetWidth = 460; _targetHeight = 240; break;
+                    case "Shelf": ShelfPanel.Visibility = Visibility.Visible; _targetWidth = 640; _targetHeight = 340; break;
                 }
                 
                 foreach (UIElement child in NavStack.Children)
