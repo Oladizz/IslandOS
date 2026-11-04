@@ -43,4 +43,4 @@
 ### 🚀 9. Performance & System (Non-Functional Requirements)
 - [x] CPU usage remains strictly under **2%** while the island is collapsed and idle in the background.
 - [x] Base RAM consumption remains under **150MB** (AI models for OCR/NLP must be loaded dynamically out-of-process and spun down when not in use).
-- [x] **Local-First:** The application opens, switches tabs, and renders the UI instantly (sub-16ms frame times). It must never show a loading spinner while waiting for a cloud network request; all syncing must happen asynchronously in the backgrou
+- [x] **Local-First:** The application opens, switches tabs, and renders the UI instantly (sub-16ms frame times). It must never show a loading spinner while waiting for a cloud network request; all syncing must happen asynchronously in the background.
