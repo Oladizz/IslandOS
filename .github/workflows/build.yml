@@ -8,6 +8,9 @@ on:
 jobs:
   build-windows:
     runs-on: windows-2022
+    permissions:
+      contents: write
+      actions: write
 
     steps:
     - uses: actions/checkout@v4
@@ -83,14 +86,32 @@ jobs:
       with:
         path: installer.iss
 
+    - name: Package Standalone Zip & Publish to GitHub Release
+      shell: powershell
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        Compress-Archive -Path "IslandOS-Release\*" -DestinationPath "IslandOS-Windows-App.zip" -Force
+        $tag = "latest"
+        gh release view $tag > $null 2>&1
+        if ($LASTEXITCODE -ne 0) {
+          gh release create $tag "IslandOS-Installer\IslandOS-Setup.exe" "IslandOS-Windows-App.zip" --title "IslandOS Latest Build" --notes "Automated Windows build of IslandOS"
+        } else {
+          gh release upload $tag "IslandOS-Installer\IslandOS-Setup.exe" "IslandOS-Windows-App.zip" --clobber
+        }
+
     - name: Upload Setup Wizard (.exe)
       uses: actions/upload-artifact@v4
+      continue-on-error: true
       with:
         name: IslandOS-Installer-Setup
         path: IslandOS-Installer\IslandOS-Setup.exe
+        retention-days: 1
 
     - name: Upload Standalone App (.zip)
       uses: actions/upload-artifact@v4
+      continue-on-error: true
       with:
         name: IslandOS-Windows-App
         path: IslandOS-Release\
+        retention-days: 1

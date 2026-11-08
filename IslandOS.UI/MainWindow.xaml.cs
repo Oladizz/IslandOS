@@ -58,11 +58,37 @@ namespace IslandOS.UI
         private double _targetRadius = 21;
         private int _screenWidth = 1920;
 
-        // Physical Window Bounds Cache
+        // Physical Window Bounds Cache (screen rect of the visible pill, used for cursor hit-testing)
         private int _windowX = 0;
         private int _windowY = 8;
         private int _windowW = 140;
         private int _windowH = 42;
+
+        // Fixed-size canvas window (resized only on startup / DPI change -> no per-frame swapchain resize)
+        private const double CanvasLogicalW = 560;
+        private const double CanvasLogicalH = 470;
+        private double _dpiScale = 1.0;
+        private int _canvasX, _canvasY, _canvasW, _canvasH;
+        private int _screenX = 0, _screenY = 0;
+
+        // Vsync-driven spring animation state (frame-rate independent)
+        private bool _isAnimating = false;
+        private readonly Stopwatch _animClock = new Stopwatch();
+        private double _lastFrameMs = 0;
+        private double _velW = 0, _velH = 0, _velR = 0;
+        private const double SpringStiffness = 560.0;
+        private const double SpringDamping = 40.0; // ~0.85 damping ratio -> tiny, crisp overshoot
+
+        // Collapsed layers + idle carousel (Time -> Oladizz -> Battery) + Wi-Fi alert
+        private readonly Dictionary<FrameworkElement, bool> _layerShown = new Dictionary<FrameworkElement, bool>();
+        private int _idleSlideIndex = 0;
+        private int _idleTickCounter = 0;
+        private FrameworkElement _currentIdleSlide;
+        private bool _isWifiAlertActive = false;
+        private int _wifiAlertVersion = 0;
+        private bool _wasWifiConnected = false;
+        private string _lastWifiSsid = null;
+        private bool _waveRunning = false;
 
         // Expansion & Interaction State
         private bool _isExpanded = false;
@@ -239,7 +265,7 @@ namespace IslandOS.UI
                 _pomodoroTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
 
-                _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+                _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
                 _animTimer.Tick += AnimTimer_Tick;
 
                 _systemTickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -258,7 +284,14 @@ namespace IslandOS.UI
                 SetupMediaSync();
                 SetupClipboardManager();
                 SetupBatteryMonitor();
+                SetupWifiMonitor();
                 InitializeSystemNotificationListener();
+
+                foreach (var layer in new FrameworkElement[] { CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedWifi, TimeSlide, BrandSlide, BatterySlide })
+                {
+                    _layerShown[layer] = layer.Visibility == Visibility.Visible;
+                }
+                _currentIdleSlide = TimeSlide;
 
                 CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
                 UpdateCollapsedState();
@@ -296,35 +329,123 @@ namespace IslandOS.UI
                 CollapsedPomodoroIndicator.Visibility = Visibility.Collapsed;
             }
 
+            FrameworkElement activeLayer;
+            Windows.UI.Color rim;
             if (_isBatteryAlertActive)
             {
-                CollapsedBattery.Visibility = Visibility.Visible;
-                CollapsedMedia.Visibility = Visibility.Collapsed;
-                CollapsedDefaultState.Visibility = Visibility.Collapsed;
-                if (!_isExpanded)
-                    RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 16, 185, 129));
+                activeLayer = CollapsedBattery;
+                rim = Windows.UI.Color.FromArgb(110, 16, 185, 129);
+            }
+            else if (_isWifiAlertActive)
+            {
+                activeLayer = CollapsedWifi;
+                rim = Windows.UI.Color.FromArgb(110, 52, 211, 153);
             }
             else if (_isMediaActive)
             {
-                CollapsedBattery.Visibility = Visibility.Collapsed;
-                CollapsedMedia.Visibility = Visibility.Visible;
-                CollapsedDefaultState.Visibility = Visibility.Collapsed;
-                if (!_isExpanded)
-                    RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 29, 185, 84));
+                activeLayer = CollapsedMedia;
+                rim = Windows.UI.Color.FromArgb(110, 29, 185, 84);
             }
             else
             {
-                CollapsedBattery.Visibility = Visibility.Collapsed;
-                CollapsedMedia.Visibility = Visibility.Collapsed;
-                CollapsedDefaultState.Visibility = Visibility.Visible;
-                if (!_isExpanded)
-                    RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(75, 255, 255, 255));
+                activeLayer = CollapsedDefaultState;
+                rim = Windows.UI.Color.FromArgb(75, 255, 255, 255);
             }
+
+            foreach (var layer in new FrameworkElement[] { CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedWifi })
+            {
+                AnimateLayer(layer, layer == activeLayer, 9);
+            }
+
+            if (!_isExpanded)
+                RootBorder.BorderBrush = new SolidColorBrush(rim);
 
             if (!_isExpanded && !_isNotificationShowing)
             {
                 RecalculateTargetSize();
             }
+        }
+
+        /// <summary>
+        /// GPU-composited fade + vertical slide for collapsed layers / carousel slides.
+        /// Opacity and RenderTransform animations run on the compositor thread, so they stay
+        /// smooth even when the UI thread is busy or the PC is slow.
+        /// </summary>
+        private void AnimateLayer(FrameworkElement el, bool show, double offsetY)
+        {
+            if (el == null) return;
+            if (!_layerShown.TryGetValue(el, out bool currentlyShown))
+            {
+                currentlyShown = el.Visibility == Visibility.Visible;
+            }
+            if (currentlyShown == show) return;
+            _layerShown[el] = show;
+
+            if (el.RenderTransform is not TranslateTransform tt)
+            {
+                tt = new TranslateTransform();
+                el.RenderTransform = tt;
+            }
+
+            var duration = new Duration(TimeSpan.FromMilliseconds(show ? 260 : 180));
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var sb = new Storyboard();
+
+            var fade = new DoubleAnimation
+            {
+                From = show ? 0 : el.Opacity,
+                To = show ? 1 : 0,
+                Duration = duration,
+                EasingFunction = ease
+            };
+            Storyboard.SetTarget(fade, el);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            sb.Children.Add(fade);
+
+            var slide = new DoubleAnimation
+            {
+                From = show ? offsetY : 0,
+                To = show ? 0 : -offsetY,
+                Duration = duration,
+                EasingFunction = show ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 } : ease
+            };
+            Storyboard.SetTarget(slide, tt);
+            Storyboard.SetTargetProperty(slide, "Y");
+            sb.Children.Add(slide);
+
+            if (show)
+            {
+                el.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                sb.Completed += (s, e) =>
+                {
+                    if (_layerShown.TryGetValue(el, out bool nowShown) && !nowShown)
+                        el.Visibility = Visibility.Collapsed;
+                };
+            }
+            sb.Begin();
+        }
+
+        private List<FrameworkElement> GetIdleSlides()
+        {
+            return new List<FrameworkElement> { TimeSlide, BrandSlide, BatterySlide };
+        }
+
+        private void AdvanceIdleCarousel()
+        {
+            if (_isExpanded || _isNotificationShowing || _isBatteryAlertActive || _isWifiAlertActive || _isMediaActive)
+                return;
+
+            var slides = GetIdleSlides();
+            _idleSlideIndex = (_idleSlideIndex + 1) % slides.Count;
+            var next = slides[_idleSlideIndex];
+            if (next == _currentIdleSlide) return;
+
+            AnimateLayer(_currentIdleSlide, false, 10);
+            AnimateLayer(next, true, 10);
+            _currentIdleSlide = next;
         }
 
         // ====================================================================
@@ -562,18 +683,20 @@ namespace IslandOS.UI
                 if (displayArea != null)
                 {
                     _screenWidth = displayArea.OuterBounds.Width > 0 ? displayArea.OuterBounds.Width : displayArea.WorkArea.Width;
+                    _screenX = displayArea.OuterBounds.X;
+                    _screenY = displayArea.OuterBounds.Y;
                 }
 
                 SelectTabUI(_activeTab);
                 RecalculateTargetSize(immediate: true);
-                ApplyWindowBounds();
+                PlaceCanvasWindow();
 
                 // Global Hotkey: Win + Shift + I
                 RegisterHotKey(_hwnd, 1, 0x000C, 0x49);
                 _subclassProc = new SubclassProc(WindowProc);
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
 
-                _animTimer.Start();
+                // Hover/click-outside hit-testing timer only runs while expanded (saves CPU when idle)
                 _instance = this;
             }
             catch (Exception ex)
@@ -587,6 +710,12 @@ namespace IslandOS.UI
             if (uMsg == 0x0312) // WM_HOTKEY
             {
                 ToggleIslandVisibility(null);
+            }
+            else if (uMsg == 0x02E0) // WM_DPICHANGED -> re-place the canvas at the new scale
+            {
+                IntPtr result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+                DispatcherQueue.TryEnqueue(PlaceCanvasWindow);
+                return result;
             }
             return DefSubclassProc(hWnd, uMsg, wParam, lParam);
         }
@@ -626,11 +755,18 @@ namespace IslandOS.UI
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
                 _targetRadius = 24;
-                RootBorder.CornerRadius = new CornerRadius(23);
 
                 DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
                 {
-                    if (_isExpanded) _targetHeight = MeasureExpandedHeight(_targetWidth);
+                    if (_isExpanded)
+                    {
+                        double h = MeasureExpandedHeight(_targetWidth);
+                        if (Math.Abs(h - _targetHeight) > 0.5)
+                        {
+                            _targetHeight = h;
+                            StartSpringAnimation();
+                        }
+                    }
                 });
             }
             else if (_isNotificationShowing)
@@ -641,13 +777,16 @@ namespace IslandOS.UI
                 _targetWidth = logicalW;
                 _targetHeight = Math.Clamp(measuredH, 72, 115);
                 _targetRadius = 22;
-                RootBorder.CornerRadius = new CornerRadius(21);
             }
             else
             {
                 if (_isBatteryAlertActive)
                 {
                     _targetWidth = 190;
+                }
+                else if (_isWifiAlertActive)
+                {
+                    _targetWidth = string.IsNullOrWhiteSpace(WifiSsidText.Text) ? 175 : 225;
                 }
                 else if (_isMediaActive)
                 {
@@ -657,12 +796,11 @@ namespace IslandOS.UI
                 {
                     int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
                     bool extraBadges = pendingTasks > 0 || _isTimerRunning;
-                    _targetWidth = extraBadges ? 190 : 134;
+                    _targetWidth = extraBadges ? 195 : 138;
                 }
 
                 _targetHeight = 42;
                 _targetRadius = 21;
-                RootBorder.CornerRadius = new CornerRadius(20);
             }
 
             if (immediate)
@@ -670,53 +808,136 @@ namespace IslandOS.UI
                 _currentWidth = _targetWidth;
                 _currentHeight = _targetHeight;
                 _currentRadius = _targetRadius;
+                _velW = _velH = _velR = 0;
+                ApplyPillRegionAndVisuals();
             }
+            else
+            {
+                StartSpringAnimation();
+            }
+        }
+
+        private void PlaceCanvasWindow()
+        {
+            if (_appWindow == null || _hwnd == IntPtr.Zero) return;
+
+            _dpiScale = GetDpiScale();
+            _canvasW = (int)Math.Round(CanvasLogicalW * _dpiScale);
+            _canvasH = (int)Math.Round(CanvasLogicalH * _dpiScale);
+            _canvasX = _screenX + (_screenWidth - _canvasW) / 2;
+            _canvasY = _screenY + (int)Math.Round(8 * _dpiScale);
+
+            _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
+            StripDwmOuterFrame();
+            ApplyPillRegionAndVisuals();
+        }
+
+        private void StartSpringAnimation()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            if (!_isAnimating)
+            {
+                _isAnimating = true;
+                _animClock.Restart();
+                _lastFrameMs = 0;
+                CompositionTarget.Rendering += OnCompositionRendering;
+            }
+        }
+
+        private void StopSpringAnimation()
+        {
+            if (_isAnimating)
+            {
+                _isAnimating = false;
+                CompositionTarget.Rendering -= OnCompositionRendering;
+                _animClock.Stop();
+            }
+        }
+
+        private void OnCompositionRendering(object sender, object e)
+        {
+            double nowMs = _animClock.Elapsed.TotalMilliseconds;
+            double dt = (nowMs - _lastFrameMs) / 1000.0;
+            _lastFrameMs = nowMs;
+
+            // Clamp dt for tab switches / first frame so spring never explodes
+            if (dt <= 0.0 || dt > 0.05) dt = 1.0 / 120.0;
+
+            // Sub-step integration for unconditional stability at any refresh rate (30Hz..240Hz)
+            int steps = dt > 0.012 ? 2 : 1;
+            double subDt = dt / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                double accW = SpringStiffness * (_targetWidth - _currentWidth) - SpringDamping * _velW;
+                _velW += accW * subDt;
+                _currentWidth += _velW * subDt;
+
+                double accH = SpringStiffness * (_targetHeight - _currentHeight) - SpringDamping * _velH;
+                _velH += accH * subDt;
+                _currentHeight += _velH * subDt;
+
+                double accR = SpringStiffness * (_targetRadius - _currentRadius) - SpringDamping * _velR;
+                _velR += accR * subDt;
+                _currentRadius += _velR * subDt;
+            }
+
+            bool settled =
+                Math.Abs(_targetWidth - _currentWidth) < 0.35 && Math.Abs(_velW) < 4.0 &&
+                Math.Abs(_targetHeight - _currentHeight) < 0.35 && Math.Abs(_velH) < 4.0 &&
+                Math.Abs(_targetRadius - _currentRadius) < 0.25 && Math.Abs(_velR) < 4.0;
+
+            if (settled)
+            {
+                _currentWidth = _targetWidth;
+                _currentHeight = _targetHeight;
+                _currentRadius = _targetRadius;
+                _velW = _velH = _velR = 0;
+                StopSpringAnimation();
+            }
+
+            ApplyPillRegionAndVisuals();
+        }
+
+        /// <summary>
+        /// Zero-MoveAndResize pill update: updates only XAML element Width/Height and the GDI window clip region
+        /// inside the fixed canvas window. Eliminates DXGI swapchain reallocation lag completely!
+        /// </summary>
+        private void ApplyPillRegionAndVisuals()
+        {
+            double wDip = Math.Clamp(_currentWidth, 96, CanvasLogicalW);
+            double hDip = Math.Clamp(_currentHeight, 32, CanvasLogicalH);
+            double rDip = Math.Clamp(_currentRadius, 14, Math.Min(wDip, hDip) / 2.0);
+
+            RootBorder.Width = wDip;
+            RootBorder.Height = hDip;
+            RootBorder.CornerRadius = new CornerRadius(rDip);
+
+            RootGrid.Width = wDip;
+            RootGrid.Height = hDip;
+
+            if (_hwnd == IntPtr.Zero) return;
+
+            double scale = _dpiScale > 0 ? _dpiScale : GetDpiScale();
+            int pillW = Math.Max(80, (int)Math.Round(wDip * scale));
+            int pillH = Math.Max(32, (int)Math.Round(hDip * scale));
+            int rPx = Math.Max(16, (int)Math.Round(rDip * 2 * scale));
+
+            int leftInCanvas = (_canvasW - pillW) / 2;
+            int topInCanvas = 0;
+
+            _windowX = _canvasX + leftInCanvas;
+            _windowY = _canvasY + topInCanvas;
+            _windowW = pillW;
+            _windowH = pillH;
+
+            IntPtr hRgn = CreateRoundRectRgn(leftInCanvas, topInCanvas, leftInCanvas + pillW + 1, topInCanvas + pillH + 1, rPx, rPx);
+            SetWindowRgn(_hwnd, hRgn, false);
+            DeleteObject(hRgn);
         }
 
         private void AnimTimer_Tick(object sender, object e)
         {
-            double lerp = 0.26;
-            bool changed = false;
-
-            if (Math.Abs(_currentWidth - _targetWidth) > 0.4)
-            {
-                _currentWidth += (_targetWidth - _currentWidth) * lerp;
-                changed = true;
-            }
-            else if (_currentWidth != _targetWidth)
-            {
-                _currentWidth = _targetWidth;
-                changed = true;
-            }
-
-            if (Math.Abs(_currentHeight - _targetHeight) > 0.4)
-            {
-                _currentHeight += (_targetHeight - _currentHeight) * lerp;
-                changed = true;
-            }
-            else if (_currentHeight != _targetHeight)
-            {
-                _currentHeight = _targetHeight;
-                changed = true;
-            }
-
-            if (Math.Abs(_currentRadius - _targetRadius) > 0.4)
-            {
-                _currentRadius += (_targetRadius - _currentRadius) * lerp;
-                changed = true;
-            }
-            else if (_currentRadius != _targetRadius)
-            {
-                _currentRadius = _targetRadius;
-                changed = true;
-            }
-
-            if (changed && _hwnd != IntPtr.Zero)
-            {
-                ApplyWindowBounds();
-            }
-
-            // Physical Cursor Hit-Testing for Glitch-Free Hover & Click-Outside Collapse
+            // Lightweight cursor hit-testing only while expanded
             if (_isExpanded && !_isDraggingFromShelf && _hwnd != IntPtr.Zero && !HasOpenPopups() && GetCursorPos(out POINT pt))
             {
                 int margin = 14;
@@ -731,13 +952,13 @@ namespace IslandOS.UI
                     {
                         _cursorOutsideStartTick = 0;
                     }
-                    else if (now - _lastExpandTick > 320)
+                    else if (now - _lastExpandTick > 280)
                     {
                         if (_cursorOutsideStartTick == 0)
                         {
                             _cursorOutsideStartTick = now;
                         }
-                        else if (now - _cursorOutsideStartTick > 220)
+                        else if (now - _cursorOutsideStartTick > 180)
                         {
                             _cursorOutsideStartTick = 0;
                             CollapseIsland();
@@ -747,37 +968,13 @@ namespace IslandOS.UI
                 else
                 {
                     bool mouseDown = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
-                    if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 320))
+                    if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 280))
                     {
                         CollapseIsland();
                     }
                     _wasMousePressedOutside = mouseDown;
                 }
             }
-        }
-
-        private void ApplyWindowBounds()
-        {
-            if (_appWindow == null || _hwnd == IntPtr.Zero) return;
-
-            double scale = GetDpiScale();
-            int w = Math.Max(80, (int)Math.Round(_currentWidth * scale));
-            int h = Math.Max(32, (int)Math.Round(_currentHeight * scale));
-            int r = Math.Max(16, (int)Math.Round(_currentRadius * 2 * scale));
-            int x = (_screenWidth - w) / 2;
-            int y = (int)Math.Round(8 * scale);
-
-            _windowX = x;
-            _windowY = y;
-            _windowW = w;
-            _windowH = h;
-
-            _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
-            StripDwmOuterFrame();
-
-            IntPtr hRgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r);
-            SetWindowRgn(_hwnd, hRgn, true);
-            DeleteObject(hRgn);
         }
 
         private void ExpandIsland()
@@ -794,6 +991,7 @@ namespace IslandOS.UI
 
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
+            _animTimer.Start();
         }
 
         private void CollapseIsland()
@@ -801,6 +999,7 @@ namespace IslandOS.UI
             if (!_isExpanded) return;
             _isExpanded = false;
             _cursorOutsideStartTick = 0;
+            _animTimer.Stop();
 
             ExpandedContent.Visibility = Visibility.Collapsed;
             NotificationBanner.Visibility = Visibility.Collapsed;
@@ -1099,16 +1298,12 @@ namespace IslandOS.UI
                 baseColor = scb.Color;
             }
 
-            // 1. 3D Vertical Gradient Background + 3D Bevel Rim Border
+            // 1. 3D Vertical Gradient Background + 3D Bevel Rim Border (Zero GPU Shadow Surface Overhead)
             btn.Background = Create3DGradientBrush(baseColor);
             btn.BorderBrush = Create3DBevelBorderBrush(baseColor.A > 40 ? baseColor : (Windows.UI.Color?)null);
             btn.BorderThickness = new Thickness(1, 1.5, 1, 2);
 
-            // 2. 3D Elevation & Hardware Shadow
-            btn.Translation = new System.Numerics.Vector3(0, 0, 8);
-            try { btn.Shadow = new ThemeShadow(); } catch { }
-
-            // 3. Film-Grain Noise Texture + Specular Gloss Sheen Overlay Inside Button
+            // 2. Film-Grain Noise Texture + Specular Gloss Sheen Overlay Inside Button
             Thickness origPad = btn.Padding;
             object origContent = btn.Content;
             btn.Padding = new Thickness(0);
@@ -1164,21 +1359,21 @@ namespace IslandOS.UI
             wrapper.Children.Add(contentHolder);
             btn.Content = wrapper;
 
-            // 4. Tactile Physical Press Depression & Click Sound
+            // 3. Tactile Physical Press Depression & Click Sound
             btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
             {
-                btn.Translation = new System.Numerics.Vector3(0, 1.5f, 2);
+                btn.Translation = new System.Numerics.Vector3(0, 1.5f, 0);
                 PlayTactileButtonClick();
             }), true);
 
             btn.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((s, args) =>
             {
-                btn.Translation = new System.Numerics.Vector3(0, 0, 8);
+                btn.Translation = new System.Numerics.Vector3(0, 0, 0);
             }), true);
 
             btn.PointerExited += (s, args) =>
             {
-                btn.Translation = new System.Numerics.Vector3(0, 0, 8);
+                btn.Translation = new System.Numerics.Vector3(0, 0, 0);
             };
         }
 
@@ -1222,14 +1417,12 @@ namespace IslandOS.UI
                     tab.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(95, tabColor.R, tabColor.G, tabColor.B));
                     tab.BorderBrush = Create3DBevelBorderBrush(tabColor);
                     tab.BorderThickness = new Thickness(1, 1.5, 1, 2);
-                    tab.Translation = new System.Numerics.Vector3(0, 0, 6);
                 }
                 else
                 {
                     tab.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
                     tab.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 255, 255, 255));
                     tab.BorderThickness = new Thickness(1);
-                    tab.Translation = new System.Numerics.Vector3(0, 0, 0);
                 }
 
                 tab.Padding = isSelected ? new Thickness(12, 6, 12, 6) : new Thickness(10, 6, 10, 6);
@@ -1325,11 +1518,23 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 5. SYSTEM TICK TIMER
+        // 5. SYSTEM TICK TIMER (CAROUSEL ROTATION + CLIPBOARD + REMINDERS)
         // ====================================================================
         private async void SystemTickTimer_Tick(object sender, object e)
         {
             CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+
+            // Rotate collapsed idle carousel (Time -> Oladizz -> Battery %) every 3 seconds
+            _idleTickCounter++;
+            if (_idleTickCounter % 3 == 0)
+            {
+                AdvanceIdleCarousel();
+            }
+            if (_idleTickCounter % 5 == 0)
+            {
+                UpdateBatteryVisuals();
+                CheckWifiConnectionStatus(allowAlert: true);
+            }
 
             // Check Windows Clipboard sequence number so screenshots/images/text copied in background apps are always captured
             try
@@ -1345,7 +1550,12 @@ namespace IslandOS.UI
 
             if (_isExpanded)
             {
-                _targetHeight = MeasureExpandedHeight(_targetWidth);
+                double h = MeasureExpandedHeight(_targetWidth);
+                if (Math.Abs(h - _targetHeight) > 0.5)
+                {
+                    _targetHeight = h;
+                    StartSpringAnimation();
+                }
             }
 
             if (_currentSession != null && _isMediaPlaying)
@@ -1439,6 +1649,8 @@ namespace IslandOS.UI
                     var status = playbackInfo.PlaybackStatus;
                     _isMediaPlaying = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                     _isMediaActive = _isMediaPlaying || status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
+
+                    if (_isMediaPlaying) StartAudioWaveform();
 
                     ExpandedPlayPauseIcon.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
 
@@ -1569,6 +1781,8 @@ namespace IslandOS.UI
 
         private void StartAudioWaveform()
         {
+            if (_waveRunning || !_isMediaPlaying) return;
+            _waveRunning = true;
             AnimateWaveBar(Wave1);
             AnimateWaveBar(Wave2);
             AnimateWaveBar(Wave3);
@@ -1581,8 +1795,15 @@ namespace IslandOS.UI
 
         private void AnimateWaveBar(ScaleTransform wave)
         {
+            if (!_isMediaPlaying)
+            {
+                _waveRunning = false;
+                wave.ScaleY = 0.25;
+                return;
+            }
+
             Storyboard sb = new Storyboard();
-            double targetScale = _isMediaPlaying ? (_rnd.NextDouble() * 0.78 + 0.22) : 0.22;
+            double targetScale = _rnd.NextDouble() * 0.78 + 0.22;
             DoubleAnimation anim = new DoubleAnimation
             {
                 To = targetScale,
@@ -1598,7 +1819,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 7. BATTERY MONITOR
+        // 7. BATTERY & WI-FI MONITORS (WITH SMOOTH COLLAPSED TRANSITIONS)
         // ====================================================================
         private void SetupBatteryMonitor()
         {
@@ -1619,34 +1840,42 @@ namespace IslandOS.UI
         {
             try
             {
-                int charge = Math.Clamp(Windows.System.Power.PowerManager.RemainingChargePercent, 0, 100);
+                int rawCharge = Windows.System.Power.PowerManager.RemainingChargePercent;
+                int charge = (rawCharge < 0 || rawCharge > 100) ? 100 : rawCharge;
                 var status = Windows.System.Power.PowerManager.BatteryStatus;
 
                 BatteryText.Text = $"{charge}%";
+                BatterySlideText.Text = $"{charge}%";
 
                 if (status == Windows.System.Power.BatteryStatus.Charging)
                 {
                     BatteryStateLabel.Text = "Charging";
                     BatteryIcon.Glyph = "\uE83E";
+                    BatterySlideIcon.Glyph = "\uE83E";
                     var green = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
                     BatteryIcon.Foreground = green;
                     BatteryText.Foreground = green;
+                    BatterySlideIcon.Foreground = green;
                 }
                 else if (charge <= 20)
                 {
                     BatteryStateLabel.Text = "Low Battery";
                     BatteryIcon.Glyph = "\uE850";
+                    BatterySlideIcon.Glyph = "\uE850";
                     var orange = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                     BatteryIcon.Foreground = orange;
                     BatteryText.Foreground = orange;
+                    BatterySlideIcon.Foreground = orange;
                 }
                 else
                 {
                     BatteryStateLabel.Text = "Battery";
                     BatteryIcon.Glyph = "\uE83F";
+                    BatterySlideIcon.Glyph = "\uE83F";
                     var sky = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
                     BatteryIcon.Foreground = sky;
                     BatteryText.Foreground = sky;
+                    BatterySlideIcon.Foreground = sky;
                 }
             }
             catch { }
@@ -1689,6 +1918,74 @@ namespace IslandOS.UI
                     if (_batteryAlertVersion == ver)
                     {
                         _isBatteryAlertActive = false;
+                        UpdateCollapsedState();
+                    }
+                });
+            });
+        }
+
+        private void SetupWifiMonitor()
+        {
+            try
+            {
+                CheckWifiConnectionStatus(allowAlert: false);
+                Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += (s) =>
+                {
+                    DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: true));
+                };
+            }
+            catch { }
+        }
+
+        private void CheckWifiConnectionStatus(bool allowAlert)
+        {
+            try
+            {
+                var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+                bool connected = profile != null &&
+                                 profile.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None;
+
+                string ssid = "";
+                if (connected && profile != null)
+                {
+                    if (profile.IsWlanConnectionProfile && profile.WlanConnectionProfileDetails != null)
+                    {
+                        ssid = profile.WlanConnectionProfileDetails.GetConnectedSsid();
+                    }
+                    if (string.IsNullOrWhiteSpace(ssid))
+                    {
+                        ssid = profile.ProfileName ?? "Wi-Fi";
+                    }
+                }
+
+                bool newlyConnected = connected && (!_wasWifiConnected || (!string.IsNullOrWhiteSpace(ssid) && ssid != _lastWifiSsid));
+                _wasWifiConnected = connected;
+                if (connected) _lastWifiSsid = ssid;
+
+                if (allowAlert && newlyConnected)
+                {
+                    TriggerWifiPillAlert(ssid);
+                }
+            }
+            catch { }
+        }
+
+        private void TriggerWifiPillAlert(string ssid)
+        {
+            _wifiAlertVersion++;
+            int ver = _wifiAlertVersion;
+            _isWifiAlertActive = true;
+            WifiStateLabel.Text = "Wi-Fi";
+            WifiSsidText.Text = string.IsNullOrWhiteSpace(ssid) ? "Connected" : ssid;
+            UpdateCollapsedState();
+
+            Task.Delay(4000).ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_wifiAlertVersion == ver)
+                    {
+                        _isWifiAlertActive = false;
                         UpdateCollapsedState();
                     }
                 });

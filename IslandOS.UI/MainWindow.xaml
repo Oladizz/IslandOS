@@ -6,7 +6,14 @@
     xmlns:tb="using:H.NotifyIcon"
     Title="IslandOS">
 
-    <Grid x:Name="RootLayout" Background="#0B0C10">
+    <!-- The window is a fixed-size transparent canvas clipped by a window region.
+         Only RootBorder/RootGrid sizes animate (no per-frame window resize = smooth on low-end PCs). -->
+    <Grid x:Name="RootLayout"
+          Background="#0B0C10"
+          PointerEntered="Island_PointerEntered"
+          PointerExited="Island_PointerExited"
+          AllowDrop="True"
+          DragEnter="Island_DragEnter">
         <!-- SYSTEM TRAY ICON -->
         <tb:TaskbarIcon x:Name="TrayIcon"
                         ToolTipText="IslandOS"
@@ -20,24 +27,23 @@
             </tb:TaskbarIcon.ContextFlyout>
         </tb:TaskbarIcon>
 
-        <!-- MAIN DYNAMIC ISLAND PILL / SHELL -->
+        <!-- MAIN DYNAMIC ISLAND PILL / SHELL (visual only) -->
         <Border x:Name="RootBorder"
-                Margin="1"
+                Width="134"
+                Height="42"
                 Background="#0B0C10"
                 BorderBrush="#40FFFFFF"
                 BorderThickness="1.5"
-                CornerRadius="20"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                PointerEntered="Island_PointerEntered"
-                PointerExited="Island_PointerExited"
-                AllowDrop="True"
-                DragEnter="Island_DragEnter">
+                CornerRadius="21"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                IsHitTestVisible="False">
             <Border.RenderTransform>
                 <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
             </Border.RenderTransform>
+        </Border>
 
-            <Grid x:Name="RootGrid" HorizontalAlignment="Stretch" VerticalAlignment="Top">
+            <Grid x:Name="RootGrid" Width="134" Height="42" HorizontalAlignment="Center" VerticalAlignment="Top">
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE -->
                 <Grid x:Name="CollapsedContent"
@@ -48,21 +54,55 @@
                       Background="Transparent"
                       PointerPressed="CollapsedContent_PointerPressed">
 
-                    <!-- Default Idle State: Centered Time with Modern Font -->
+                    <!-- Default Idle State: rotating carousel (Time -> Oladizz -> Battery) -->
                     <StackPanel x:Name="CollapsedDefaultState"
                                 Orientation="Horizontal"
                                 Spacing="8"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center">
-                        <Ellipse Width="7" Height="7" Fill="#10B981" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="CollapsedTimeText"
-                                   Text="12:00"
-                                   Foreground="White"
-                                   FontFamily="Segoe UI Variable Display, Segoe UI"
-                                   FontWeight="Bold"
-                                   FontSize="15"
-                                   CharacterSpacing="35"
-                                   VerticalAlignment="Center"/>
+                        <Grid x:Name="IdleCarousel" Width="86" Height="26" VerticalAlignment="Center">
+                            <!-- Slide 1: Time -->
+                            <StackPanel x:Name="TimeSlide" Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
+                                <Ellipse Width="7" Height="7" Fill="#10B981" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CollapsedTimeText"
+                                           Text="12:00"
+                                           Foreground="White"
+                                           FontFamily="Segoe UI Variable Display, Segoe UI"
+                                           FontWeight="Bold"
+                                           FontSize="15"
+                                           CharacterSpacing="35"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+
+                            <!-- Slide 2: Brand -->
+                            <TextBlock x:Name="BrandSlide"
+                                       Text="Oladizz"
+                                       Visibility="Collapsed"
+                                       Opacity="0"
+                                       FontFamily="Segoe UI Variable Display, Segoe UI"
+                                       FontWeight="Black"
+                                       FontSize="15"
+                                       CharacterSpacing="40"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center">
+                                <TextBlock.RenderTransform><TranslateTransform/></TextBlock.RenderTransform>
+                                <TextBlock.Foreground>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                        <GradientStop Color="#34D399" Offset="0"/>
+                                        <GradientStop Color="#38BDF8" Offset="0.5"/>
+                                        <GradientStop Color="#A855F7" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </TextBlock.Foreground>
+                            </TextBlock>
+
+                            <!-- Slide 3: Battery % (only shown on devices with a real battery) -->
+                            <StackPanel x:Name="BatterySlide" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
+                                <FontIcon x:Name="BatterySlideIcon" Glyph="&#xE83F;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="BatterySlideText" Text="--%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="15" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
                         <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" BorderBrush="#66F59E0B" BorderThickness="1" CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
                             <TextBlock x:Name="CollapsedPomodoroText" Text="25:00" Foreground="#FBBF24" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         </Border>
@@ -74,12 +114,29 @@
                         </Border>
                     </StackPanel>
 
+                    <!-- Wi-Fi Connected State (Exclusive, Centered) -->
+                    <StackPanel x:Name="CollapsedWifi"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Visibility="Collapsed"
+                                Opacity="0">
+                        <Grid Width="24" Height="24" VerticalAlignment="Center">
+                            <Ellipse Fill="#2610B981" Stroke="#5510B981" StrokeThickness="1"/>
+                            <FontIcon x:Name="WifiIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <TextBlock x:Name="WifiStateLabel" Text="Connected" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="WifiSsidText" Text="" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="Bold" MaxWidth="110" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                    </StackPanel>
+
                     <!-- Battery State (Strictly Exclusive, Centered) -->
                     <StackPanel x:Name="CollapsedBattery"
                                 Orientation="Horizontal"
                                 Spacing="8"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
+                                Opacity="0"
                                 Visibility="Collapsed">
                         <FontIcon x:Name="BatteryIcon" Glyph="&#xE83E;" FontSize="15" Foreground="#10B981" VerticalAlignment="Center"/>
                         <TextBlock x:Name="BatteryStateLabel" Text="Charging" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -92,6 +149,7 @@
                                 Spacing="10"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
+                                Opacity="0"
                                 Visibility="Collapsed">
                         <Grid Width="28" Height="28" VerticalAlignment="Center">
                             <Ellipse Width="28" Height="28" Fill="#18181B" Stroke="#4D1DB954" StrokeThickness="1.5"/>
@@ -697,6 +755,5 @@
                 </Grid>
 
             </Grid>
-        </Border>
     </Grid>
 </Window>
