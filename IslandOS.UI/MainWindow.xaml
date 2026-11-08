@@ -305,10 +305,10 @@
                                         <FontIcon Glyph="&#xE76C;" FontSize="12"/>
                                     </Button>
                                     <Button x:Name="CalendarListViewBtn" Click="CalendarViewToggle_Click" Tag="List" Background="#2638BDF8" BorderThickness="0" CornerRadius="8" Width="32" Height="28" Padding="0" Margin="6,0,0,0">
-                                        <FontIcon Glyph="&#xE8FD;" FontSize="13" Foreground="#38BDF8"/>
+                                        <FontIcon x:Name="CalendarListViewIcon" Glyph="&#xE8FD;" FontSize="13" Foreground="#38BDF8"/>
                                     </Button>
                                     <Button x:Name="CalendarGridViewBtn" Click="CalendarViewToggle_Click" Tag="Grid" Background="Transparent" BorderThickness="0" CornerRadius="8" Width="32" Height="28" Padding="0">
-                                        <FontIcon Glyph="&#xE787;" FontSize="13" Foreground="#64748B"/>
+                                        <FontIcon x:Name="CalendarGridViewIcon" Glyph="&#xE787;" FontSize="13" Foreground="#64748B"/>
                                     </Button>
                                 </StackPanel>
                             </Grid>
@@ -347,15 +347,15 @@
                                                     <Rectangle Width="4" Height="18" Fill="{Binding ColorBrush}" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
                                                     <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <Button Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" Click="JoinMeeting_Click">
+                                                        <Button Loaded="DynamicButton_Loaded" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" Click="JoinMeeting_Click">
                                                             <StackPanel Orientation="Horizontal" Spacing="5">
                                                                 <FontIcon Glyph="&#xE714;" FontSize="11" Foreground="#38BDF8"/>
                                                                 <TextBlock Text="{Binding TagText}" Foreground="#38BDF8" FontSize="12" FontWeight="Bold"/>
                                                             </StackPanel>
                                                         </Button>
                                                         <TextBlock Text="{Binding TimeText}" Foreground="#94A3B8" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                                        <Button Background="Transparent" BorderThickness="0" Padding="4" Tag="{Binding Id}" Click="DeleteCalendarEvent_Click" Foreground="#64748B" VerticalAlignment="Center">
-                                                            <FontIcon Glyph="&#xE711;" FontSize="10"/>
+                                                        <Button Loaded="DynamicButton_Loaded" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" Tag="{Binding Id}" Click="DeleteCalendarEvent_Click" Foreground="#94A3B8" VerticalAlignment="Center">
+                                                            <FontIcon Glyph="&#xE711;" FontSize="9"/>
                                                         </Button>
                                                     </StackPanel>
                                                 </Grid>
@@ -446,8 +446,8 @@
                                                     <TextBlock Text="{Binding DisplayTime}" Foreground="#D8B4FE" FontSize="11.5" FontWeight="SemiBold"/>
                                                 </Border>
 
-                                                <Button Grid.Column="3" Background="Transparent" BorderThickness="0" Padding="4" Tag="{Binding Id}" Click="DeleteTask_Click" Foreground="#64748B" VerticalAlignment="Center">
-                                                    <FontIcon Glyph="&#xE711;" FontSize="10"/>
+                                                <Button Grid.Column="3" Loaded="DynamicButton_Loaded" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" Tag="{Binding Id}" Click="DeleteTask_Click" Foreground="#94A3B8" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE711;" FontSize="9"/>
                                                 </Button>
                                             </Grid>
                                         </Border>
@@ -457,7 +457,7 @@
                             <TextBlock x:Name="TasksEmptyStateText" Text="No tasks yet — type above to add one" Foreground="#64748B" FontSize="13" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed"/>
                         </StackPanel>
 
-                        <!-- 4. CLIPBOARD PANEL -->
+                        <!-- 4. CLIPBOARD PANEL (Strictly Single-Line + Copied Image Preview) -->
                         <StackPanel x:Name="ClipboardPanel" Visibility="Collapsed" Spacing="10">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -466,7 +466,7 @@
                                 </Grid.ColumnDefinitions>
 
                                 <Grid Grid.Column="0">
-                                    <TextBox x:Name="ClipboardSearchBox" PlaceholderText="Search, or type an app name" TextChanged="ClipboardSearchBox_TextChanged" Background="#111C24" BorderBrush="#3306B6D4" BorderThickness="1" Foreground="White" CornerRadius="14" Height="38" VerticalAlignment="Center" Padding="36,8,12,8" FontSize="13.5"/>
+                                    <TextBox x:Name="ClipboardSearchBox" PlaceholderText="Search text, images, or app name" TextChanged="ClipboardSearchBox_TextChanged" Background="#111C24" BorderBrush="#3306B6D4" BorderThickness="1" Foreground="White" CornerRadius="14" Height="38" VerticalAlignment="Center" Padding="36,8,12,8" FontSize="13.5"/>
                                     <FontIcon Glyph="&#xE721;" FontSize="13" Foreground="#06B6D4" HorizontalAlignment="Left" Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                 </Grid>
 
@@ -484,43 +484,69 @@
                                 </ListView.ItemContainerStyle>
                                 <ListView.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Background="#111C24" BorderBrush="#2206B6D4" BorderThickness="1" CornerRadius="14" Padding="12,8" PointerPressed="ClipboardItem_PointerPressed" Tag="{Binding Id}">
-                                            <Grid>
+                                        <Border Height="44" Background="#111C24" BorderBrush="#2606B6D4" BorderThickness="1" CornerRadius="14" Padding="10,0" PointerPressed="ClipboardItem_PointerPressed" Tag="{Binding Id}">
+                                            <Grid VerticalAlignment="Center">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
 
-                                                <Border Background="{Binding BadgeBrush}" CornerRadius="7" Width="26" Height="26" Margin="0,0,12,0" VerticalAlignment="Center">
-                                                    <FontIcon Glyph="{Binding BadgeGlyph}" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                </Border>
-
-                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding DisplayText}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="250"/>
-                                                    <Border Background="#1E293B" CornerRadius="6" Padding="5,1" VerticalAlignment="Center" Visibility="{Binding HasSourceAppVisibility}">
-                                                        <TextBlock Text="{Binding SourceApp}" Foreground="#38BDF8" FontSize="10.5" FontWeight="SemiBold"/>
+                                                <!-- Text/Link/Color Badge OR Copied Image Thumbnail -->
+                                                <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                    <Border Background="{Binding BadgeBrush}" CornerRadius="7" Width="26" Height="26" Visibility="{Binding TextBadgeVisibility}" VerticalAlignment="Center">
+                                                        <FontIcon Glyph="{Binding BadgeGlyph}" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                                     </Border>
-                                                </StackPanel>
+                                                    <Border Width="44" Height="28" CornerRadius="6" Background="#0B0C10" BorderBrush="#6606B6D4" BorderThickness="1" Visibility="{Binding ImageThumbnailVisibility}" VerticalAlignment="Center">
+                                                        <Grid CornerRadius="5">
+                                                            <FontIcon Glyph="&#xEB9F;" FontSize="12" Foreground="#06B6D4" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                            <Image Source="{Binding ImagePreviewSource}" Stretch="UniformToFill"/>
+                                                        </Grid>
+                                                    </Border>
+                                                </Grid>
 
+                                                <!-- Strictly Single-Line Content + App Tag -->
+                                                <Grid Grid.Column="1" VerticalAlignment="Center" ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="{Binding DisplayText}"
+                                                               Foreground="White"
+                                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                               FontSize="13"
+                                                               FontWeight="Medium"
+                                                               VerticalAlignment="Center"
+                                                               MaxLines="1"
+                                                               TextWrapping="NoWrap"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               LineStackingStrategy="BlockLineHeight"
+                                                               LineHeight="18"/>
+                                                    <Border Grid.Column="1" Background="#1E293B" CornerRadius="6" Padding="6,2" VerticalAlignment="Center" Visibility="{Binding HasSourceAppVisibility}">
+                                                        <TextBlock Text="{Binding SourceApp}" Foreground="#38BDF8" FontSize="10.5" FontWeight="SemiBold" MaxLines="1" TextWrapping="NoWrap"/>
+                                                    </Border>
+                                                </Grid>
+
+                                                <!-- Action Buttons with 3D Depth & Noise -->
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="8,0,0,0">
-                                                    <Button Click="ToggleMaskClipboard_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="12" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Hide / Unmask Text">
+                                                    <Button Loaded="DynamicButton_Loaded" Click="ToggleMaskClipboard_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Hide / Unmask">
                                                         <FontIcon Glyph="&#xED1A;" FontSize="10" Foreground="#94A3B8"/>
                                                     </Button>
-                                                    <Button Click="TogglePinClipboard_Click" Tag="{Binding Id}" Background="{Binding PinBackground}" BorderThickness="0" CornerRadius="12" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Pin Item">
+                                                    <Button Loaded="DynamicButton_Loaded" Click="TogglePinClipboard_Click" Tag="{Binding Id}" Background="{Binding PinBackground}" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Pin Item">
                                                         <FontIcon Glyph="&#xE718;" FontSize="10" Foreground="{Binding PinForeground}"/>
                                                     </Button>
-                                                    <Button Click="DeleteClipboardItem_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="12" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Remove">
+                                                    <Button Loaded="DynamicButton_Loaded" Click="DeleteClipboardItem_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Remove">
                                                         <FontIcon Glyph="&#xE711;" FontSize="9" Foreground="#F87171"/>
                                                     </Button>
-                                                    <TextBlock Text="{Binding TimeString}" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                                                    <TextBlock Text="{Binding TimeString}" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center" Margin="4,0,0,0" MaxLines="1"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <TextBlock x:Name="ClipboardEmptyStateText" Text="Copy any text, link, or color to see it here" Foreground="#64748B" FontSize="13" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed"/>
+                            <TextBlock x:Name="ClipboardEmptyStateText" Text="Copy any text, link, color, or image to see it here" Foreground="#64748B" FontSize="13" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed"/>
                         </StackPanel>
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->

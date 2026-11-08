@@ -6,6 +6,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -98,11 +99,19 @@ namespace IslandOS.UI
 
         // Data Persistence Paths
         private string _appDataDir;
+        private string _clipboardImagesDir;
         private string _shelfDataPath;
         private string _settingsDataPath;
         private string _tasksDataPath;
         private string _clipboardDataPath;
         private string _calendarDataPath;
+
+        // Clipboard & Button Depth/Noise State
+        private uint _lastClipboardSequenceNumber = 0;
+        private bool _isSettingClipboardInternally = false;
+        private WriteableBitmap _noiseBitmap;
+        private byte[] _tactileClickWav;
+        private HashSet<int> _styledButtonHashes = new HashSet<int>();
 
         // Collections
         private List<string> _shelfFiles = new List<string>();
@@ -142,6 +151,12 @@ namespace IslandOS.UI
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
+
+        [DllImport("winmm.dll")]
+        private static extern bool PlaySound(byte[] pszSound, IntPtr hmod, uint fdwSound);
 
         [DllImport("user32.dll")]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
@@ -207,7 +222,9 @@ namespace IslandOS.UI
                 RootGrid.Loaded += OnWindowLoaded;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
+                _clipboardImagesDir = Path.Combine(_appDataDir, "clipboard_images");
                 Directory.CreateDirectory(_appDataDir);
+                Directory.CreateDirectory(_clipboardImagesDir);
 
                 _shelfDataPath = Path.Combine(_appDataDir, "shelf.json");
                 _settingsDataPath = Path.Combine(_appDataDir, "settings.json");
@@ -227,6 +244,9 @@ namespace IslandOS.UI
 
                 _systemTickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _systemTickTimer.Tick += SystemTickTimer_Tick;
+
+                EnsureNoiseTextureAndTactileSound();
+                ApplyDepthAndNoiseToTree(RootLayout);
 
                 LoadSettings();
                 LoadTasks();
@@ -897,6 +917,271 @@ namespace IslandOS.UI
             }
         }
 
+        // ====================================================================
+        // 4B. 3D BUTTON DEPTH + FILM-GRAIN NOISE TEXTURE + TACTILE CLICK
+        // ====================================================================
+        private void EnsureNoiseTextureAndTactileSound()
+        {
+            try
+            {
+                if (_noiseBitmap == null)
+                {
+                    int w = 96;
+                    int h = 96;
+                    _noiseBitmap = new WriteableBitmap(w, h);
+                    byte[] pixels = new byte[w * h * 4];
+                    var rng = new Random(1337);
+                    for (int i = 0; i < pixels.Length; i += 4)
+                    {
+                        bool bright = rng.Next(2) == 0;
+                        byte a = (byte)rng.Next(18, 68);
+                        byte c = bright ? a : (byte)0;
+                        pixels[i + 0] = c; // B (premultiplied)
+                        pixels[i + 1] = c; // G
+                        pixels[i + 2] = c; // R
+                        pixels[i + 3] = a; // A
+                    }
+                    using var stream = _noiseBitmap.PixelBuffer.AsStream();
+                    stream.Write(pixels, 0, pixels.Length);
+                    _noiseBitmap.Invalidate();
+                }
+
+                if (_tactileClickWav == null)
+                {
+                    // Synthesize a crisp 8ms soft mechanical button tick WAV in memory (44.1kHz 16-bit mono)
+                    int sampleRate = 44100;
+                    int numSamples = 360;
+                    int dataBytes = numSamples * 2;
+                    using var ms = new MemoryStream(44 + dataBytes);
+                    using var bw = new BinaryWriter(ms);
+                    bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                    bw.Write(36 + dataBytes);
+                    bw.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+                    bw.Write(16);
+                    bw.Write((short)1);
+                    bw.Write((short)1);
+                    bw.Write(sampleRate);
+                    bw.Write(sampleRate * 2);
+                    bw.Write((short)2);
+                    bw.Write((short)16);
+                    bw.Write(Encoding.ASCII.GetBytes("data"));
+                    bw.Write(dataBytes);
+                    var clickRng = new Random(42);
+                    for (int i = 0; i < numSamples; i++)
+                    {
+                        double env = Math.Exp(-i / 48.0);
+                        double tone = Math.Sin(2.0 * Math.PI * 1350.0 * i / sampleRate) * 0.65
+                                    + (clickRng.NextDouble() * 2.0 - 1.0) * 0.35;
+                        short sample = (short)(tone * env * 5200);
+                        bw.Write(sample);
+                    }
+                    _tactileClickWav = ms.ToArray();
+                }
+            }
+            catch { }
+        }
+
+        private void PlayTactileButtonClick()
+        {
+            try
+            {
+                if (_tactileClickWav != null)
+                {
+                    // SND_MEMORY (0x0004) | SND_ASYNC (0x0001) | SND_NODEFAULT (0x0002)
+                    PlaySound(_tactileClickWav, IntPtr.Zero, 0x0007);
+                }
+            }
+            catch { }
+        }
+
+        private LinearGradientBrush Create3DGradientBrush(Windows.UI.Color baseColor)
+        {
+            byte a = baseColor.A < 35 ? (byte)190 : baseColor.A;
+            byte r = baseColor.A < 35 ? (byte)28 : baseColor.R;
+            byte g = baseColor.A < 35 ? (byte)36 : baseColor.G;
+            byte b = baseColor.A < 35 ? (byte)52 : baseColor.B;
+
+            var topColor = Windows.UI.Color.FromArgb(
+                (byte)Math.Min(255, a + 25),
+                (byte)Math.Min(255, r + (255 - r) * 32 / 100),
+                (byte)Math.Min(255, g + (255 - g) * 32 / 100),
+                (byte)Math.Min(255, b + (255 - b) * 32 / 100));
+
+            var midColor = Windows.UI.Color.FromArgb(a, r, g, b);
+
+            var botColor = Windows.UI.Color.FromArgb(
+                (byte)Math.Min(255, a + 30),
+                (byte)(r * 68 / 100),
+                (byte)(g * 68 / 100),
+                (byte)(b * 68 / 100));
+
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(0, 1)
+            };
+            brush.GradientStops.Add(new GradientStop { Color = topColor, Offset = 0.0 });
+            brush.GradientStops.Add(new GradientStop { Color = midColor, Offset = 0.48 });
+            brush.GradientStops.Add(new GradientStop { Color = botColor, Offset = 1.0 });
+            return brush;
+        }
+
+        private LinearGradientBrush Create3DBevelBorderBrush(Windows.UI.Color? accentTint = null)
+        {
+            var topRim = accentTint.HasValue
+                ? Windows.UI.Color.FromArgb(185,
+                    (byte)Math.Min(255, accentTint.Value.R + 75),
+                    (byte)Math.Min(255, accentTint.Value.G + 75),
+                    (byte)Math.Min(255, accentTint.Value.B + 75))
+                : Windows.UI.Color.FromArgb(145, 255, 255, 255);
+
+            var midRim = accentTint.HasValue
+                ? Windows.UI.Color.FromArgb(75, accentTint.Value.R, accentTint.Value.G, accentTint.Value.B)
+                : Windows.UI.Color.FromArgb(45, 255, 255, 255);
+
+            var botRim = Windows.UI.Color.FromArgb(175, 0, 0, 0);
+
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(0, 1)
+            };
+            brush.GradientStops.Add(new GradientStop { Color = topRim, Offset = 0.0 });
+            brush.GradientStops.Add(new GradientStop { Color = midRim, Offset = 0.5 });
+            brush.GradientStops.Add(new GradientStop { Color = botRim, Offset = 1.0 });
+            return brush;
+        }
+
+        private void ApplyDepthAndNoiseToTree(DependencyObject parent)
+        {
+            if (parent == null) return;
+            if (parent is Button btn)
+            {
+                StyleButtonWithDepthAndNoise(btn);
+            }
+
+            if (parent is Panel panel)
+            {
+                foreach (var child in panel.Children)
+                {
+                    ApplyDepthAndNoiseToTree(child);
+                }
+            }
+            else if (parent is Border border && border.Child != null)
+            {
+                ApplyDepthAndNoiseToTree(border.Child);
+            }
+            else if (parent is ScrollViewer sv && sv.Content is DependencyObject svContent)
+            {
+                ApplyDepthAndNoiseToTree(svContent);
+            }
+        }
+
+        private void DynamicButton_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button btn)
+            {
+                StyleButtonWithDepthAndNoise(btn);
+            }
+        }
+
+        private void StyleButtonWithDepthAndNoise(Button btn)
+        {
+            if (btn == null) return;
+            int hash = btn.GetHashCode();
+            if (!_styledButtonHashes.Add(hash)) return;
+
+            EnsureNoiseTextureAndTactileSound();
+
+            Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(220, 26, 35, 50);
+            if (btn.Background is SolidColorBrush scb)
+            {
+                baseColor = scb.Color;
+            }
+
+            // 1. 3D Vertical Gradient Background + 3D Bevel Rim Border
+            btn.Background = Create3DGradientBrush(baseColor);
+            btn.BorderBrush = Create3DBevelBorderBrush(baseColor.A > 40 ? baseColor : (Windows.UI.Color?)null);
+            btn.BorderThickness = new Thickness(1, 1.5, 1, 2);
+
+            // 2. 3D Elevation & Hardware Shadow
+            btn.Translation = new System.Numerics.Vector3(0, 0, 8);
+            try { btn.Shadow = new ThemeShadow(); } catch { }
+
+            // 3. Film-Grain Noise Texture + Specular Gloss Sheen Overlay Inside Button
+            Thickness origPad = btn.Padding;
+            object origContent = btn.Content;
+            btn.Padding = new Thickness(0);
+
+            var wrapper = new Grid
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                CornerRadius = btn.CornerRadius
+            };
+
+            // Top gloss highlight
+            var glossBrush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(0, 1)
+            };
+            glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(42, 255, 255, 255), Offset = 0.0 });
+            glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, 255, 255, 255), Offset = 0.55 });
+
+            wrapper.Children.Add(new Border
+            {
+                Background = glossBrush,
+                CornerRadius = btn.CornerRadius,
+                IsHitTestVisible = false
+            });
+
+            // High-frequency film-grain noise overlay
+            if (_noiseBitmap != null)
+            {
+                wrapper.Children.Add(new Border
+                {
+                    Background = new ImageBrush
+                    {
+                        ImageSource = _noiseBitmap,
+                        Stretch = Stretch.UniformToFill,
+                        Opacity = 0.32
+                    },
+                    CornerRadius = btn.CornerRadius,
+                    IsHitTestVisible = false
+                });
+            }
+
+            var contentHolder = new ContentPresenter
+            {
+                Content = origContent,
+                Padding = origPad,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            wrapper.Children.Add(contentHolder);
+            btn.Content = wrapper;
+
+            // 4. Tactile Physical Press Depression & Click Sound
+            btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
+            {
+                btn.Translation = new System.Numerics.Vector3(0, 1.5f, 2);
+                PlayTactileButtonClick();
+            }), true);
+
+            btn.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((s, args) =>
+            {
+                btn.Translation = new System.Numerics.Vector3(0, 0, 8);
+            }), true);
+
+            btn.PointerExited += (s, args) =>
+            {
+                btn.Translation = new System.Numerics.Vector3(0, 0, 8);
+            };
+        }
+
         private Windows.UI.Color GetModuleAccentColor(string tag)
         {
             return tag switch
@@ -925,10 +1210,6 @@ namespace IslandOS.UI
             var activeAccent = GetModuleAccentColor(tag);
             RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, activeAccent.R, activeAccent.G, activeAccent.B));
 
-            SettingsButton.Background = tag == "Settings"
-                ? new SolidColorBrush(Windows.UI.Color.FromArgb(45, 129, 140, 248))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-
             Border[] tabs = { SpotifyTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             foreach (var tab in tabs)
             {
@@ -936,12 +1217,21 @@ namespace IslandOS.UI
                 bool isSelected = tabTag == tag;
                 var tabColor = GetModuleAccentColor(tabTag);
 
-                tab.Background = isSelected
-                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(45, tabColor.R, tabColor.G, tabColor.B))
-                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                tab.BorderBrush = isSelected
-                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(95, tabColor.R, tabColor.G, tabColor.B))
-                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                if (isSelected)
+                {
+                    tab.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(95, tabColor.R, tabColor.G, tabColor.B));
+                    tab.BorderBrush = Create3DBevelBorderBrush(tabColor);
+                    tab.BorderThickness = new Thickness(1, 1.5, 1, 2);
+                    tab.Translation = new System.Numerics.Vector3(0, 0, 6);
+                }
+                else
+                {
+                    tab.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
+                    tab.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 255, 255, 255));
+                    tab.BorderThickness = new Thickness(1);
+                    tab.Translation = new System.Numerics.Vector3(0, 0, 0);
+                }
+
                 tab.Padding = isSelected ? new Thickness(12, 6, 12, 6) : new Thickness(10, 6, 10, 6);
 
                 if (tab.Child is StackPanel sp && sp.Children.Count >= 2)
@@ -1040,6 +1330,18 @@ namespace IslandOS.UI
         private async void SystemTickTimer_Tick(object sender, object e)
         {
             CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+
+            // Check Windows Clipboard sequence number so screenshots/images/text copied in background apps are always captured
+            try
+            {
+                uint seq = GetClipboardSequenceNumber();
+                if (seq != _lastClipboardSequenceNumber)
+                {
+                    _lastClipboardSequenceNumber = seq;
+                    CaptureCurrentClipboardAsync();
+                }
+            }
+            catch { }
 
             if (_isExpanded)
             {
@@ -1535,7 +1837,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 9. SMART CLIPBOARD MODULE
+        // 9. SMART CLIPBOARD MODULE (SINGLE-LINE + COPIED IMAGE SUPPORT)
         // ====================================================================
         private void LoadClipboardHistory()
         {
@@ -1549,7 +1851,19 @@ namespace IslandOS.UI
                         _allClipboardItems.Clear();
                         foreach (var i in items)
                         {
-                            _allClipboardItems.Add(CreateClipboardItem(i.Text, i.SourceApp, i.TimeString, i.IsPinned, i.IsMasked, i.Id));
+                            if (i.IsImage && (string.IsNullOrWhiteSpace(i.ImagePath) || !File.Exists(i.ImagePath)))
+                                continue;
+
+                            _allClipboardItems.Add(CreateClipboardItem(
+                                i.Text,
+                                i.SourceApp,
+                                i.TimeString,
+                                i.IsPinned,
+                                i.IsMasked,
+                                i.Id,
+                                i.IsImage,
+                                i.ImagePath,
+                                i.ImageDimensions));
                         }
                     }
                 }
@@ -1569,7 +1883,10 @@ namespace IslandOS.UI
                     SourceApp = c.SourceApp,
                     TimeString = c.TimeString,
                     IsPinned = c.IsPinned,
-                    IsMasked = c.IsMasked
+                    IsMasked = c.IsMasked,
+                    IsImage = c.IsImage,
+                    ImagePath = c.ImagePath,
+                    ImageDimensions = c.ImageDimensions
                 }).ToList();
                 File.WriteAllText(_clipboardDataPath, JsonSerializer.Serialize(list));
             }
@@ -1596,7 +1913,16 @@ namespace IslandOS.UI
             return "";
         }
 
-        private ClipboardItem CreateClipboardItem(string text, string sourceApp, string timeStr, bool isPinned = false, bool isMasked = false, string id = null)
+        private ClipboardItem CreateClipboardItem(
+            string text,
+            string sourceApp,
+            string timeStr,
+            bool isPinned = false,
+            bool isMasked = false,
+            string id = null,
+            bool isImage = false,
+            string imagePath = null,
+            string imageDimensions = null)
         {
             var item = new ClipboardItem
             {
@@ -1605,59 +1931,176 @@ namespace IslandOS.UI
                 SourceApp = sourceApp ?? "",
                 TimeString = timeStr ?? DateTime.Now.ToString("HH:mm"),
                 IsPinned = isPinned,
-                IsMasked = isMasked
+                IsMasked = isMasked,
+                IsImage = isImage,
+                ImagePath = imagePath ?? "",
+                ImageDimensions = imageDimensions ?? ""
             };
             item.ComputeVisuals();
             return item;
         }
 
+        private string ComputeImageHash(byte[] pixels, uint width, uint height)
+        {
+            ulong hash = 14695981039346656037UL;
+            hash = (hash ^ width) * 1099511628211UL;
+            hash = (hash ^ height) * 1099511628211UL;
+            if (pixels != null && pixels.Length > 0)
+            {
+                int step = Math.Max(1, pixels.Length / 4096);
+                for (int i = 0; i < pixels.Length; i += step)
+                {
+                    hash = (hash ^ pixels[i]) * 1099511628211UL;
+                }
+            }
+            return hash.ToString("X16");
+        }
+
         private void SetupClipboardManager()
         {
+            try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
             CaptureCurrentClipboardAsync();
             Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += (s, e) =>
             {
+                try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
                 CaptureCurrentClipboardAsync();
             };
         }
 
+        private void UpsertClipboardItemOnUI(ClipboardItem incoming, string sourceApp)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                ClipboardItem existing = incoming.IsImage
+                    ? _allClipboardItems.FirstOrDefault(c => c.IsImage && string.Equals(c.ImagePath, incoming.ImagePath, StringComparison.OrdinalIgnoreCase))
+                    : _allClipboardItems.FirstOrDefault(c => !c.IsImage && c.Text == incoming.Text);
+
+                if (existing != null)
+                {
+                    existing.TimeString = DateTime.Now.ToString("HH:mm");
+                    if (!string.IsNullOrEmpty(sourceApp)) existing.SourceApp = sourceApp;
+                    _allClipboardItems.Remove(existing);
+                    int insertIdx = existing.IsPinned ? 0 : _allClipboardItems.Count(x => x.IsPinned);
+                    _allClipboardItems.Insert(Math.Clamp(insertIdx, 0, _allClipboardItems.Count), existing);
+                }
+                else
+                {
+                    int insertIdx = _allClipboardItems.Count(x => x.IsPinned);
+                    _allClipboardItems.Insert(Math.Clamp(insertIdx, 0, _allClipboardItems.Count), incoming);
+                    while (_allClipboardItems.Count > 25)
+                    {
+                        var lastUnpinned = _allClipboardItems.LastOrDefault(x => !x.IsPinned);
+                        if (lastUnpinned != null) _allClipboardItems.Remove(lastUnpinned);
+                        else break;
+                    }
+                }
+
+                SaveClipboardHistory();
+                RefreshClipboardFilter();
+                if (_isExpanded && _activeTab == "Clipboard") RecalculateTargetSize();
+            });
+        }
+
         private async void CaptureCurrentClipboardAsync()
         {
+            if (_isSettingClipboardInternally) return;
+
             try
             {
                 string sourceApp = GetActiveForegroundAppName();
                 var dataPackageView = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-                if (dataPackageView != null && dataPackageView.Contains(StandardDataFormats.Text))
+                if (dataPackageView == null) return;
+
+                // 1. Capture Copied Image / Screenshot (Bitmap)
+                if (dataPackageView.Contains(StandardDataFormats.Bitmap))
+                {
+                    var bmpRef = await dataPackageView.GetBitmapAsync();
+                    if (bmpRef != null)
+                    {
+                        using var stream = await bmpRef.OpenReadAsync();
+                        var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+                        uint w = decoder.PixelWidth;
+                        uint h = decoder.PixelHeight;
+                        if (w > 0 && h > 0)
+                        {
+                            var pixelProvider = await decoder.GetPixelDataAsync();
+                            byte[] pixels = pixelProvider.DetachPixelData();
+                            string hash = ComputeImageHash(pixels, w, h);
+                            string imgPath = Path.Combine(_clipboardImagesDir, $"clip_{hash}.png");
+
+                            if (!File.Exists(imgPath))
+                            {
+                                using (var fs = File.Open(imgPath, FileMode.Create, FileAccess.Write))
+                                using (var ras = fs.AsRandomAccessStream())
+                                {
+                                    var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
+                                        Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, ras);
+                                    encoder.SetPixelData(
+                                        decoder.BitmapPixelFormat,
+                                        decoder.BitmapAlphaMode,
+                                        w,
+                                        h,
+                                        decoder.DpiX > 0 ? decoder.DpiX : 96,
+                                        decoder.DpiY > 0 ? decoder.DpiY : 96,
+                                        pixels);
+                                    await encoder.FlushAsync();
+                                }
+                            }
+
+                            string dims = $"{w}×{h}";
+                            var imgItem = CreateClipboardItem(
+                                $"Copied Image ({dims})",
+                                sourceApp,
+                                DateTime.Now.ToString("HH:mm"),
+                                isImage: true,
+                                imagePath: imgPath,
+                                imageDimensions: dims);
+                            UpsertClipboardItemOnUI(imgItem, sourceApp);
+                            return;
+                        }
+                    }
+                }
+
+                // 2. Capture Copied Image File from Explorer (StorageItems)
+                if (dataPackageView.Contains(StandardDataFormats.StorageItems))
+                {
+                    var items = await dataPackageView.GetStorageItemsAsync();
+                    string[] imgExts = { ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif" };
+                    foreach (var storageItem in items)
+                    {
+                        if (storageItem is StorageFile file && !string.IsNullOrWhiteSpace(file.Path))
+                        {
+                            string ext = Path.GetExtension(file.Path)?.ToLowerInvariant() ?? "";
+                            if (imgExts.Contains(ext) && File.Exists(file.Path))
+                            {
+                                string destName = $"file_{Math.Abs(file.Path.GetHashCode()):X8}_{Path.GetFileName(file.Path)}";
+                                string destPath = Path.Combine(_clipboardImagesDir, destName);
+                                if (!File.Exists(destPath))
+                                {
+                                    File.Copy(file.Path, destPath, overwrite: true);
+                                }
+                                var imgItem = CreateClipboardItem(
+                                    Path.GetFileName(file.Path),
+                                    sourceApp,
+                                    DateTime.Now.ToString("HH:mm"),
+                                    isImage: true,
+                                    imagePath: destPath,
+                                    imageDimensions: ext.TrimStart('.').ToUpperInvariant());
+                                UpsertClipboardItemOnUI(imgItem, sourceApp);
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                // 3. Capture Copied Text (Single-line or Multi-line)
+                if (dataPackageView.Contains(StandardDataFormats.Text))
                 {
                     string text = (await dataPackageView.GetTextAsync())?.Trim();
                     if (!string.IsNullOrWhiteSpace(text))
                     {
-                        DispatcherQueue.TryEnqueue(() =>
-                        {
-                            var existing = _allClipboardItems.FirstOrDefault(c => c.Text == text);
-                            if (existing != null)
-                            {
-                                existing.TimeString = DateTime.Now.ToString("HH:mm");
-                                if (!string.IsNullOrEmpty(sourceApp)) existing.SourceApp = sourceApp;
-                                _allClipboardItems.Remove(existing);
-                                int insertIdx = existing.IsPinned ? 0 : _allClipboardItems.Count(x => x.IsPinned);
-                                _allClipboardItems.Insert(Math.Clamp(insertIdx, 0, _allClipboardItems.Count), existing);
-                            }
-                            else
-                            {
-                                var newItem = CreateClipboardItem(text, sourceApp, DateTime.Now.ToString("HH:mm"));
-                                int insertIdx = _allClipboardItems.Count(x => x.IsPinned);
-                                _allClipboardItems.Insert(Math.Clamp(insertIdx, 0, _allClipboardItems.Count), newItem);
-                                while (_allClipboardItems.Count > 25)
-                                {
-                                    var lastUnpinned = _allClipboardItems.LastOrDefault(x => !x.IsPinned);
-                                    if (lastUnpinned != null) _allClipboardItems.Remove(lastUnpinned);
-                                    else break;
-                                }
-                            }
-                            SaveClipboardHistory();
-                            RefreshClipboardFilter();
-                            if (_isExpanded && _activeTab == "Clipboard") RecalculateTargetSize();
-                        });
+                        var textItem = CreateClipboardItem(text, sourceApp, DateTime.Now.ToString("HH:mm"));
+                        UpsertClipboardItemOnUI(textItem, sourceApp);
                     }
                 }
             }
@@ -1676,7 +2119,8 @@ namespace IslandOS.UI
             {
                 source = source.Where(c =>
                     (c.Text != null && c.Text.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                    (c.SourceApp != null && c.SourceApp.Contains(query, StringComparison.OrdinalIgnoreCase)));
+                    (c.SourceApp != null && c.SourceApp.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+                    (c.IsImage && "image screenshot photo picture".Contains(query, StringComparison.OrdinalIgnoreCase)));
             }
 
             foreach (var item in source)
@@ -1705,7 +2149,7 @@ namespace IslandOS.UI
             RecalculateTargetSize();
         }
 
-        private void ClipboardItem_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private async void ClipboardItem_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
             if (sender is Border b && b.Tag is string id)
             {
@@ -1714,11 +2158,28 @@ namespace IslandOS.UI
                 {
                     try
                     {
+                        _isSettingClipboardInternally = true;
+                        PlayTactileButtonClick();
                         var package = new DataPackage();
-                        package.SetText(item.Text);
+                        if (item.IsImage && !string.IsNullOrWhiteSpace(item.ImagePath) && File.Exists(item.ImagePath))
+                        {
+                            var storageFile = await StorageFile.GetFileFromPathAsync(item.ImagePath);
+                            package.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(storageFile));
+                            package.SetStorageItems(new IStorageItem[] { storageFile });
+                        }
+                        else
+                        {
+                            package.SetText(item.Text ?? "");
+                        }
                         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                        try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
                     }
                     catch { }
+                    finally
+                    {
+                        _isSettingClipboardInternally = false;
+                    }
                 }
             }
         }
@@ -1954,17 +2415,17 @@ namespace IslandOS.UI
                 CalendarAgendaContainer.Visibility = _isCalendarGridView ? Visibility.Collapsed : Visibility.Visible;
                 CalendarGridView.Visibility = _isCalendarGridView ? Visibility.Visible : Visibility.Collapsed;
 
-                CalendarListViewBtn.Background = new SolidColorBrush(!_isCalendarGridView
-                    ? Windows.UI.Color.FromArgb(45, 56, 189, 248)
-                    : Microsoft.UI.Colors.Transparent);
-                CalendarGridViewBtn.Background = new SolidColorBrush(_isCalendarGridView
-                    ? Windows.UI.Color.FromArgb(45, 56, 189, 248)
-                    : Microsoft.UI.Colors.Transparent);
+                CalendarListViewBtn.Background = Create3DGradientBrush(!_isCalendarGridView
+                    ? Windows.UI.Color.FromArgb(95, 56, 189, 248)
+                    : Windows.UI.Color.FromArgb(180, 22, 31, 48));
+                CalendarGridViewBtn.Background = Create3DGradientBrush(_isCalendarGridView
+                    ? Windows.UI.Color.FromArgb(95, 56, 189, 248)
+                    : Windows.UI.Color.FromArgb(180, 22, 31, 48));
 
-                ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(!_isCalendarGridView
+                CalendarListViewIcon.Foreground = new SolidColorBrush(!_isCalendarGridView
                     ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
                     : Windows.UI.Color.FromArgb(255, 100, 116, 139));
-                ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(_isCalendarGridView
+                CalendarGridViewIcon.Foreground = new SolidColorBrush(_isCalendarGridView
                     ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
                     : Windows.UI.Color.FromArgb(255, 100, 116, 139));
 
@@ -2116,10 +2577,10 @@ namespace IslandOS.UI
                         _isCalendarGridView = false;
                         CalendarAgendaContainer.Visibility = Visibility.Visible;
                         CalendarGridView.Visibility = Visibility.Collapsed;
-                        CalendarListViewBtn.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(45, 56, 189, 248));
-                        CalendarGridViewBtn.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                        ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
-                        ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                        CalendarListViewBtn.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(95, 56, 189, 248));
+                        CalendarGridViewBtn.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(180, 22, 31, 48));
+                        CalendarListViewIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                        CalendarGridViewIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
                         RefreshCalendarUI();
                     };
 
@@ -2476,11 +2937,11 @@ namespace IslandOS.UI
 
             var removeBtn = new Button
             {
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(200, 15, 23, 42)),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 20, 28, 46)),
                 BorderThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(10),
-                Width = 20,
-                Height = 20,
+                Width = 22,
+                Height = 22,
                 Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top,
@@ -2493,6 +2954,7 @@ namespace IslandOS.UI
                 SaveShelf();
                 RebuildShelfGrid();
             };
+            StyleButtonWithDepthAndNoise(removeBtn);
             root.Children.Add(removeBtn);
 
             card.Child = root;
@@ -2721,6 +3183,9 @@ namespace IslandOS.UI
         public string TimeString { get; set; }
         public bool IsPinned { get; set; }
         public bool IsMasked { get; set; }
+        public bool IsImage { get; set; }
+        public string ImagePath { get; set; }
+        public string ImageDimensions { get; set; }
     }
 
     public class ClipboardItem : INotifyPropertyChanged
@@ -2729,8 +3194,14 @@ namespace IslandOS.UI
         public string Text { get; set; } = "";
         public string SourceApp { get; set; } = "";
         public string TimeString { get; set; } = "";
+        public bool IsImage { get; set; } = false;
+        public string ImagePath { get; set; } = "";
+        public string ImageDimensions { get; set; } = "";
+        public BitmapImage ImagePreviewSource { get; set; }
 
         public Visibility HasSourceAppVisibility => string.IsNullOrWhiteSpace(SourceApp) ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility ImageThumbnailVisibility => (IsImage && !IsMasked) ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility TextBadgeVisibility => (IsImage && !IsMasked) ? Visibility.Collapsed : Visibility.Visible;
 
         private bool _isPinned;
         public bool IsPinned
@@ -2754,10 +3225,37 @@ namespace IslandOS.UI
                 _isMasked = value;
                 Notify(nameof(IsMasked));
                 Notify(nameof(DisplayText));
+                Notify(nameof(ImageThumbnailVisibility));
+                Notify(nameof(TextBadgeVisibility));
             }
         }
 
-        public string DisplayText => _isMasked ? "••••••••••••••••••••" : Text;
+        private static string FormatStrictlyOneLine(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = Regex.Replace(raw, @"[\r\n\t\v\f]+", " ").Trim();
+            s = Regex.Replace(s, @"\s{2,}", " ");
+            if (s.Length > 140)
+            {
+                s = s.Substring(0, 140) + "…";
+            }
+            return s;
+        }
+
+        public string DisplayText
+        {
+            get
+            {
+                if (_isMasked) return "••••••••••••••••••••";
+                if (IsImage)
+                {
+                    return !string.IsNullOrWhiteSpace(ImageDimensions)
+                        ? $"Copied Image ({ImageDimensions})"
+                        : (string.IsNullOrWhiteSpace(Text) ? "Copied Image" : FormatStrictlyOneLine(Text));
+                }
+                return FormatStrictlyOneLine(Text);
+            }
+        }
 
         public SolidColorBrush PinBackground => _isPinned
             ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11))
@@ -2772,6 +3270,26 @@ namespace IslandOS.UI
 
         public void ComputeVisuals()
         {
+            if (IsImage)
+            {
+                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 6, 182, 212));
+                BadgeGlyph = "\uEB9F";
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(ImagePath) && File.Exists(ImagePath))
+                    {
+                        var bmp = new BitmapImage
+                        {
+                            DecodePixelHeight = 56
+                        };
+                        bmp.UriSource = new Uri(ImagePath);
+                        ImagePreviewSource = bmp;
+                    }
+                }
+                catch { }
+                return;
+            }
+
             string t = Text?.Trim() ?? "";
             var hexMatch = Regex.Match(t, @"^#([0-9A-Fa-f]{6})$");
             if (hexMatch.Success)
