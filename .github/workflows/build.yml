@@ -87,18 +87,13 @@ jobs:
         path: installer.iss
 
     - name: Package Standalone Zip & Publish to GitHub Release
-      shell: powershell
+      shell: bash
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        Compress-Archive -Path "IslandOS-Release\*" -DestinationPath "IslandOS-Windows-App.zip" -Force
-        $tag = "latest"
-        gh release view $tag > $null 2>&1
-        if ($LASTEXITCODE -ne 0) {
-          gh release create $tag "IslandOS-Installer\IslandOS-Setup.exe" "IslandOS-Windows-App.zip" --title "IslandOS Latest Build" --notes "Automated Windows build of IslandOS"
-        } else {
-          gh release upload $tag "IslandOS-Installer\IslandOS-Setup.exe" "IslandOS-Windows-App.zip" --clobber
-        }
+        powershell -Command "Compress-Archive -Path 'IslandOS-Release\*' -DestinationPath 'IslandOS-Windows-App.zip' -Force"
+        gh release delete latest --yes --cleanup-tag || true
+        gh release create latest "IslandOS-Installer/IslandOS-Setup.exe" "IslandOS-Windows-App.zip" --title "IslandOS Latest Build" --notes "Automated Windows build of IslandOS (commit ${{ github.sha }})"
 
     - name: Upload Setup Wizard (.exe)
       uses: actions/upload-artifact@v4
