@@ -40,32 +40,36 @@ namespace IslandOS.UI
         private DispatcherTimer _animTimer;
         private DispatcherTimer _systemTickTimer;
 
-        // Pomodoro State
+        // Pomodoro / Focus State (User Customizable!)
+        private int _customFocusMinutes = 25;
+        private int _customBreakMinutes = 5;
         private int _timeRemaining = 25 * 60;
         private bool _isTimerRunning = false;
         private bool _isBreakPhase = false;
         private int _completedPomodoros = 0;
 
         // Window Geometry & Physics State (Logical DIPs)
-        private double _currentWidth = 154;
+        private double _currentWidth = 140;
         private double _currentHeight = 42;
-        private double _targetWidth = 154;
+        private double _targetWidth = 140;
         private double _targetHeight = 42;
         private double _currentRadius = 21;
         private double _targetRadius = 21;
         private int _screenWidth = 1920;
 
-        // Physical Window Bounds Cache (for accurate cursor hit testing)
+        // Physical Window Bounds Cache
         private int _windowX = 0;
         private int _windowY = 8;
-        private int _windowW = 154;
+        private int _windowW = 140;
         private int _windowH = 42;
 
-        // Expansion & Anti-Glitch State
+        // Expansion & Interaction State
         private bool _isExpanded = false;
         private bool _isHidden = false;
         private bool _expandOnClick = false;
+        private bool _switchTabsOnHover = true;
         private bool _autoNotificationExpand = true;
+        private bool _isDraggingFromShelf = false;
         private string _activeTab = "Media";
         private long _lastExpandTick = 0;
         private long _cursorOutsideStartTick = 0;
@@ -101,7 +105,7 @@ namespace IslandOS.UI
         private string _calendarDataPath;
 
         // Collections
-        private string[] _shelfItems = new string[4];
+        private List<string> _shelfFiles = new List<string>();
         private ObservableCollection<TaskItem> _tasksList = new ObservableCollection<TaskItem>();
         private List<ClipboardItem> _allClipboardItems = new List<ClipboardItem>();
         private ObservableCollection<ClipboardItem> _filteredClipboardHistory = new ObservableCollection<ClipboardItem>();
@@ -116,7 +120,7 @@ namespace IslandOS.UI
         // Tasks Pending Time
         private string _pendingTaskTime = null;
 
-        // Win32 Interop
+        // Win32 & DWM Interop
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT
         {
@@ -154,6 +158,12 @@ namespace IslandOS.UI
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref uint pvAttribute, int cbAttribute);
+
         [DllImport("comctl32.dll")]
         public static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass, IntPtr dwRefData);
 
@@ -169,9 +179,22 @@ namespace IslandOS.UI
         public delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
         private SubclassProc _subclassProc;
 
+        private const int GWL_STYLE = -16;
         private const int GWL_EXSTYLE = -20;
+        private const int WS_POPUP = unchecked((int)0x80000000);
+        private const int WS_VISIBLE = 0x10000000;
+        private const int WS_CAPTION = 0x00C00000;
+        private const int WS_THICKFRAME = 0x00040000;
+        private const int WS_BORDER = 0x00800000;
+        private const int WS_DLGFRAME = 0x00400000;
+        private const int WS_SYSMENU = 0x00080000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_APPWINDOW = 0x00040000;
+
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_BORDER_COLOR = 34;
+        private const int DWMWCP_DONOTROUND = 1;
+        private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
 
         public System.Windows.Input.ICommand ShowWindowCommand { get; } = new RelayCommand(ToggleIslandVisibility);
 
@@ -231,11 +254,10 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (NO OVERLAP / NO BLANK)
+        // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (CENTERED TIME & CIRCLE ART)
         // ====================================================================
         private void UpdateCollapsedState()
         {
-            // Keep live clock and task/pomodoro indicators updated
             CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
 
             int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
@@ -254,24 +276,29 @@ namespace IslandOS.UI
                 CollapsedPomodoroIndicator.Visibility = Visibility.Collapsed;
             }
 
-            // Strictly mutually exclusive visibility inside CollapsedContent
             if (_isBatteryAlertActive)
             {
                 CollapsedBattery.Visibility = Visibility.Visible;
                 CollapsedMedia.Visibility = Visibility.Collapsed;
                 CollapsedDefaultState.Visibility = Visibility.Collapsed;
+                if (!_isExpanded)
+                    RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 16, 185, 129));
             }
             else if (_isMediaActive)
             {
                 CollapsedBattery.Visibility = Visibility.Collapsed;
                 CollapsedMedia.Visibility = Visibility.Visible;
                 CollapsedDefaultState.Visibility = Visibility.Collapsed;
+                if (!_isExpanded)
+                    RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 29, 185, 84));
             }
             else
             {
                 CollapsedBattery.Visibility = Visibility.Collapsed;
                 CollapsedMedia.Visibility = Visibility.Collapsed;
                 CollapsedDefaultState.Visibility = Visibility.Visible;
+                if (!_isExpanded)
+                    RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(75, 255, 255, 255));
             }
 
             if (!_isExpanded && !_isNotificationShowing)
@@ -300,10 +327,7 @@ namespace IslandOS.UI
                     _systemNotificationsInitialized = true;
                 }
             }
-            catch
-            {
-                // Unpackaged environment without notification listener capability still receives all IslandOS notifications
-            }
+            catch { }
         }
 
         private async Task CheckSystemNotificationsAsync()
@@ -367,20 +391,16 @@ namespace IslandOS.UI
                 NotifBannerBody.Visibility = string.IsNullOrWhiteSpace(body) ? Visibility.Collapsed : Visibility.Visible;
                 NotifBannerIcon.Glyph = glyph;
 
-                if (_isExpanded)
-                {
-                    // If already expanded, briefly show notification banner at top or switch clean state
-                    return;
-                }
+                if (_isExpanded) return;
 
                 _isNotificationShowing = true;
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
+                RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(120, 56, 189, 248));
 
                 RecalculateTargetSize();
 
-                // Automatically contract after 4.2 seconds
                 Task.Delay(4200).ContinueWith(_ =>
                 {
                     DispatcherQueue.TryEnqueue(() =>
@@ -402,6 +422,7 @@ namespace IslandOS.UI
             if (_isExpanded)
             {
                 ExpandedContent.Visibility = Visibility.Visible;
+                SelectTabUI(_activeTab);
             }
             else
             {
@@ -427,7 +448,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 3. WINDOW CONFIGURATION, DPI-AWARE SIZE-TO-FIT & HOVER ANTI-GLITCH
+        // 3. WINDOW CONFIGURATION, DWM BORDER FIX & DPI-AWARE SIZE-TO-FIT
         // ====================================================================
         private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
         {
@@ -436,9 +457,8 @@ namespace IslandOS.UI
                 _startupConfigurationComplete = true;
                 ConfigureWindowLayout();
             }
-            else if (args.WindowActivationState == WindowActivationState.Deactivated && _expandOnClick && _isExpanded)
+            else if (args.WindowActivationState == WindowActivationState.Deactivated && _expandOnClick && _isExpanded && !_isDraggingFromShelf && !HasOpenPopups())
             {
-                // When in Click mode, deactivating the window by clicking another app collapses the island
                 if (Environment.TickCount64 - _lastExpandTick > 300)
                 {
                     CollapseIsland();
@@ -463,6 +483,30 @@ namespace IslandOS.UI
             }
             catch { }
             return 1.0;
+        }
+
+        private void StripDwmOuterFrame()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            try
+            {
+                // Remove WS_THICKFRAME / WS_CAPTION so Windows 11 DWM never forces an 8px rectangular border around the pill
+                int style = GetWindowLong(_hwnd, GWL_STYLE);
+                int cleanStyle = (style & ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU)) | WS_POPUP | WS_VISIBLE;
+                if (style != cleanStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_STYLE, cleanStyle);
+                }
+
+                // Disable Windows 11 DWM 8px corner rounding so DWM strictly honors SetWindowRgn
+                int cornerPref = DWMWCP_DONOTROUND;
+                DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
+
+                // Suppress Windows 11 DWM outer border color completely
+                uint borderColor = DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(_hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(uint));
+            }
+            catch { }
         }
 
         private void ConfigureWindowLayout()
@@ -491,6 +535,8 @@ namespace IslandOS.UI
 
                 int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
                 SetWindowLong(_hwnd, GWL_EXSTYLE, (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+
+                StripDwmOuterFrame();
 
                 var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
                 if (displayArea != null)
@@ -525,79 +571,10 @@ namespace IslandOS.UI
             return DefSubclassProc(hWnd, uMsg, wParam, lParam);
         }
 
-        private void RecalculateTargetSize(bool immediate = false)
-        {
-            if (_isExpanded)
-            {
-                double logicalW = 480;
-                switch (_activeTab)
-                {
-                    case "Media": logicalW = 470; break;
-                    case "Calendar": logicalW = _isCalendarGridView ? 430 : 510; break;
-                    case "Tasks": logicalW = 480; break;
-                    case "Clipboard": logicalW = 500; break;
-                    case "Shelf": logicalW = 490; break;
-                    case "Pomodoro": logicalW = 460; break;
-                    case "Settings": logicalW = 450; break;
-                }
-
-                // DesiredSize already includes ExpandedContent's Margin; only add the 1px border on each side.
-                _targetWidth = logicalW;
-                _targetHeight = MeasureExpandedHeight(logicalW);
-                _targetRadius = 26;
-                RootBorder.CornerRadius = new CornerRadius(26);
-
-                // Re-measure once ListView items have been realized so the island hugs its real content
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-                {
-                    if (_isExpanded) _targetHeight = MeasureExpandedHeight(_targetWidth);
-                });
-            }
-            else if (_isNotificationShowing)
-            {
-                double logicalW = 410;
-                NotificationBanner.Measure(new Windows.Foundation.Size(logicalW - 2, double.PositiveInfinity));
-                double measuredH = NotificationBanner.DesiredSize.Height + 2;
-                _targetWidth = logicalW;
-                _targetHeight = Math.Clamp(measuredH, 72, 115);
-                _targetRadius = 24;
-                RootBorder.CornerRadius = new CornerRadius(24);
-            }
-            else
-            {
-                // Collapsed Pill Size
-                if (_isBatteryAlertActive)
-                {
-                    _targetWidth = 186;
-                }
-                else if (_isMediaActive)
-                {
-                    _targetWidth = string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text) ? 164 : 210;
-                }
-                else
-                {
-                    int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
-                    bool extraBadges = pendingTasks > 0 || _isTimerRunning;
-                    _targetWidth = extraBadges ? 186 : 136;
-                }
-
-                _targetHeight = 42;
-                _targetRadius = 21;
-                RootBorder.CornerRadius = new CornerRadius(21);
-            }
-
-            if (immediate)
-            {
-                _currentWidth = _targetWidth;
-                _currentHeight = _targetHeight;
-                _currentRadius = _targetRadius;
-            }
-        }
-
         private double MeasureExpandedHeight(double logicalWidth)
         {
-            ExpandedContent.Measure(new Windows.Foundation.Size(logicalWidth - 2, double.PositiveInfinity));
-            return Math.Clamp(ExpandedContent.DesiredSize.Height + 2, 120, 440);
+            ExpandedContent.Measure(new Windows.Foundation.Size(logicalWidth - 4, double.PositiveInfinity));
+            return Math.Clamp(ExpandedContent.DesiredSize.Height + 4, 120, 440);
         }
 
         private bool HasOpenPopups()
@@ -610,9 +587,74 @@ namespace IslandOS.UI
             catch { return false; }
         }
 
+        private void RecalculateTargetSize(bool immediate = false)
+        {
+            if (_isExpanded)
+            {
+                double logicalW = 480;
+                switch (_activeTab)
+                {
+                    case "Media": logicalW = 470; break;
+                    case "Calendar": logicalW = _isCalendarGridView ? 430 : 510; break;
+                    case "Tasks": logicalW = 480; break;
+                    case "Clipboard": logicalW = 500; break;
+                    case "Shelf": logicalW = 500; break;
+                    case "Pomodoro": logicalW = 470; break;
+                    case "Settings": logicalW = 460; break;
+                }
+
+                _targetWidth = logicalW;
+                _targetHeight = MeasureExpandedHeight(logicalW);
+                _targetRadius = 24;
+                RootBorder.CornerRadius = new CornerRadius(23);
+
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (_isExpanded) _targetHeight = MeasureExpandedHeight(_targetWidth);
+                });
+            }
+            else if (_isNotificationShowing)
+            {
+                double logicalW = 410;
+                NotificationBanner.Measure(new Windows.Foundation.Size(logicalW - 4, double.PositiveInfinity));
+                double measuredH = NotificationBanner.DesiredSize.Height + 4;
+                _targetWidth = logicalW;
+                _targetHeight = Math.Clamp(measuredH, 72, 115);
+                _targetRadius = 22;
+                RootBorder.CornerRadius = new CornerRadius(21);
+            }
+            else
+            {
+                if (_isBatteryAlertActive)
+                {
+                    _targetWidth = 190;
+                }
+                else if (_isMediaActive)
+                {
+                    _targetWidth = string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text) ? 160 : 220;
+                }
+                else
+                {
+                    int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
+                    bool extraBadges = pendingTasks > 0 || _isTimerRunning;
+                    _targetWidth = extraBadges ? 190 : 134;
+                }
+
+                _targetHeight = 42;
+                _targetRadius = 21;
+                RootBorder.CornerRadius = new CornerRadius(20);
+            }
+
+            if (immediate)
+            {
+                _currentWidth = _targetWidth;
+                _currentHeight = _targetHeight;
+                _currentRadius = _targetRadius;
+            }
+        }
+
         private void AnimTimer_Tick(object sender, object e)
         {
-            // 1. Smooth exponential spring interpolation for size & corner radius
             double lerp = 0.26;
             bool changed = false;
 
@@ -654,8 +696,8 @@ namespace IslandOS.UI
                 ApplyWindowBounds();
             }
 
-            // 2. Physical Cursor Hit-Testing for Glitch-Free Hover & Click-Outside Collapse
-            if (_isExpanded && _hwnd != IntPtr.Zero && !HasOpenPopups() && GetCursorPos(out POINT pt))
+            // Physical Cursor Hit-Testing for Glitch-Free Hover & Click-Outside Collapse
+            if (_isExpanded && !_isDraggingFromShelf && _hwnd != IntPtr.Zero && !HasOpenPopups() && GetCursorPos(out POINT pt))
             {
                 int margin = 14;
                 bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
@@ -665,7 +707,6 @@ namespace IslandOS.UI
 
                 if (!_expandOnClick)
                 {
-                    // Hover mode: only collapse if cursor stays outside continuously for 220ms after initial 320ms expansion grace
                     if (isInside)
                     {
                         _cursorOutsideStartTick = 0;
@@ -685,7 +726,6 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    // Click mode: collapse when user clicks anywhere outside the island window
                     bool mouseDown = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
                     if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 320))
                     {
@@ -713,8 +753,8 @@ namespace IslandOS.UI
             _windowH = h;
 
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
+            StripDwmOuterFrame();
 
-            // +1 on right/bottom prevents GDI region from clipping the 1px right/bottom border
             IntPtr hRgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r);
             SetWindowRgn(_hwnd, hRgn, true);
             DeleteObject(hRgn);
@@ -761,11 +801,12 @@ namespace IslandOS.UI
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            // Handled smoothly via physical cursor tracking in AnimTimer_Tick to prevent resize hover glitches
+            // Handled via physical cursor tracking in AnimTimer_Tick
         }
 
         private void Island_DragEnter(object sender, DragEventArgs e)
         {
+            if (_isDraggingFromShelf) return;
             _activeTab = "Shelf";
             if (!_isExpanded) ExpandIsland();
             else
@@ -817,11 +858,21 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 4. TOP NAVIGATION TABS & SETTINGS
+        // 4. COLORFUL TOP NAVIGATION TABS & HOVER-TO-SWITCH
         // ====================================================================
         private void Tab_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
             if (sender is Border border && border.Tag is string tag)
+            {
+                _activeTab = tag;
+                SelectTabUI(tag);
+                RecalculateTargetSize();
+            }
+        }
+
+        private void Tab_PointerEntered(object sender, PointerRoutedEventArgs e)
+        {
+            if (_switchTabsOnHover && _isExpanded && sender is Border border && border.Tag is string tag && _activeTab != tag)
             {
                 _activeTab = tag;
                 SelectTabUI(tag);
@@ -836,6 +887,31 @@ namespace IslandOS.UI
             RecalculateTargetSize();
         }
 
+        private void SettingsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
+        {
+            if (_switchTabsOnHover && _isExpanded && _activeTab != "Settings")
+            {
+                _activeTab = "Settings";
+                SelectTabUI("Settings");
+                RecalculateTargetSize();
+            }
+        }
+
+        private Windows.UI.Color GetModuleAccentColor(string tag)
+        {
+            return tag switch
+            {
+                "Media" => Windows.UI.Color.FromArgb(255, 29, 185, 84),     // Emerald Green
+                "Calendar" => Windows.UI.Color.FromArgb(255, 56, 189, 248), // Sky Blue
+                "Tasks" => Windows.UI.Color.FromArgb(255, 168, 85, 247),    // Vivid Purple
+                "Clipboard" => Windows.UI.Color.FromArgb(255, 6, 182, 212), // Cyan
+                "Shelf" => Windows.UI.Color.FromArgb(255, 236, 72, 153),    // Rose Pink
+                "Pomodoro" => Windows.UI.Color.FromArgb(255, 245, 158, 11), // Warm Amber
+                "Settings" => Windows.UI.Color.FromArgb(255, 129, 140, 248),// Indigo
+                _ => Windows.UI.Color.FromArgb(255, 255, 255, 255)
+            };
+        }
+
         private void SelectTabUI(string tag)
         {
             MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
@@ -846,16 +922,25 @@ namespace IslandOS.UI
             PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
-            SettingsIcon.Foreground = new SolidColorBrush(tag == "Settings"
-                ? Microsoft.UI.Colors.White
-                : Windows.UI.Color.FromArgb(255, 140, 140, 140));
+            var activeAccent = GetModuleAccentColor(tag);
+            RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, activeAccent.R, activeAccent.G, activeAccent.B));
+
+            SettingsButton.Background = tag == "Settings"
+                ? new SolidColorBrush(Windows.UI.Color.FromArgb(45, 129, 140, 248))
+                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
             Border[] tabs = { SpotifyTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             foreach (var tab in tabs)
             {
-                bool isSelected = (tab.Tag as string) == tag;
+                string tabTag = tab.Tag as string ?? "";
+                bool isSelected = tabTag == tag;
+                var tabColor = GetModuleAccentColor(tabTag);
+
                 tab.Background = isSelected
-                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(38, 255, 255, 255))
+                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(45, tabColor.R, tabColor.G, tabColor.B))
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                tab.BorderBrush = isSelected
+                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(95, tabColor.R, tabColor.G, tabColor.B))
                     : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 tab.Padding = isSelected ? new Thickness(12, 6, 12, 6) : new Thickness(10, 6, 10, 6);
 
@@ -863,12 +948,7 @@ namespace IslandOS.UI
                 {
                     if (sp.Children[0] is FontIcon icon)
                     {
-                        if ((tab.Tag as string) == "Media")
-                            icon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84)); // Spotify green
-                        else
-                            icon.Foreground = new SolidColorBrush(isSelected
-                                ? Microsoft.UI.Colors.White
-                                : Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                        icon.Foreground = new SolidColorBrush(tabColor);
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
@@ -881,6 +961,12 @@ namespace IslandOS.UI
             {
                 RefreshCalendarUI();
             }
+        }
+
+        private void SwitchTabsOnHoverToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            _switchTabsOnHover = SwitchTabsOnHoverToggle.IsOn;
+            SaveSettings();
         }
 
         private void ExpandOnClickToggle_Toggled(object sender, RoutedEventArgs e)
@@ -901,59 +987,70 @@ namespace IslandOS.UI
             {
                 if (File.Exists(_settingsDataPath))
                 {
-                    var data = JsonSerializer.Deserialize<Dictionary<string, bool>>(File.ReadAllText(_settingsDataPath));
-                    if (data != null)
+                    var doc = JsonSerializer.Deserialize<PersistedSettings>(File.ReadAllText(_settingsDataPath));
+                    if (doc != null)
                     {
-                        if (data.TryGetValue("ExpandOnClick", out bool expandClick))
+                        _expandOnClick = doc.ExpandOnClick;
+                        ExpandOnClickToggle.IsOn = _expandOnClick;
+
+                        _switchTabsOnHover = doc.SwitchTabsOnHover;
+                        SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
+
+                        _autoNotificationExpand = doc.AutoNotification;
+                        AutoNotificationToggle.IsOn = _autoNotificationExpand;
+
+                        if (doc.CustomFocusMinutes >= 1 && doc.CustomFocusMinutes <= 240)
                         {
-                            _expandOnClick = expandClick;
-                            ExpandOnClickToggle.IsOn = _expandOnClick;
+                            _customFocusMinutes = doc.CustomFocusMinutes;
                         }
-                        if (data.TryGetValue("AutoNotification", out bool autoNotif))
+                        if (doc.CustomBreakMinutes >= 1 && doc.CustomBreakMinutes <= 60)
                         {
-                            _autoNotificationExpand = autoNotif;
-                            AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                            _customBreakMinutes = doc.CustomBreakMinutes;
                         }
                     }
                 }
             }
             catch { }
+
+            _timeRemaining = _customFocusMinutes * 60;
+            CustomFocusMinutesBox.Text = _customFocusMinutes.ToString();
+            TimerText.Text = $"{_customFocusMinutes:D2}:00";
         }
 
         private void SaveSettings()
         {
             try
             {
-                var data = new Dictionary<string, bool>
+                var doc = new PersistedSettings
                 {
-                    { "ExpandOnClick", _expandOnClick },
-                    { "AutoNotification", _autoNotificationExpand }
+                    ExpandOnClick = _expandOnClick,
+                    SwitchTabsOnHover = _switchTabsOnHover,
+                    AutoNotification = _autoNotificationExpand,
+                    CustomFocusMinutes = _customFocusMinutes,
+                    CustomBreakMinutes = _customBreakMinutes
                 };
-                File.WriteAllText(_settingsDataPath, JsonSerializer.Serialize(data));
+                File.WriteAllText(_settingsDataPath, JsonSerializer.Serialize(doc));
             }
             catch { }
         }
 
         // ====================================================================
-        // 5. SYSTEM TICK TIMER (CLOCK, MEDIA TIMELINE, TASK REMINDERS, NOTIFS)
+        // 5. SYSTEM TICK TIMER
         // ====================================================================
         private async void SystemTickTimer_Tick(object sender, object e)
         {
             CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
 
-            // Keep the expanded island sized to its live content (lists/async data can change height)
             if (_isExpanded)
             {
                 _targetHeight = MeasureExpandedHeight(_targetWidth);
             }
 
-            // Live update media timeline while playing
             if (_currentSession != null && _isMediaPlaying)
             {
                 UpdateTimeline(_currentSession);
             }
 
-            // Check due task reminders
             string nowTimeStr = DateTime.Now.ToString("h:mm tt");
             foreach (var task in _tasksList)
             {
@@ -969,12 +1066,11 @@ namespace IslandOS.UI
                 task.RefreshRelativeTime();
             }
 
-            // Poll Windows Toast Notifications
             await CheckSystemNotificationsAsync();
         }
 
         // ====================================================================
-        // 6. MEDIA / SPOTIFY MODULE (SMTC + LIVE WAVEFORM)
+        // 6. MEDIA / SPOTIFY MODULE (CIRCULAR ALBUM ART IN COLLAPSED PILL)
         // ====================================================================
         private async void SetupMediaSync()
         {
@@ -1000,7 +1096,6 @@ namespace IslandOS.UI
             _currentSession = session;
             if (session != null)
             {
-                // Ignore events from sessions that are no longer the current one
                 session.MediaPropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
                 session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
                 session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateTimeline(s); });
@@ -1019,7 +1114,8 @@ namespace IslandOS.UI
                 MediaArtistText.Text = "Play media in any app";
                 CollapsedTrackTitle.Text = "";
                 AlbumArtImage.Source = null;
-                CollapsedAlbumArtImage.Source = null;
+                CollapsedAlbumArtBrush.ImageSource = null;
+                CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
                 UpdateCollapsedState();
                 return;
             }
@@ -1032,8 +1128,8 @@ namespace IslandOS.UI
                 string title = info != null && !string.IsNullOrWhiteSpace(info.Title) ? info.Title : "Unknown Track";
                 string artist = info != null && !string.IsNullOrWhiteSpace(info.Artist) ? info.Artist : "Unknown Artist";
 
-                MediaTitleText.Text = title.ToUpperInvariant();
-                MediaArtistText.Text = artist.ToUpperInvariant();
+                MediaTitleText.Text = title;
+                MediaArtistText.Text = artist;
                 CollapsedTrackTitle.Text = title;
 
                 if (playbackInfo != null)
@@ -1047,12 +1143,12 @@ namespace IslandOS.UI
                     bool shuffle = playbackInfo.IsShuffleActive ?? false;
                     MediaShuffleIcon.Foreground = new SolidColorBrush(shuffle
                         ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
-                        : Windows.UI.Color.FromArgb(255, 119, 119, 119));
+                        : Windows.UI.Color.FromArgb(255, 148, 163, 184));
 
                     var repeat = playbackInfo.AutoRepeatMode ?? Windows.Media.MediaPlaybackAutoRepeatMode.None;
                     MediaRepeatIcon.Foreground = new SolidColorBrush(repeat != Windows.Media.MediaPlaybackAutoRepeatMode.None
                         ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
-                        : Windows.UI.Color.FromArgb(255, 119, 119, 119));
+                        : Windows.UI.Color.FromArgb(255, 148, 163, 184));
                 }
                 else
                 {
@@ -1060,7 +1156,6 @@ namespace IslandOS.UI
                     _isMediaPlaying = false;
                 }
 
-                // Notify on track change if playing
                 string trackKey = $"{title}|{artist}";
                 if (_isMediaPlaying && !string.IsNullOrEmpty(_lastMediaTrackKey) && _lastMediaTrackKey != trackKey && !_isExpanded)
                 {
@@ -1080,7 +1175,14 @@ namespace IslandOS.UI
                     stream.Seek(0);
                     var bmp2 = new BitmapImage();
                     await bmp2.SetSourceAsync(stream);
-                    CollapsedAlbumArtImage.Source = bmp2;
+                    CollapsedAlbumArtBrush.ImageSource = bmp2;
+                    CollapsedAlbumArtEllipse.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    AlbumArtImage.Source = null;
+                    CollapsedAlbumArtBrush.ImageSource = null;
+                    CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
                 }
             }
             catch
@@ -1178,11 +1280,11 @@ namespace IslandOS.UI
         private void AnimateWaveBar(ScaleTransform wave)
         {
             Storyboard sb = new Storyboard();
-            double targetScale = _isMediaPlaying ? (_rnd.NextDouble() * 0.75 + 0.25) : 0.22;
+            double targetScale = _isMediaPlaying ? (_rnd.NextDouble() * 0.78 + 0.22) : 0.22;
             DoubleAnimation anim = new DoubleAnimation
             {
                 To = targetScale,
-                Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(160, 280))),
+                Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(150, 270))),
                 EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
             };
 
@@ -1194,7 +1296,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 7. BATTERY MONITOR (EXCLUSIVE, NON-OVERLAPPING)
+        // 7. BATTERY MONITOR
         // ====================================================================
         private void SetupBatteryMonitor()
         {
@@ -1224,7 +1326,7 @@ namespace IslandOS.UI
                 {
                     BatteryStateLabel.Text = "Charging";
                     BatteryIcon.Glyph = "\uE83E";
-                    var green = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84));
+                    var green = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
                     BatteryIcon.Foreground = green;
                     BatteryText.Foreground = green;
                 }
@@ -1232,7 +1334,7 @@ namespace IslandOS.UI
                 {
                     BatteryStateLabel.Text = "Low Battery";
                     BatteryIcon.Glyph = "\uE850";
-                    var orange = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35));
+                    var orange = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                     BatteryIcon.Foreground = orange;
                     BatteryText.Foreground = orange;
                 }
@@ -1240,9 +1342,9 @@ namespace IslandOS.UI
                 {
                     BatteryStateLabel.Text = "Battery";
                     BatteryIcon.Glyph = "\uE83F";
-                    var white = new SolidColorBrush(Microsoft.UI.Colors.White);
-                    BatteryIcon.Foreground = white;
-                    BatteryText.Foreground = white;
+                    var sky = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                    BatteryIcon.Foreground = sky;
+                    BatteryText.Foreground = sky;
                 }
             }
             catch { }
@@ -1292,7 +1394,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 8. TASKS MODULE (PERSISTENT + NLP TIME EXTRACTION + REMINDERS)
+        // 8. TASKS MODULE
         // ====================================================================
         private void LoadTasks()
         {
@@ -1361,7 +1463,7 @@ namespace IslandOS.UI
             TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;
             TaskDefaultInputGrid.Visibility = Visibility.Visible;
             _pendingTaskTime = null;
-            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 119, 119, 119));
+            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 168, 85, 247));
         }
 
         private void TaskTimeDone_Click(object sender, RoutedEventArgs e)
@@ -1371,7 +1473,7 @@ namespace IslandOS.UI
 
             DateTime dt = DateTime.Today.Add(TaskTimePicker.Time);
             _pendingTaskTime = dt.ToString("h:mm tt");
-            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84));
+            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
         }
 
         private void AddTask_Click(object sender, RoutedEventArgs e)
@@ -1382,7 +1484,6 @@ namespace IslandOS.UI
             string dueTime = _pendingTaskTime;
             string cleanTitle = raw;
 
-            // Simple NLP extraction for "at 5pm" / "at 14:30" if user didn't pick time manually
             if (string.IsNullOrEmpty(dueTime))
             {
                 var match = Regex.Match(raw, @"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b", RegexOptions.IgnoreCase);
@@ -1403,7 +1504,7 @@ namespace IslandOS.UI
 
             TaskInputBox.Text = "";
             _pendingTaskTime = null;
-            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 119, 119, 119));
+            TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 168, 85, 247));
 
             SaveTasks();
             RecalculateTargetSize();
@@ -1434,7 +1535,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 9. SMART CLIPBOARD MODULE (SEARCH, MASK, PIN, DELETE, APP CAPTURE)
+        // 9. SMART CLIPBOARD MODULE
         // ====================================================================
         private void LoadClipboardHistory()
         {
@@ -1512,9 +1613,7 @@ namespace IslandOS.UI
 
         private void SetupClipboardManager()
         {
-            // Capture current clipboard content on launch if available
             CaptureCurrentClipboardAsync();
-
             Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += (s, e) =>
             {
                 CaptureCurrentClipboardAsync();
@@ -1667,7 +1766,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 10. CALENDAR MODULE (AGENDA + SINGLE-MONTH GRID + REAL PERSISTENCE)
+        // 10. CALENDAR MODULE (SINGLE-MONTH GRID + COLORFUL AGENDA)
         // ====================================================================
         private void LoadCalendarData()
         {
@@ -1697,11 +1796,20 @@ namespace IslandOS.UI
             CalendarDateText.Text = _selectedCalendarDate.ToString("dddd, d MMMM").ToUpperInvariant();
 
             var dayEvents = new List<CalendarEventItem>();
+            Windows.UI.Color[] palette =
+            {
+                Windows.UI.Color.FromArgb(255, 56, 189, 248),
+                Windows.UI.Color.FromArgb(255, 168, 85, 247),
+                Windows.UI.Color.FromArgb(255, 16, 185, 129),
+                Windows.UI.Color.FromArgb(255, 244, 63, 94),
+                Windows.UI.Color.FromArgb(255, 245, 158, 11)
+            };
+            int colorIdx = 0;
 
-            // 1. Load user's saved events for the selected date
             foreach (var ev in _allCalendarEvents.Where(e => e.Date.Date == _selectedCalendarDate.Date).OrderBy(e => e.TimeText))
             {
                 string tag = ExtractMeetingPlatformTag(ev.Title, ev.MeetingUrl);
+                var c = palette[colorIdx++ % palette.Length];
                 dayEvents.Add(new CalendarEventItem
                 {
                     Id = ev.Id,
@@ -1709,13 +1817,10 @@ namespace IslandOS.UI
                     TimeText = string.IsNullOrWhiteSpace(ev.TimeText) ? "All day" : ev.TimeText,
                     MeetingUrl = ev.MeetingUrl,
                     TagText = tag,
-                    ColorBrush = !string.IsNullOrEmpty(tag)
-                        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 59, 130, 246))
-                        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84))
+                    ColorBrush = new SolidColorBrush(c)
                 });
             }
 
-            // 2. Also merge real Windows AppointmentStore events if available on system
             try
             {
                 var store = await Windows.ApplicationModel.Appointments.AppointmentManager.RequestStoreAsync(
@@ -1728,6 +1833,7 @@ namespace IslandOS.UI
                         string combined = $"{a.Subject} {a.Location} {a.Details}";
                         string url = ExtractUrl(combined);
                         string tag = ExtractMeetingPlatformTag(combined, url);
+                        var c = palette[colorIdx++ % palette.Length];
                         dayEvents.Add(new CalendarEventItem
                         {
                             Id = "",
@@ -1735,7 +1841,7 @@ namespace IslandOS.UI
                             TimeText = a.AllDay ? "All day" : a.StartTime.ToString("HH:mm"),
                             MeetingUrl = url,
                             TagText = tag,
-                            ColorBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 59, 130, 246))
+                            ColorBrush = new SolidColorBrush(c)
                         });
                     }
                 }
@@ -1849,18 +1955,18 @@ namespace IslandOS.UI
                 CalendarGridView.Visibility = _isCalendarGridView ? Visibility.Visible : Visibility.Collapsed;
 
                 CalendarListViewBtn.Background = new SolidColorBrush(!_isCalendarGridView
-                    ? Windows.UI.Color.FromArgb(255, 38, 38, 38)
+                    ? Windows.UI.Color.FromArgb(45, 56, 189, 248)
                     : Microsoft.UI.Colors.Transparent);
                 CalendarGridViewBtn.Background = new SolidColorBrush(_isCalendarGridView
-                    ? Windows.UI.Color.FromArgb(255, 38, 38, 38)
+                    ? Windows.UI.Color.FromArgb(45, 56, 189, 248)
                     : Microsoft.UI.Colors.Transparent);
 
                 ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(!_isCalendarGridView
-                    ? Microsoft.UI.Colors.White
-                    : Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                    ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
                 ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(_isCalendarGridView
-                    ? Microsoft.UI.Colors.White
-                    : Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                    ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
 
                 if (_isCalendarGridView)
                 {
@@ -1928,9 +2034,9 @@ namespace IslandOS.UI
                 var header = new TextBlock
                 {
                     Text = daysOfWeek[i],
-                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 120, 120, 120)),
+                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248)),
                     FontSize = 12,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Margin = new Thickness(0, 0, 0, 8)
                 };
@@ -1941,7 +2047,7 @@ namespace IslandOS.UI
 
             DateTime firstDay = new DateTime(_currentGridMonth.Year, _currentGridMonth.Month, 1);
             int startDow = (int)firstDay.DayOfWeek;
-            if (startDow == 0) startDow = 7; // Monday = 1 .. Sunday = 7
+            if (startDow == 0) startDow = 7;
 
             DateTime cur = firstDay.AddDays(-(startDow - 1));
 
@@ -1957,14 +2063,14 @@ namespace IslandOS.UI
 
                     var cellBorder = new Border
                     {
-                        CornerRadius = new CornerRadius(8),
-                        Width = 34,
+                        CornerRadius = new CornerRadius(9),
+                        Width = 36,
                         Height = 30,
                         Margin = new Thickness(0, 2, 0, 2),
                         Background = isToday
-                            ? new SolidColorBrush(Microsoft.UI.Colors.White)
+                            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 2, 132, 199))
                             : (isSelected
-                                ? new SolidColorBrush(Windows.UI.Color.FromArgb(45, 255, 255, 255))
+                                ? new SolidColorBrush(Windows.UI.Color.FromArgb(55, 56, 189, 248))
                                 : new SolidColorBrush(Microsoft.UI.Colors.Transparent)),
                         HorizontalAlignment = HorizontalAlignment.Center
                     };
@@ -1975,10 +2081,10 @@ namespace IslandOS.UI
                         FontSize = 13,
                         FontWeight = (isToday || isSelected) ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
                         Foreground = isToday
-                            ? new SolidColorBrush(Microsoft.UI.Colors.Black)
+                            ? new SolidColorBrush(Microsoft.UI.Colors.White)
                             : (isCurrentMonth
                                 ? new SolidColorBrush(Microsoft.UI.Colors.White)
-                                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 80, 80, 80))),
+                                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 71, 85, 105))),
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = hasEvent ? new Thickness(0, 0, 0, 4) : new Thickness(0)
@@ -1994,8 +2100,8 @@ namespace IslandOS.UI
                             Width = 4,
                             Height = 4,
                             Fill = isToday
-                                ? new SolidColorBrush(Microsoft.UI.Colors.Black)
-                                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84)),
+                                ? new SolidColorBrush(Microsoft.UI.Colors.White)
+                                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248)),
                             HorizontalAlignment = HorizontalAlignment.Center,
                             VerticalAlignment = VerticalAlignment.Bottom,
                             Margin = new Thickness(0, 0, 0, 3)
@@ -2010,10 +2116,10 @@ namespace IslandOS.UI
                         _isCalendarGridView = false;
                         CalendarAgendaContainer.Visibility = Visibility.Visible;
                         CalendarGridView.Visibility = Visibility.Collapsed;
-                        CalendarListViewBtn.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 38, 38, 38));
+                        CalendarListViewBtn.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(45, 56, 189, 248));
                         CalendarGridViewBtn.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                        ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
-                        ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 140, 140, 140));
+                        ((FontIcon)CalendarListViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                        ((FontIcon)CalendarGridViewBtn.Content).Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
                         RefreshCalendarUI();
                     };
 
@@ -2027,8 +2133,72 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 11. POMODORO MODULE (TIMER, SKIP, DYNAMIC SESSION DOTS, NOTIFICATION)
+        // 11. POMODORO / FOCUS MODULE (CUSTOM USER TIME + PRESETS + STEPPERS)
         // ====================================================================
+        private void SetCustomFocusMinutes(int minutes)
+        {
+            _customFocusMinutes = Math.Clamp(minutes, 1, 240);
+            CustomFocusMinutesBox.Text = _customFocusMinutes.ToString();
+            SaveSettings();
+
+            if (!_isBreakPhase)
+            {
+                _pomodoroTimer.Stop();
+                _isTimerRunning = false;
+                PomodoroPlayPauseIcon.Glyph = "\uE768";
+                _timeRemaining = _customFocusMinutes * 60;
+                TimerText.Text = $"{_customFocusMinutes:D2}:00";
+                UpdateCollapsedState();
+            }
+        }
+
+        private void FocusPreset_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button b && b.Tag is string tagStr && int.TryParse(tagStr, out int mins))
+            {
+                _isBreakPhase = false;
+                TimerStatus.Text = "FOCUS";
+                TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+                SetCustomFocusMinutes(mins);
+            }
+        }
+
+        private void AdjustFocusTime_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button b && b.Tag is string deltaStr && int.TryParse(deltaStr, out int delta))
+            {
+                _isBreakPhase = false;
+                TimerStatus.Text = "FOCUS";
+                TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+                SetCustomFocusMinutes(_customFocusMinutes + delta);
+            }
+        }
+
+        private void ApplyCustomFocusBoxInput()
+        {
+            if (int.TryParse(CustomFocusMinutesBox.Text?.Trim(), out int mins))
+            {
+                SetCustomFocusMinutes(mins);
+            }
+            else
+            {
+                CustomFocusMinutesBox.Text = _customFocusMinutes.ToString();
+            }
+        }
+
+        private void CustomFocusMinutesBox_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Enter)
+            {
+                ApplyCustomFocusBoxInput();
+            }
+        }
+
+        private void CustomFocusMinutesBox_LostFocus(object sender, RoutedEventArgs e)
+        {
+            ApplyCustomFocusBoxInput();
+        }
+
         private void StartTimer_Click(object sender, RoutedEventArgs e)
         {
             if (_isTimerRunning)
@@ -2041,7 +2211,7 @@ namespace IslandOS.UI
             {
                 if (_timeRemaining <= 0)
                 {
-                    _timeRemaining = _isBreakPhase ? 5 * 60 : 25 * 60;
+                    _timeRemaining = (_isBreakPhase ? _customBreakMinutes : _customFocusMinutes) * 60;
                 }
                 _pomodoroTimer.Start();
                 _isTimerRunning = true;
@@ -2055,10 +2225,10 @@ namespace IslandOS.UI
             _pomodoroTimer.Stop();
             _isTimerRunning = false;
             _isBreakPhase = false;
-            _timeRemaining = 25 * 60;
-            TimerText.Text = "25:00";
+            _timeRemaining = _customFocusMinutes * 60;
+            TimerText.Text = $"{_customFocusMinutes:D2}:00";
             TimerStatus.Text = "FOCUS";
-            TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35));
+            TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
             PomodoroPlayPauseIcon.Glyph = "\uE768";
             UpdateCollapsedState();
         }
@@ -2096,27 +2266,27 @@ namespace IslandOS.UI
                 UpdatePomodoroDotsUI();
 
                 _isBreakPhase = true;
-                _timeRemaining = 5 * 60;
-                TimerText.Text = "05:00";
+                _timeRemaining = _customBreakMinutes * 60;
+                TimerText.Text = $"{_customBreakMinutes:D2}:00";
                 TimerStatus.Text = "BREAK";
-                TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84));
+                TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
 
                 if (notify)
                 {
-                    ShowNotificationBanner("POMODORO", "Focus Session Complete!", "Time for a 5-minute break.", "\uE916");
+                    ShowNotificationBanner("FOCUS TIMER", "Focus Session Complete!", $"Great work! Time for a {_customBreakMinutes}-minute break.", "\uE916");
                 }
             }
             else
             {
                 _isBreakPhase = false;
-                _timeRemaining = 25 * 60;
-                TimerText.Text = "25:00";
+                _timeRemaining = _customFocusMinutes * 60;
+                TimerText.Text = $"{_customFocusMinutes:D2}:00";
                 TimerStatus.Text = "FOCUS";
-                TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35));
+                TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
 
                 if (notify)
                 {
-                    ShowNotificationBanner("POMODORO", "Break Finished", "Ready to start your next 25-minute focus session.", "\uE916");
+                    ShowNotificationBanner("FOCUS TIMER", "Break Finished", $"Ready for your next {_customFocusMinutes}-minute focus session.", "\uE916");
                 }
             }
             UpdateCollapsedState();
@@ -2130,13 +2300,13 @@ namespace IslandOS.UI
                 bool completed = i < _completedPomodoros;
                 if (completed)
                 {
-                    dots[i].Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35));
+                    dots[i].Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                     dots[i].BorderThickness = new Thickness(0);
                     dots[i].Child = new FontIcon
                     {
                         Glyph = "\uE73E",
                         FontSize = 14,
-                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 17, 17, 17)),
+                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 11, 12, 16)),
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
@@ -2144,7 +2314,7 @@ namespace IslandOS.UI
                 else
                 {
                     dots[i].Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                    dots[i].BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(51, 255, 255, 255));
+                    dots[i].BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(64, 245, 158, 11));
                     dots[i].BorderThickness = new Thickness(2);
                     dots[i].Child = null;
                 }
@@ -2152,7 +2322,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 12. THE SHELF MODULE (THUMBNAIL PREVIEWS, DRAG-DROP, OPEN, REMOVE)
+        // 12. REAL-LIFE SHELF MODULE (UNLIMITED ITEMS + DRAG-OUT COPY REPEATEDLY)
         // ====================================================================
         private void LoadShelf()
         {
@@ -2160,62 +2330,136 @@ namespace IslandOS.UI
             {
                 if (File.Exists(_shelfDataPath))
                 {
-                    var data = JsonSerializer.Deserialize<string[]>(File.ReadAllText(_shelfDataPath));
-                    if (data != null && data.Length == 4)
+                    var data = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_shelfDataPath));
+                    if (data != null)
                     {
-                        _shelfItems = data;
+                        _shelfFiles = data.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).Distinct().ToList();
                     }
                 }
             }
             catch { }
 
-            UpdateShelfSlotUI(0, ShelfSlot0);
-            UpdateShelfSlotUI(1, ShelfSlot1);
-            UpdateShelfSlotUI(2, ShelfSlot2);
-            UpdateShelfSlotUI(3, ShelfSlot3);
+            RebuildShelfGrid();
         }
 
         private void SaveShelf()
         {
             try
             {
-                File.WriteAllText(_shelfDataPath, JsonSerializer.Serialize(_shelfItems));
+                File.WriteAllText(_shelfDataPath, JsonSerializer.Serialize(_shelfFiles));
             }
             catch { }
         }
 
-        private async void UpdateShelfSlotUI(int index, Border slot)
+        private void RebuildShelfGrid()
         {
-            string path = _shelfItems[index];
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            ShelfItemsGrid.Children.Clear();
+            ShelfItemsGrid.RowDefinitions.Clear();
+            ShelfItemsGrid.ColumnDefinitions.Clear();
+
+            for (int c = 0; c < 4; c++)
             {
-                _shelfItems[index] = null;
-                slot.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 20, 20, 20));
-                slot.Child = new StackPanel
+                ShelfItemsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
+
+            _shelfFiles.RemoveAll(p => string.IsNullOrWhiteSpace(p) || !File.Exists(p));
+
+            int count = _shelfFiles.Count;
+            ShelfStatusText.Text = count == 0
+                ? "Drop files here — drag out copies as many times as you like"
+                : $"{count} {(count == 1 ? "file" : "files")} on shelf — drag out copies anytime (files stay on shelf)";
+            ClearShelfBtn.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            int totalCells = count + 1; // +1 for the "+ Drop / Add" slot
+            int rows = (totalCells + 3) / 4;
+            for (int r = 0; r < rows; r++)
+            {
+                ShelfItemsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                string path = _shelfFiles[i];
+                var card = CreateShelfFileCard(path);
+                Grid.SetRow(card, i / 4);
+                Grid.SetColumn(card, i % 4);
+                ShelfItemsGrid.Children.Add(card);
+            }
+
+            // Add the "+ Drop / Add" tile at the end
+            var addTile = new Border
+            {
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 22, 16, 28)),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(75, 236, 72, 153)),
+                BorderThickness = new Thickness(1.5),
+                CornerRadius = new CornerRadius(12),
+                Height = 86,
+                AllowDrop = true,
+                Child = new StackPanel
                 {
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Spacing = 4,
                     Children =
                     {
-                        new FontIcon { Glyph = "\uE710", FontSize = 16, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 85, 85, 85)) },
-                        new TextBlock { Text = "Drop / Add", FontSize = 11, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 85, 85, 85)) }
+                        new FontIcon { Glyph = "\uE710", FontSize = 18, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 236, 72, 153)) },
+                        new TextBlock { Text = "Drop / Add", FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 244, 114, 182)) }
                     }
-                };
-                return;
-            }
+                }
+            };
+            addTile.DragOver += Shelf_DragOver;
+            addTile.Drop += Shelf_Drop;
+            addTile.PointerPressed += (s, e) => AddFilesToShelf_Click(null, null);
 
+            Grid.SetRow(addTile, count / 4);
+            Grid.SetColumn(addTile, count % 4);
+            ShelfItemsGrid.Children.Add(addTile);
+
+            if (_isExpanded && _activeTab == "Shelf")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private Border CreateShelfFileCard(string path)
+        {
             string fileName = Path.GetFileName(path);
+            string ext = Path.GetExtension(path)?.TrimStart('.').ToUpperInvariant() ?? "FILE";
+
+            var card = new Border
+            {
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 22, 19, 32)),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(70, 236, 72, 153)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Height = 86,
+                CanDrag = true,
+                AllowDrop = true
+            };
+            ToolTipService.SetToolTip(card, $"{fileName}\nDrag out to copy anywhere • Click to open");
+
             var root = new Grid { CornerRadius = new CornerRadius(11) };
 
-            // Thumbnail image preview
+            // Fallback file type badge behind thumbnail
+            var fallbackBadge = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Spacing = 2,
+                Children =
+                {
+                    new FontIcon { Glyph = "\uE8A5", FontSize = 22, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 236, 72, 153)) },
+                    new TextBlock { Text = ext, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 244, 114, 182)), HorizontalAlignment = HorizontalAlignment.Center }
+                }
+            };
+            root.Children.Add(fallbackBadge);
+
             var previewImage = new Image { Stretch = Stretch.UniformToFill };
             root.Children.Add(previewImage);
 
-            // Bottom gradient label
             var bottomBar = new Border
             {
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(190, 10, 10, 10)),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(205, 11, 12, 16)),
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Padding = new Thickness(6, 3, 6, 3),
                 Child = new TextBlock
@@ -2223,16 +2467,16 @@ namespace IslandOS.UI
                     Text = fileName,
                     Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
                     FontSize = 10.5,
+                    FontWeight = Microsoft.UI.Text.FontWeights.Medium,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxLines = 1
                 }
             };
             root.Children.Add(bottomBar);
 
-            // Top-right remove button
             var removeBtn = new Button
             {
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(180, 20, 20, 20)),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(200, 15, 23, 42)),
                 BorderThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(10),
                 Width = 20,
@@ -2241,18 +2485,80 @@ namespace IslandOS.UI
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 4, 4, 0),
-                Content = new FontIcon { Glyph = "\uE711", FontSize = 8, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 8, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 248, 113, 113)) }
             };
             removeBtn.Click += (s, e) =>
             {
-                _shelfItems[index] = null;
+                _shelfFiles.Remove(path);
                 SaveShelf();
-                UpdateShelfSlotUI(index, slot);
+                RebuildShelfGrid();
             };
             root.Children.Add(removeBtn);
 
-            slot.Child = root;
+            card.Child = root;
 
+            // Drag OUT of Shelf as a Copy (item remains on the shelf permanently!)
+            card.DragStarting += async (sender, args) =>
+            {
+                _isDraggingFromShelf = true;
+                var deferral = args.GetDeferral();
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        var storageFile = await StorageFile.GetFileFromPathAsync(path);
+                        args.Data.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
+                        args.Data.RequestedOperation = DataPackageOperation.Copy;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    deferral.Complete();
+                }
+            };
+
+            card.DropCompleted += (sender, args) =>
+            {
+                _isDraggingFromShelf = false;
+                _lastExpandTick = Environment.TickCount64;
+            };
+
+            card.PointerPressed += async (s, e) =>
+            {
+                var props = e.GetCurrentPoint(card).Properties;
+                if (props.IsRightButtonPressed && File.Exists(path))
+                {
+                    try
+                    {
+                        var file = await StorageFile.GetFileFromPathAsync(path);
+                        await Launcher.LaunchFileAsync(file);
+                    }
+                    catch { }
+                }
+            };
+
+            card.DoubleTapped += async (s, e) =>
+            {
+                if (File.Exists(path))
+                {
+                    try
+                    {
+                        var file = await StorageFile.GetFileFromPathAsync(path);
+                        await Launcher.LaunchFileAsync(file);
+                    }
+                    catch { }
+                }
+            };
+
+            // Load Windows Shell Thumbnail asynchronously
+            _ = LoadCardThumbnailAsync(path, previewImage);
+
+            return card;
+        }
+
+        private async Task LoadCardThumbnailAsync(string path, Image targetImage)
+        {
             try
             {
                 var file = await StorageFile.GetFileFromPathAsync(path);
@@ -2261,7 +2567,7 @@ namespace IslandOS.UI
                 {
                     var bmp = new BitmapImage();
                     await bmp.SetSourceAsync(thumb);
-                    previewImage.Source = bmp;
+                    targetImage.Source = bmp;
                 }
             }
             catch { }
@@ -2274,55 +2580,75 @@ namespace IslandOS.UI
 
         private async void Shelf_Drop(object sender, DragEventArgs e)
         {
-            if (e.DataView.Contains(StandardDataFormats.StorageItems))
+            if (_isDraggingFromShelf) return;
+            try
             {
-                var items = await e.DataView.GetStorageItemsAsync();
-                if (items.Count > 0 && sender is Border border && border.Tag is string tagStr && int.TryParse(tagStr, out int index))
+                if (e.DataView.Contains(StandardDataFormats.StorageItems))
                 {
-                    _shelfItems[index] = items[0].Path;
-                    SaveShelf();
-                    UpdateShelfSlotUI(index, border);
-                }
-            }
-        }
-
-        private async void ShelfSlot_PointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            if (sender is Border border && border.Tag is string tagStr && int.TryParse(tagStr, out int index))
-            {
-                if (!string.IsNullOrEmpty(_shelfItems[index]) && File.Exists(_shelfItems[index]))
-                {
-                    try
+                    var items = await e.DataView.GetStorageItemsAsync();
+                    bool added = false;
+                    foreach (var item in items)
                     {
-                        var file = await StorageFile.GetFileFromPathAsync(_shelfItems[index]);
-                        await Launcher.LaunchFileAsync(file);
-                    }
-                    catch { }
-                }
-                else
-                {
-                    try
-                    {
-                        var picker = new FileOpenPicker();
-                        InitializeWithWindow.Initialize(picker, _hwnd);
-                        picker.FileTypeFilter.Add("*");
-                        var file = await picker.PickSingleFileAsync();
-                        if (file != null)
+                        if (!string.IsNullOrWhiteSpace(item.Path) && File.Exists(item.Path) && !_shelfFiles.Contains(item.Path))
                         {
-                            _shelfItems[index] = file.Path;
-                            SaveShelf();
-                            UpdateShelfSlotUI(index, border);
+                            _shelfFiles.Add(item.Path);
+                            added = true;
                         }
                     }
-                    catch { }
+                    if (added)
+                    {
+                        SaveShelf();
+                        RebuildShelfGrid();
+                    }
                 }
             }
+            catch { }
+        }
+
+        private async void AddFilesToShelf_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var picker = new FileOpenPicker();
+                InitializeWithWindow.Initialize(picker, _hwnd);
+                picker.FileTypeFilter.Add("*");
+                var files = await picker.PickMultipleFilesAsync();
+                if (files != null && files.Count > 0)
+                {
+                    foreach (var f in files)
+                    {
+                        if (!string.IsNullOrWhiteSpace(f.Path) && !_shelfFiles.Contains(f.Path))
+                        {
+                            _shelfFiles.Add(f.Path);
+                        }
+                    }
+                    SaveShelf();
+                    RebuildShelfGrid();
+                }
+            }
+            catch { }
+        }
+
+        private void ClearShelf_Click(object sender, RoutedEventArgs e)
+        {
+            _shelfFiles.Clear();
+            SaveShelf();
+            RebuildShelfGrid();
         }
     }
 
     // ====================================================================
     // DATA MODELS
     // ====================================================================
+    public class PersistedSettings
+    {
+        public bool ExpandOnClick { get; set; } = false;
+        public bool SwitchTabsOnHover { get; set; } = true;
+        public bool AutoNotification { get; set; } = true;
+        public int CustomFocusMinutes { get; set; } = 25;
+        public int CustomBreakMinutes { get; set; } = 5;
+    }
+
     public class PersistedTaskItem
     {
         public string Id { get; set; }
@@ -2378,7 +2704,7 @@ namespace IslandOS.UI
         public Visibility StrikethroughVisibility => _isCompleted ? Visibility.Visible : Visibility.Collapsed;
         public Visibility IncompleteVisibility => _isCompleted ? Visibility.Collapsed : Visibility.Visible;
         public SolidColorBrush TitleBrush => _isCompleted
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 119, 119, 119))
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139))
             : new SolidColorBrush(Microsoft.UI.Colors.White);
 
         public void RefreshRelativeTime() => Notify(nameof(DisplayTime));
@@ -2403,6 +2729,8 @@ namespace IslandOS.UI
         public string Text { get; set; } = "";
         public string SourceApp { get; set; } = "";
         public string TimeString { get; set; } = "";
+
+        public Visibility HasSourceAppVisibility => string.IsNullOrWhiteSpace(SourceApp) ? Visibility.Collapsed : Visibility.Visible;
 
         private bool _isPinned;
         public bool IsPinned
@@ -2432,20 +2760,19 @@ namespace IslandOS.UI
         public string DisplayText => _isMasked ? "••••••••••••••••••••" : Text;
 
         public SolidColorBrush PinBackground => _isPinned
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 166, 35))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 36, 36, 36));
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11))
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 30, 41, 59));
 
         public SolidColorBrush PinForeground => _isPinned
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 17, 17, 17))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 170, 170, 170));
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 11, 12, 16))
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184));
 
-        public SolidColorBrush BadgeBrush { get; set; } = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 42, 42, 42));
+        public SolidColorBrush BadgeBrush { get; set; } = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 6, 182, 212));
         public string BadgeGlyph { get; set; } = "\uE8C8";
 
         public void ComputeVisuals()
         {
             string t = Text?.Trim() ?? "";
-            // Detect Hex color (#RRGGBB)
             var hexMatch = Regex.Match(t, @"^#([0-9A-Fa-f]{6})$");
             if (hexMatch.Success)
             {
@@ -2461,18 +2788,18 @@ namespace IslandOS.UI
             if (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
                 BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 37, 99, 235));
-                BadgeGlyph = "\uE71B"; // Link icon
+                BadgeGlyph = "\uE71B";
                 return;
             }
 
             if (t.Contains("=") || t.Contains("{") || t.Contains("function") || t.Contains("public "))
             {
-                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 14, 116, 144));
-                BadgeGlyph = "\uE943"; // Code icon
+                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 147, 51, 234));
+                BadgeGlyph = "\uE943";
                 return;
             }
 
-            BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 45, 45, 45));
+            BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 8, 145, 178));
             BadgeGlyph = "\uE8C8";
         }
 
