@@ -10,8 +10,6 @@ crate-type = ["cdylib", "rlib"]
 rusqlite = { version = "0.29.0", features = ["bundled"] }
 regex = "1.10"
 lazy_static = "1.4"
-ort = "2.0.0-rc.13"
-ndarray = "0.17.2"
 
 [dependencies.windows]
 version = "0.48"
@@ -27,5 +25,3 @@ features = [
     "implement",
     "Win32_Graphics_Gdi", "Win32_System_SystemServices"
 ]
-ort = "1.14.7"
-ndarray = "0.15.6"
