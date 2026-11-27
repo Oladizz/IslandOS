@@ -50,45 +50,94 @@ namespace IslandOS.UI
         private int _completedPomodoros = 0;
 
         // Window Geometry & Physics State (Logical DIPs)
-        private double _currentWidth = 140;
+        private double _currentWidth = 138;
         private double _currentHeight = 42;
-        private double _targetWidth = 140;
+        private double _targetWidth = 138;
         private double _targetHeight = 42;
         private double _currentRadius = 21;
         private double _targetRadius = 21;
         private int _screenWidth = 1920;
+        private int _screenHeight = 1080;
 
         // Physical Window Bounds Cache (screen rect of the visible pill, used for cursor hit-testing)
         private int _windowX = 0;
         private int _windowY = 8;
-        private int _windowW = 140;
+        private int _windowW = 138;
         private int _windowH = 42;
 
         // Fixed-size canvas window (resized only on startup / DPI change -> no per-frame swapchain resize)
-        private const double CanvasLogicalW = 560;
-        private const double CanvasLogicalH = 470;
+        private const double CanvasLogicalW = 580;
+        private const double CanvasLogicalH = 480;
         private double _dpiScale = 1.0;
         private int _canvasX, _canvasY, _canvasW, _canvasH;
         private int _screenX = 0, _screenY = 0;
 
-        // Vsync-driven spring animation state (frame-rate independent)
+        // Position Drag & Lock State
+        private bool _isPositionLocked = true;
+        private double _customOffsetX = 0; // Logical DIP offset from horizontal center
+        private double _customOffsetY = 8; // Logical DIP Y from top of monitor
+        private bool _isDraggingWindow = false;
+        private POINT _dragStartCursor;
+        private int _dragStartCanvasX, _dragStartCanvasY;
+        private double _dragMovedDistance = 0;
+
+        // Vsync-driven spring animation state (frame-rate independent, tuned separately for open vs close)
         private bool _isAnimating = false;
         private readonly Stopwatch _animClock = new Stopwatch();
         private double _lastFrameMs = 0;
         private double _velW = 0, _velH = 0, _velR = 0;
-        private const double SpringStiffness = 560.0;
-        private const double SpringDamping = 40.0; // ~0.85 damping ratio -> tiny, crisp overshoot
+        private double _activeStiffness = 390.0;
+        private double _activeDamping = 35.0;
+        private const double OpenSpringStiffness = 390.0;
+        private const double OpenSpringDamping = 35.0;  // Smooth, silky organic open (~0.88 damping ratio)
+        private const double CloseSpringStiffness = 460.0;
+        private const double CloseSpringDamping = 43.0; // Critically damped close (zero awkward bounce)
+        private int _contentTransitionVersion = 0;
 
-        // Collapsed layers + idle carousel (Time -> Oladizz -> Battery) + Wi-Fi alert
+        // Collapsed layers + idle carousel (Time -> Oladizz -> Metrics -> Battery) + live HUDs
         private readonly Dictionary<FrameworkElement, bool> _layerShown = new Dictionary<FrameworkElement, bool>();
         private int _idleSlideIndex = 0;
         private int _idleTickCounter = 0;
         private FrameworkElement _currentIdleSlide;
-        private bool _isWifiAlertActive = false;
-        private int _wifiAlertVersion = 0;
         private bool _wasWifiConnected = false;
         private string _lastWifiSsid = null;
+        private bool _wasEthernetConnected = false;
+        private string _lastEthernetName = "";
         private bool _waveRunning = false;
+
+        // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
+        private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
+        private DispatcherTimer _hudPollTimer;
+        private bool _showSystemHuds = true;
+        private bool _ramAlertEnabled = true;
+        private int _ramAlertThreshold = 80;
+        private bool _showIdleMetrics = true;
+        private bool _isLoadingSettings = false;
+
+        private bool _isOsdHudActive = false;
+        private int _osdHudVersion = 0;
+        private string _activeOsdMode = ""; // "Volume" or "Brightness"
+
+        private bool _isDeviceAlertActive = false;
+        private int _deviceAlertVersion = 0;
+        private string _deviceAlertTargetTab = "System";
+
+        private int _lastVolumePercent = -1;
+        private bool _lastVolumeMuted = false;
+        private bool _suppressVolumeSlider = false;
+        private int _lastBrightnessPercent = -1;
+        private bool _suppressBrightnessSlider = false;
+        private bool _lastCapsLockState = false;
+        private bool _capsLockInitialized = false;
+
+        private HashSet<string> _connectedBluetoothDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private bool _bluetoothInitialized = false;
+        private bool _bluetoothPollInFlight = false;
+
+        private bool _isRamHigh = false;
+        private int _latestRamPercent = 0;
+        private int _latestCpuPercent = 0;
+        private long _lastHighRamAlertTick = 0;
 
         // Expansion & Interaction State
         private bool _isExpanded = false;
@@ -170,6 +219,9 @@ namespace IslandOS.UI
         private static extern short GetAsyncKeyState(int vKey);
 
         [DllImport("user32.dll")]
+        private static extern short GetKeyState(int nVirtKey);
+
+        [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
 
         [DllImport("user32.dll")]
@@ -189,6 +241,9 @@ namespace IslandOS.UI
 
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll")]
         public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
@@ -232,6 +287,12 @@ namespace IslandOS.UI
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_APPWINDOW = 0x00040000;
 
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWCP_DONOTROUND = 1;
@@ -271,6 +332,9 @@ namespace IslandOS.UI
                 _systemTickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _systemTickTimer.Tick += SystemTickTimer_Tick;
 
+                _hudPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+                _hudPollTimer.Tick += HudPollTimer_Tick;
+
                 EnsureNoiseTextureAndTactileSound();
                 ApplyDepthAndNoiseToTree(RootLayout);
 
@@ -286,8 +350,13 @@ namespace IslandOS.UI
                 SetupBatteryMonitor();
                 SetupWifiMonitor();
                 InitializeSystemNotificationListener();
+                InitializeHardwareBaselines();
 
-                foreach (var layer in new FrameworkElement[] { CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedWifi, TimeSlide, BrandSlide, BatterySlide })
+                foreach (var layer in new FrameworkElement[]
+                {
+                    CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
+                    TimeSlide, BrandSlide, MetricsSlide, BatterySlide
+                })
                 {
                     _layerShown[layer] = layer.Visibility == Visibility.Visible;
                 }
@@ -298,6 +367,7 @@ namespace IslandOS.UI
 
                 StartAudioWaveform();
                 _systemTickTimer.Start();
+                _hudPollTimer.Start();
             }
             catch (Exception ex)
             {
@@ -307,7 +377,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (CENTERED TIME & CIRCLE ART)
+        // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (PITCH BLACK, BORDERLESS)
         // ====================================================================
         private void UpdateCollapsedState()
         {
@@ -329,36 +399,55 @@ namespace IslandOS.UI
                 CollapsedPomodoroIndicator.Visibility = Visibility.Collapsed;
             }
 
+            if (_ramAlertEnabled && _isRamHigh)
+            {
+                CollapsedRamIndicator.Visibility = Visibility.Visible;
+                CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
+                bool critical = _latestRamPercent >= 90;
+                CollapsedRamIndicator.Background = new SolidColorBrush(critical
+                    ? Windows.UI.Color.FromArgb(70, 239, 68, 68)
+                    : Windows.UI.Color.FromArgb(60, 245, 158, 11));
+                CollapsedRamIcon.Foreground = new SolidColorBrush(critical
+                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
+                    : Windows.UI.Color.FromArgb(255, 251, 191, 36));
+                CollapsedRamText.Foreground = new SolidColorBrush(critical
+                    ? Windows.UI.Color.FromArgb(255, 254, 202, 202)
+                    : Windows.UI.Color.FromArgb(255, 253, 230, 138));
+            }
+            else
+            {
+                CollapsedRamIndicator.Visibility = Visibility.Collapsed;
+            }
+
             FrameworkElement activeLayer;
-            Windows.UI.Color rim;
-            if (_isBatteryAlertActive)
+            if (_isOsdHudActive)
+            {
+                activeLayer = CollapsedOsdHud;
+            }
+            else if (_isDeviceAlertActive)
+            {
+                activeLayer = CollapsedDeviceAlert;
+            }
+            else if (_isBatteryAlertActive)
             {
                 activeLayer = CollapsedBattery;
-                rim = Windows.UI.Color.FromArgb(110, 16, 185, 129);
-            }
-            else if (_isWifiAlertActive)
-            {
-                activeLayer = CollapsedWifi;
-                rim = Windows.UI.Color.FromArgb(110, 52, 211, 153);
             }
             else if (_isMediaActive)
             {
                 activeLayer = CollapsedMedia;
-                rim = Windows.UI.Color.FromArgb(110, 29, 185, 84);
             }
             else
             {
                 activeLayer = CollapsedDefaultState;
-                rim = Windows.UI.Color.FromArgb(75, 255, 255, 255);
             }
 
-            foreach (var layer in new FrameworkElement[] { CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedWifi })
+            foreach (var layer in new FrameworkElement[]
             {
-                AnimateLayer(layer, layer == activeLayer, 9);
+                CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert
+            })
+            {
+                AnimateLayer(layer, layer == activeLayer, 8);
             }
-
-            if (!_isExpanded)
-                RootBorder.BorderBrush = new SolidColorBrush(rim);
 
             if (!_isExpanded && !_isNotificationShowing)
             {
@@ -387,7 +476,7 @@ namespace IslandOS.UI
                 el.RenderTransform = tt;
             }
 
-            var duration = new Duration(TimeSpan.FromMilliseconds(show ? 260 : 180));
+            var duration = new Duration(TimeSpan.FromMilliseconds(show ? 240 : 160));
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             var sb = new Storyboard();
 
@@ -407,7 +496,7 @@ namespace IslandOS.UI
                 From = show ? offsetY : 0,
                 To = show ? 0 : -offsetY,
                 Duration = duration,
-                EasingFunction = show ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 } : ease
+                EasingFunction = show ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.25 } : ease
             };
             Storyboard.SetTarget(slide, tt);
             Storyboard.SetTargetProperty(slide, "Y");
@@ -430,12 +519,15 @@ namespace IslandOS.UI
 
         private List<FrameworkElement> GetIdleSlides()
         {
-            return new List<FrameworkElement> { TimeSlide, BrandSlide, BatterySlide };
+            var slides = new List<FrameworkElement> { TimeSlide, BrandSlide };
+            if (_showIdleMetrics) slides.Add(MetricsSlide);
+            slides.Add(BatterySlide);
+            return slides;
         }
 
         private void AdvanceIdleCarousel()
         {
-            if (_isExpanded || _isNotificationShowing || _isBatteryAlertActive || _isWifiAlertActive || _isMediaActive)
+            if (_isExpanded || _isNotificationShowing || _isOsdHudActive || _isDeviceAlertActive || _isBatteryAlertActive || _isMediaActive)
                 return;
 
             var slides = GetIdleSlides();
@@ -443,8 +535,8 @@ namespace IslandOS.UI
             var next = slides[_idleSlideIndex];
             if (next == _currentIdleSlide) return;
 
-            AnimateLayer(_currentIdleSlide, false, 10);
-            AnimateLayer(next, true, 10);
+            AnimateLayer(_currentIdleSlide, false, 9);
+            AnimateLayer(next, true, 9);
             _currentIdleSlide = next;
         }
 
@@ -538,8 +630,9 @@ namespace IslandOS.UI
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
-                RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(120, 56, 189, 248));
 
+                _activeStiffness = OpenSpringStiffness;
+                _activeDamping = OpenSpringDamping;
                 RecalculateTargetSize();
 
                 Task.Delay(4200).ContinueWith(_ =>
@@ -567,7 +660,10 @@ namespace IslandOS.UI
             }
             else
             {
+                _activeStiffness = CloseSpringStiffness;
+                _activeDamping = CloseSpringDamping;
                 CollapsedContent.Visibility = Visibility.Visible;
+                CollapsedContent.Opacity = 1;
                 UpdateCollapsedState();
             }
 
@@ -589,7 +685,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 3. WINDOW CONFIGURATION, DWM BORDER FIX & DPI-AWARE SIZE-TO-FIT
+        // 3. WINDOW CONFIGURATION, TASKBAR HIDING, APP ICON & SMOOTH PHYSICS
         // ====================================================================
         private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
         {
@@ -598,7 +694,7 @@ namespace IslandOS.UI
                 _startupConfigurationComplete = true;
                 ConfigureWindowLayout();
             }
-            else if (args.WindowActivationState == WindowActivationState.Deactivated && _expandOnClick && _isExpanded && !_isDraggingFromShelf && !HasOpenPopups())
+            else if (args.WindowActivationState == WindowActivationState.Deactivated && _expandOnClick && _isExpanded && !_isDraggingFromShelf && !_isDraggingWindow && !HasOpenPopups())
             {
                 if (Environment.TickCount64 - _lastExpandTick > 300)
                 {
@@ -661,6 +757,21 @@ namespace IslandOS.UI
                 _appWindow = AppWindow.GetFromWindowId(windowId);
                 if (_appWindow == null) return;
 
+                // Strictly hide from Windows Taskbar and Alt+Tab switcher
+                _appWindow.IsShownInSwitchers = false;
+
+                // Load custom IslandOS App Icon for window & system tray
+                try
+                {
+                    string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "IslandOS.ico");
+                    if (File.Exists(icoPath))
+                    {
+                        _appWindow.SetIcon(icoPath);
+                        TrayIcon.IconSource = new BitmapImage(new Uri(icoPath));
+                    }
+                }
+                catch { }
+
                 var presenter = _appWindow.Presenter as OverlappedPresenter;
                 if (presenter != null)
                 {
@@ -676,6 +787,7 @@ namespace IslandOS.UI
 
                 int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
                 SetWindowLong(_hwnd, GWL_EXSTYLE, (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+                SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
                 StripDwmOuterFrame();
 
@@ -683,10 +795,12 @@ namespace IslandOS.UI
                 if (displayArea != null)
                 {
                     _screenWidth = displayArea.OuterBounds.Width > 0 ? displayArea.OuterBounds.Width : displayArea.WorkArea.Width;
+                    _screenHeight = displayArea.OuterBounds.Height > 0 ? displayArea.OuterBounds.Height : displayArea.WorkArea.Height;
                     _screenX = displayArea.OuterBounds.X;
                     _screenY = displayArea.OuterBounds.Y;
                 }
 
+                UpdatePositionLockUI();
                 SelectTabUI(_activeTab);
                 RecalculateTargetSize(immediate: true);
                 PlaceCanvasWindow();
@@ -723,7 +837,7 @@ namespace IslandOS.UI
         private double MeasureExpandedHeight(double logicalWidth)
         {
             ExpandedContent.Measure(new Windows.Foundation.Size(logicalWidth - 4, double.PositiveInfinity));
-            return Math.Clamp(ExpandedContent.DesiredSize.Height + 4, 120, 440);
+            return Math.Clamp(ExpandedContent.DesiredSize.Height + 4, 120, 455);
         }
 
         private bool HasOpenPopups()
@@ -740,16 +854,17 @@ namespace IslandOS.UI
         {
             if (_isExpanded)
             {
-                double logicalW = 480;
+                double logicalW = 500;
                 switch (_activeTab)
                 {
-                    case "Media": logicalW = 470; break;
-                    case "Calendar": logicalW = _isCalendarGridView ? 430 : 510; break;
-                    case "Tasks": logicalW = 480; break;
-                    case "Clipboard": logicalW = 500; break;
-                    case "Shelf": logicalW = 500; break;
-                    case "Pomodoro": logicalW = 470; break;
-                    case "Settings": logicalW = 460; break;
+                    case "Media": logicalW = 490; break;
+                    case "System": logicalW = 510; break;
+                    case "Calendar": logicalW = _isCalendarGridView ? 450 : 520; break;
+                    case "Tasks": logicalW = 500; break;
+                    case "Clipboard": logicalW = 520; break;
+                    case "Shelf": logicalW = 520; break;
+                    case "Pomodoro": logicalW = 490; break;
+                    case "Settings": logicalW = 490; break;
                 }
 
                 _targetWidth = logicalW;
@@ -780,23 +895,28 @@ namespace IslandOS.UI
             }
             else
             {
-                if (_isBatteryAlertActive)
+                if (_isOsdHudActive)
                 {
-                    _targetWidth = 190;
+                    _targetWidth = 252;
                 }
-                else if (_isWifiAlertActive)
+                else if (_isDeviceAlertActive)
                 {
-                    _targetWidth = string.IsNullOrWhiteSpace(WifiSsidText.Text) ? 175 : 225;
+                    _targetWidth = string.IsNullOrWhiteSpace(DeviceAlertSubtitle.Text) ? 185 : 246;
+                }
+                else if (_isBatteryAlertActive)
+                {
+                    _targetWidth = 195;
                 }
                 else if (_isMediaActive)
                 {
-                    _targetWidth = string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text) ? 160 : 220;
+                    _targetWidth = string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text) ? 165 : 225;
                 }
                 else
                 {
                     int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
-                    bool extraBadges = pendingTasks > 0 || _isTimerRunning;
-                    _targetWidth = extraBadges ? 195 : 138;
+                    bool ramBadge = _ramAlertEnabled && _isRamHigh;
+                    int badgeCount = (pendingTasks > 0 ? 1 : 0) + (_isTimerRunning ? 1 : 0) + (ramBadge ? 1 : 0);
+                    _targetWidth = badgeCount >= 2 ? 248 : (badgeCount == 1 ? 205 : 142);
                 }
 
                 _targetHeight = 42;
@@ -824,12 +944,42 @@ namespace IslandOS.UI
             _dpiScale = GetDpiScale();
             _canvasW = (int)Math.Round(CanvasLogicalW * _dpiScale);
             _canvasH = (int)Math.Round(CanvasLogicalH * _dpiScale);
-            _canvasX = _screenX + (_screenWidth - _canvasW) / 2;
-            _canvasY = _screenY + (int)Math.Round(8 * _dpiScale);
+
+            int baseCenterX = _screenX + (_screenWidth - _canvasW) / 2;
+            int desiredX = baseCenterX + (int)Math.Round(_customOffsetX * _dpiScale);
+            int desiredY = _screenY + (int)Math.Round(_customOffsetY * _dpiScale);
+
+            int minX = _screenX - (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
+            int maxX = _screenX + _screenWidth - _canvasW + (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
+            int minY = _screenY;
+            int maxY = Math.Max(_screenY, _screenY + _screenHeight - (int)Math.Round(60 * _dpiScale));
+
+            _canvasX = Math.Clamp(desiredX, minX, maxX);
+            _canvasY = Math.Clamp(desiredY, minY, maxY);
 
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
             StripDwmOuterFrame();
             ApplyPillRegionAndVisuals();
+            UpdatePositionCoordsLabel();
+        }
+
+        private void UpdatePositionCoordsLabel()
+        {
+            if (PositionCoordsText == null) return;
+            bool isDefault = Math.Abs(_customOffsetX) < 2 && Math.Abs(_customOffsetY - 8) < 2;
+            string lockTag = _isPositionLocked ? "Locked" : "Unlocked (drag top bar)";
+            PositionCoordsText.Text = isDefault
+                ? $"Top Center • {lockTag}"
+                : $"Offset ({_customOffsetX:F0}, {_customOffsetY:F0}) • {lockTag}";
+        }
+
+        private void UpdatePositionLockUI()
+        {
+            if (DragUnlockBadge != null)
+            {
+                DragUnlockBadge.Visibility = _isPositionLocked ? Visibility.Collapsed : Visibility.Visible;
+            }
+            UpdatePositionCoordsLabel();
         }
 
         private void StartSpringAnimation()
@@ -864,27 +1014,30 @@ namespace IslandOS.UI
             if (dt <= 0.0 || dt > 0.05) dt = 1.0 / 120.0;
 
             // Sub-step integration for unconditional stability at any refresh rate (30Hz..240Hz)
-            int steps = dt > 0.012 ? 2 : 1;
+            int steps = dt > 0.010 ? 2 : 1;
             double subDt = dt / steps;
+            double k = _activeStiffness;
+            double c = _activeDamping;
+
             for (int i = 0; i < steps; i++)
             {
-                double accW = SpringStiffness * (_targetWidth - _currentWidth) - SpringDamping * _velW;
+                double accW = k * (_targetWidth - _currentWidth) - c * _velW;
                 _velW += accW * subDt;
                 _currentWidth += _velW * subDt;
 
-                double accH = SpringStiffness * (_targetHeight - _currentHeight) - SpringDamping * _velH;
+                double accH = k * (_targetHeight - _currentHeight) - c * _velH;
                 _velH += accH * subDt;
                 _currentHeight += _velH * subDt;
 
-                double accR = SpringStiffness * (_targetRadius - _currentRadius) - SpringDamping * _velR;
+                double accR = k * (_targetRadius - _currentRadius) - c * _velR;
                 _velR += accR * subDt;
                 _currentRadius += _velR * subDt;
             }
 
             bool settled =
-                Math.Abs(_targetWidth - _currentWidth) < 0.35 && Math.Abs(_velW) < 4.0 &&
-                Math.Abs(_targetHeight - _currentHeight) < 0.35 && Math.Abs(_velH) < 4.0 &&
-                Math.Abs(_targetRadius - _currentRadius) < 0.25 && Math.Abs(_velR) < 4.0;
+                Math.Abs(_targetWidth - _currentWidth) < 0.25 && Math.Abs(_velW) < 2.5 &&
+                Math.Abs(_targetHeight - _currentHeight) < 0.25 && Math.Abs(_velH) < 2.5 &&
+                Math.Abs(_targetRadius - _currentRadius) < 0.2 && Math.Abs(_velR) < 2.5;
 
             if (settled)
             {
@@ -908,12 +1061,14 @@ namespace IslandOS.UI
             double hDip = Math.Clamp(_currentHeight, 32, CanvasLogicalH);
             double rDip = Math.Clamp(_currentRadius, 14, Math.Min(wDip, hDip) / 2.0);
 
+            var corner = new CornerRadius(rDip);
             RootBorder.Width = wDip;
             RootBorder.Height = hDip;
-            RootBorder.CornerRadius = new CornerRadius(rDip);
+            RootBorder.CornerRadius = corner;
 
             RootGrid.Width = wDip;
             RootGrid.Height = hDip;
+            RootGrid.CornerRadius = corner;
 
             if (_hwnd == IntPtr.Zero) return;
 
@@ -930,17 +1085,23 @@ namespace IslandOS.UI
             _windowW = pillW;
             _windowH = pillH;
 
+            // NOTE: On success, Windows owns hRgn — never call DeleteObject on a region passed to SetWindowRgn!
             IntPtr hRgn = CreateRoundRectRgn(leftInCanvas, topInCanvas, leftInCanvas + pillW + 1, topInCanvas + pillH + 1, rPx, rPx);
-            SetWindowRgn(_hwnd, hRgn, false);
-            DeleteObject(hRgn);
+            if (hRgn != IntPtr.Zero)
+            {
+                if (SetWindowRgn(_hwnd, hRgn, false) == 0)
+                {
+                    DeleteObject(hRgn);
+                }
+            }
         }
 
         private void AnimTimer_Tick(object sender, object e)
         {
             // Lightweight cursor hit-testing only while expanded
-            if (_isExpanded && !_isDraggingFromShelf && _hwnd != IntPtr.Zero && !HasOpenPopups() && GetCursorPos(out POINT pt))
+            if (_isExpanded && !_isDraggingFromShelf && !_isDraggingWindow && _hwnd != IntPtr.Zero && !HasOpenPopups() && GetCursorPos(out POINT pt))
             {
-                int margin = 14;
+                int margin = 16;
                 bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
                                 pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
 
@@ -952,13 +1113,13 @@ namespace IslandOS.UI
                     {
                         _cursorOutsideStartTick = 0;
                     }
-                    else if (now - _lastExpandTick > 280)
+                    else if (now - _lastExpandTick > 300)
                     {
                         if (_cursorOutsideStartTick == 0)
                         {
                             _cursorOutsideStartTick = now;
                         }
-                        else if (now - _cursorOutsideStartTick > 180)
+                        else if (now - _cursorOutsideStartTick > 200)
                         {
                             _cursorOutsideStartTick = 0;
                             CollapseIsland();
@@ -977,21 +1138,83 @@ namespace IslandOS.UI
             }
         }
 
-        private void ExpandIsland()
+        private void AnimateContentFade(FrameworkElement el, TranslateTransform transform, bool show, int durationMs, int delayMs = 0, Action onCompleted = null)
         {
-            if (_isExpanded) return;
+            if (el == null) return;
+            var sb = new Storyboard();
+            var ease = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn };
+            var dur = new Duration(TimeSpan.FromMilliseconds(durationMs));
+
+            var fade = new DoubleAnimation
+            {
+                From = show ? 0 : el.Opacity,
+                To = show ? 1 : 0,
+                BeginTime = TimeSpan.FromMilliseconds(delayMs),
+                Duration = dur,
+                EasingFunction = ease
+            };
+            Storyboard.SetTarget(fade, el);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            sb.Children.Add(fade);
+
+            if (transform != null)
+            {
+                var slide = new DoubleAnimation
+                {
+                    From = show ? -6 : transform.Y,
+                    To = show ? 0 : -5,
+                    BeginTime = TimeSpan.FromMilliseconds(delayMs),
+                    Duration = dur,
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(slide, transform);
+                Storyboard.SetTargetProperty(slide, "Y");
+                sb.Children.Add(slide);
+            }
+
+            if (onCompleted != null)
+            {
+                sb.Completed += (s, e) => onCompleted();
+            }
+            sb.Begin();
+        }
+
+        private void ExpandIsland(string targetTab = null)
+        {
+            if (!string.IsNullOrWhiteSpace(targetTab))
+            {
+                _activeTab = targetTab;
+            }
+
+            if (_isExpanded)
+            {
+                SelectTabUI(_activeTab);
+                RecalculateTargetSize();
+                return;
+            }
+
             _isExpanded = true;
             _isNotificationShowing = false;
             _lastExpandTick = Environment.TickCount64;
             _cursorOutsideStartTick = 0;
+            int ver = ++_contentTransitionVersion;
 
-            CollapsedContent.Visibility = Visibility.Collapsed;
+            _activeStiffness = OpenSpringStiffness;
+            _activeDamping = OpenSpringDamping;
+
             NotificationBanner.Visibility = Visibility.Collapsed;
+            CollapsedContent.Visibility = Visibility.Collapsed;
+
+            ExpandedContent.Opacity = 0;
+            ExpandedContentTransform.Y = -6;
             ExpandedContent.Visibility = Visibility.Visible;
 
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
             _animTimer.Start();
+
+            AnimateContentFade(ExpandedContent, ExpandedContentTransform, show: true, durationMs: 210, delayMs: 35);
+            _ = ver;
         }
 
         private void CollapseIsland()
@@ -1000,19 +1223,35 @@ namespace IslandOS.UI
             _isExpanded = false;
             _cursorOutsideStartTick = 0;
             _animTimer.Stop();
+            int ver = ++_contentTransitionVersion;
 
-            ExpandedContent.Visibility = Visibility.Collapsed;
+            _activeStiffness = CloseSpringStiffness;
+            _activeDamping = CloseSpringDamping;
+
             NotificationBanner.Visibility = Visibility.Collapsed;
-            CollapsedContent.Visibility = Visibility.Visible;
 
+            // Smoothly fade out expanded dashboard while pill springs shut
+            AnimateContentFade(ExpandedContent, ExpandedContentTransform, show: false, durationMs: 115, delayMs: 0, onCompleted: () =>
+            {
+                if (_contentTransitionVersion == ver && !_isExpanded)
+                {
+                    ExpandedContent.Visibility = Visibility.Collapsed;
+                }
+            });
+
+            CollapsedContent.Opacity = 0;
+            CollapsedContentTransform.Y = -4;
+            CollapsedContent.Visibility = Visibility.Visible;
             UpdateCollapsedState();
             RecalculateTargetSize();
+
+            AnimateContentFade(CollapsedContent, CollapsedContentTransform, show: true, durationMs: 190, delayMs: 55);
         }
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _cursorOutsideStartTick = 0;
-            if (!_expandOnClick && !_isExpanded)
+            if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive)
             {
                 ExpandIsland();
             }
@@ -1027,7 +1266,7 @@ namespace IslandOS.UI
         {
             if (_isDraggingFromShelf) return;
             _activeTab = "Shelf";
-            if (!_isExpanded) ExpandIsland();
+            if (!_isExpanded) ExpandIsland("Shelf");
             else
             {
                 SelectTabUI("Shelf");
@@ -1035,11 +1274,170 @@ namespace IslandOS.UI
             }
         }
 
+        // --- Drag-to-Move (when unlocked in Settings) & Interactive Collapsed Click ---
+        private void BeginWindowDrag(UIElement captureElement, PointerRoutedEventArgs e)
+        {
+            if (_isPositionLocked) return;
+            var props = e.GetCurrentPoint(captureElement).Properties;
+            if (!props.IsLeftButtonPressed) return;
+
+            if (GetCursorPos(out POINT pt))
+            {
+                _isDraggingWindow = true;
+                _dragStartCursor = pt;
+                _dragStartCanvasX = _canvasX;
+                _dragStartCanvasY = _canvasY;
+                _dragMovedDistance = 0;
+                captureElement.CapturePointer(e.Pointer);
+            }
+        }
+
+        private void TopNav_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            BeginWindowDrag(TopNav, e);
+        }
+
         private void CollapsedContent_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
+            if (!_isPositionLocked)
+            {
+                BeginWindowDrag(CollapsedContent, e);
+                return;
+            }
+
             if (!_isExpanded)
             {
-                ExpandIsland();
+                if (_isDeviceAlertActive)
+                    ExpandIsland(_deviceAlertTargetTab);
+                else if (_isMediaActive)
+                    ExpandIsland("Media");
+                else if (_isOsdHudActive)
+                    ExpandIsland("System");
+                else
+                    ExpandIsland();
+            }
+        }
+
+        private void IslandDrag_PointerMoved(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_isDraggingWindow || _appWindow == null) return;
+            if (GetCursorPos(out POINT pt))
+            {
+                int dx = pt.X - _dragStartCursor.X;
+                int dy = pt.Y - _dragStartCursor.Y;
+                _dragMovedDistance = Math.Max(_dragMovedDistance, Math.Hypot(dx, dy));
+
+                if (_dragMovedDistance > 3)
+                {
+                    int minX = _screenX - (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
+                    int maxX = _screenX + _screenWidth - _canvasW + (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
+                    int minY = _screenY;
+                    int maxY = Math.Max(_screenY, _screenY + _screenHeight - (int)Math.Round(60 * _dpiScale));
+
+                    int newCanvasX = Math.Clamp(_dragStartCanvasX + dx, minX, maxX);
+                    int newCanvasY = Math.Clamp(_dragStartCanvasY + dy, minY, maxY);
+
+                    if (newCanvasX != _canvasX || newCanvasY != _canvasY)
+                    {
+                        _canvasX = newCanvasX;
+                        _canvasY = newCanvasY;
+                        int leftInCanvas = (_canvasW - _windowW) / 2;
+                        _windowX = _canvasX + leftInCanvas;
+                        _windowY = _canvasY;
+
+                        int baseCenterX = _screenX + (_screenWidth - _canvasW) / 2;
+                        double scale = _dpiScale > 0 ? _dpiScale : 1.0;
+                        _customOffsetX = (_canvasX - baseCenterX) / scale;
+                        _customOffsetY = (_canvasY - _screenY) / scale;
+
+                        _appWindow.Move(new Windows.Graphics.PointInt32(_canvasX, _canvasY));
+                        UpdatePositionCoordsLabel();
+                    }
+                }
+            }
+        }
+
+        private void IslandDrag_PointerReleased(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_isDraggingWindow) return;
+            bool wasClick = _dragMovedDistance <= 4;
+            _isDraggingWindow = false;
+            try { (sender as UIElement)?.ReleasePointerCapture(e.Pointer); } catch { }
+
+            if (!wasClick)
+            {
+                SaveSettings();
+            }
+            else if (sender == CollapsedContent && !_isExpanded)
+            {
+                ExpandIsland(_isDeviceAlertActive ? _deviceAlertTargetTab : null);
+            }
+        }
+
+        private void CollapsedRamIndicator_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            e.Handled = true;
+            ExpandIsland("System");
+        }
+
+        private void CollapsedContent_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+        {
+            if (_isExpanded) return;
+            int delta = e.GetCurrentPoint(CollapsedContent).Properties.MouseWheelDelta;
+            int step = delta > 0 ? 4 : -4;
+
+            if (_isOsdHudActive && _activeOsdMode == "Brightness")
+            {
+                int next = Math.Clamp((_lastBrightnessPercent < 0 ? 50 : _lastBrightnessPercent) + step, 0, 100);
+                if (BrightnessController.TrySetBrightness(_hwnd, next))
+                {
+                    _lastBrightnessPercent = next;
+                    ShowOsdHud("Brightness", next, false);
+                    SyncBrightnessSliderUI(next);
+                }
+                e.Handled = true;
+            }
+            else if (_isOsdHudActive || _expandOnClick)
+            {
+                int cur = _lastVolumePercent < 0 ? 50 : _lastVolumePercent;
+                int next = Math.Clamp(cur + step, 0, 100);
+                if (AudioVolumeController.TrySetVolume(next))
+                {
+                    _lastVolumePercent = next;
+                    _lastVolumeMuted = false;
+                    ShowOsdHud("Volume", next, false);
+                    SyncVolumeSliderUI(next, false);
+                }
+                e.Handled = true;
+            }
+        }
+
+        private void OsdHudBar_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_isOsdHudActive) return;
+            e.Handled = true;
+            double x = e.GetCurrentPoint(OsdHudBarTrack).Position.X;
+            double trackW = Math.Max(1, OsdHudBarTrack.ActualWidth > 0 ? OsdHudBarTrack.ActualWidth : OsdHudBarTrack.Width);
+            int pct = (int)Math.Clamp(Math.Round(x / trackW * 100.0), 0, 100);
+
+            if (_activeOsdMode == "Volume")
+            {
+                if (AudioVolumeController.TrySetVolume(pct))
+                {
+                    _lastVolumePercent = pct;
+                    _lastVolumeMuted = false;
+                    ShowOsdHud("Volume", pct, false);
+                    SyncVolumeSliderUI(pct, false);
+                }
+            }
+            else if (_activeOsdMode == "Brightness")
+            {
+                if (BrightnessController.TrySetBrightness(_hwnd, pct))
+                {
+                    _lastBrightnessPercent = pct;
+                    ShowOsdHud("Brightness", pct, false);
+                    SyncBrightnessSliderUI(pct);
+                }
             }
         }
 
@@ -1382,6 +1780,7 @@ namespace IslandOS.UI
             return tag switch
             {
                 "Media" => Windows.UI.Color.FromArgb(255, 29, 185, 84),     // Emerald Green
+                "System" => Windows.UI.Color.FromArgb(255, 34, 211, 238),   // Bright Cyan
                 "Calendar" => Windows.UI.Color.FromArgb(255, 56, 189, 248), // Sky Blue
                 "Tasks" => Windows.UI.Color.FromArgb(255, 168, 85, 247),    // Vivid Purple
                 "Clipboard" => Windows.UI.Color.FromArgb(255, 6, 182, 212), // Cyan
@@ -1395,6 +1794,7 @@ namespace IslandOS.UI
         private void SelectTabUI(string tag)
         {
             MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
+            SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
             CalendarPanel.Visibility = tag == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
             TasksPanel.Visibility = tag == "Tasks" ? Visibility.Visible : Visibility.Collapsed;
             ClipboardPanel.Visibility = tag == "Clipboard" ? Visibility.Visible : Visibility.Collapsed;
@@ -1402,10 +1802,7 @@ namespace IslandOS.UI
             PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
-            var activeAccent = GetModuleAccentColor(tag);
-            RootBorder.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, activeAccent.R, activeAccent.G, activeAccent.B));
-
-            Border[] tabs = { SpotifyTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
+            Border[] tabs = { SpotifyTab, SystemTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             foreach (var tab in tabs)
             {
                 string tabTag = tab.Tag as string ?? "";
@@ -1425,7 +1822,7 @@ namespace IslandOS.UI
                     tab.BorderThickness = new Thickness(1);
                 }
 
-                tab.Padding = isSelected ? new Thickness(12, 6, 12, 6) : new Thickness(10, 6, 10, 6);
+                tab.Padding = isSelected ? new Thickness(11, 6, 11, 6) : new Thickness(9, 6, 9, 6);
 
                 if (tab.Child is StackPanel sp && sp.Children.Count >= 2)
                 {
@@ -1444,28 +1841,118 @@ namespace IslandOS.UI
             {
                 RefreshCalendarUI();
             }
+            else if (tag == "System")
+            {
+                RefreshSystemMetricsUI();
+                SyncHardwareSlidersFromSystem();
+            }
         }
 
         private void SwitchTabsOnHoverToggle_Toggled(object sender, RoutedEventArgs e)
         {
+            if (_isLoadingSettings) return;
             _switchTabsOnHover = SwitchTabsOnHoverToggle.IsOn;
             SaveSettings();
         }
 
         private void ExpandOnClickToggle_Toggled(object sender, RoutedEventArgs e)
         {
+            if (_isLoadingSettings) return;
             _expandOnClick = ExpandOnClickToggle.IsOn;
             SaveSettings();
         }
 
         private void AutoNotificationToggle_Toggled(object sender, RoutedEventArgs e)
         {
+            if (_isLoadingSettings) return;
             _autoNotificationExpand = AutoNotificationToggle.IsOn;
+            SaveSettings();
+        }
+
+        private void LockPositionToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isLoadingSettings) return;
+            _isPositionLocked = LockPositionToggle.IsOn;
+            UpdatePositionLockUI();
+            SaveSettings();
+        }
+
+        private void QuickLockPosition_Click(object sender, RoutedEventArgs e)
+        {
+            _isPositionLocked = true;
+            _isLoadingSettings = true;
+            LockPositionToggle.IsOn = true;
+            _isLoadingSettings = false;
+            UpdatePositionLockUI();
+            SaveSettings();
+        }
+
+        private void ResetPosition_Click(object sender, RoutedEventArgs e)
+        {
+            _customOffsetX = 0;
+            _customOffsetY = 8;
+            PlaceCanvasWindow();
+            SaveSettings();
+        }
+
+        private void RamAlertToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isLoadingSettings) return;
+            _ramAlertEnabled = RamAlertToggle.IsOn;
+            SaveSettings();
+            UpdateCollapsedState();
+        }
+
+        private void RamThreshold_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button b && b.Tag is string s && int.TryParse(s, out int val))
+            {
+                _ramAlertThreshold = Math.Clamp(val, 50, 95);
+                UpdateRamThresholdButtonsUI();
+                _isRamHigh = _latestRamPercent >= _ramAlertThreshold;
+                SaveSettings();
+                UpdateCollapsedState();
+            }
+        }
+
+        private void UpdateRamThresholdButtonsUI()
+        {
+            if (RamThresholdSubtext != null)
+            {
+                RamThresholdSubtext.Text = $"Warn in collapsed pill when RAM usage reaches {_ramAlertThreshold}%";
+            }
+
+            Button[] btns = { RamThresh75Btn, RamThresh80Btn, RamThresh85Btn, RamThresh90Btn };
+            foreach (var btn in btns)
+            {
+                if (btn == null) continue;
+                bool active = btn.Tag is string s && int.TryParse(s, out int v) && v == _ramAlertThreshold;
+                btn.Foreground = new SolidColorBrush(active
+                    ? Windows.UI.Color.FromArgb(255, 252, 165, 165)
+                    : Windows.UI.Color.FromArgb(255, 226, 232, 240));
+                btn.BorderBrush = new SolidColorBrush(active
+                    ? Windows.UI.Color.FromArgb(180, 239, 68, 68)
+                    : Windows.UI.Color.FromArgb(40, 255, 255, 255));
+            }
+        }
+
+        private void SystemHudsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isLoadingSettings) return;
+            _showSystemHuds = SystemHudsToggle.IsOn;
+            SaveSettings();
+        }
+
+        private void IdleMetricsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isLoadingSettings) return;
+            _showIdleMetrics = IdleMetricsToggle.IsOn;
             SaveSettings();
         }
 
         private void LoadSettings()
         {
+            _isLoadingSettings = true;
             try
             {
                 if (File.Exists(_settingsDataPath))
@@ -1474,13 +1961,15 @@ namespace IslandOS.UI
                     if (doc != null)
                     {
                         _expandOnClick = doc.ExpandOnClick;
-                        ExpandOnClickToggle.IsOn = _expandOnClick;
-
                         _switchTabsOnHover = doc.SwitchTabsOnHover;
-                        SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
-
                         _autoNotificationExpand = doc.AutoNotification;
-                        AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                        _isPositionLocked = doc.IsPositionLocked;
+                        _customOffsetX = doc.CustomOffsetX;
+                        _customOffsetY = Math.Max(0, doc.CustomOffsetY);
+                        _ramAlertEnabled = doc.RamAlertEnabled;
+                        _ramAlertThreshold = Math.Clamp(doc.RamAlertThreshold, 50, 95);
+                        _showSystemHuds = doc.ShowSystemHuds;
+                        _showIdleMetrics = doc.ShowIdleMetrics;
 
                         if (doc.CustomFocusMinutes >= 1 && doc.CustomFocusMinutes <= 240)
                         {
@@ -1494,6 +1983,18 @@ namespace IslandOS.UI
                 }
             }
             catch { }
+
+            ExpandOnClickToggle.IsOn = _expandOnClick;
+            SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
+            AutoNotificationToggle.IsOn = _autoNotificationExpand;
+            LockPositionToggle.IsOn = _isPositionLocked;
+            RamAlertToggle.IsOn = _ramAlertEnabled;
+            SystemHudsToggle.IsOn = _showSystemHuds;
+            IdleMetricsToggle.IsOn = _showIdleMetrics;
+            _isLoadingSettings = false;
+
+            UpdatePositionLockUI();
+            UpdateRamThresholdButtonsUI();
 
             _timeRemaining = _customFocusMinutes * 60;
             CustomFocusMinutesBox.Text = _customFocusMinutes.ToString();
@@ -1510,7 +2011,14 @@ namespace IslandOS.UI
                     SwitchTabsOnHover = _switchTabsOnHover,
                     AutoNotification = _autoNotificationExpand,
                     CustomFocusMinutes = _customFocusMinutes,
-                    CustomBreakMinutes = _customBreakMinutes
+                    CustomBreakMinutes = _customBreakMinutes,
+                    IsPositionLocked = _isPositionLocked,
+                    CustomOffsetX = _customOffsetX,
+                    CustomOffsetY = _customOffsetY,
+                    RamAlertEnabled = _ramAlertEnabled,
+                    RamAlertThreshold = _ramAlertThreshold,
+                    ShowSystemHuds = _showSystemHuds,
+                    ShowIdleMetrics = _showIdleMetrics
                 };
                 File.WriteAllText(_settingsDataPath, JsonSerializer.Serialize(doc));
             }
@@ -1518,17 +2026,461 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 5. SYSTEM TICK TIMER (CAROUSEL ROTATION + CLIPBOARD + REMINDERS)
+        // 5. SYSTEM TICK, LIVE HARDWARE HUDs (VOL, BRIGHTNESS, BT, ETH, RAM)
         // ====================================================================
+        private void InitializeHardwareBaselines()
+        {
+            try
+            {
+                if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+                {
+                    _lastVolumePercent = vol;
+                    _lastVolumeMuted = muted;
+                    SyncVolumeSliderUI(vol, muted);
+                }
+
+                if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+                {
+                    _lastBrightnessPercent = br;
+                    SyncBrightnessSliderUI(br);
+                }
+
+                _lastCapsLockState = (GetKeyState(0x14) & 0x0001) != 0;
+                _capsLockInitialized = true;
+
+                var initialSnap = _metricsCollector.Collect();
+                _wasEthernetConnected = initialSnap.IsEthernetConnected;
+                _lastEthernetName = initialSnap.EthernetName;
+                ApplySystemMetricsSnapshot(initialSnap, allowAlerts: false);
+
+                _ = PollBluetoothDevicesAsync(allowAlert: false);
+            }
+            catch { }
+        }
+
+        private void SyncHardwareSlidersFromSystem()
+        {
+            if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+            {
+                _lastVolumePercent = vol;
+                _lastVolumeMuted = muted;
+                SyncVolumeSliderUI(vol, muted);
+            }
+            if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+            {
+                _lastBrightnessPercent = br;
+                SyncBrightnessSliderUI(br);
+            }
+        }
+
+        private void SyncVolumeSliderUI(int percent, bool muted)
+        {
+            if (SysVolumeSlider == null) return;
+            _suppressVolumeSlider = true;
+            SysVolumeSlider.Value = Math.Clamp(percent, 0, 100);
+            SysVolumeText.Text = muted ? "Mute" : $"{percent}%";
+            SysMuteIcon.Glyph = muted || percent == 0 ? "\uE74F" : (percent < 35 ? "\uE993" : (percent < 70 ? "\uE994" : "\uE767"));
+            SysMuteIcon.Foreground = new SolidColorBrush(muted
+                ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
+                : Windows.UI.Color.FromArgb(255, 56, 189, 248));
+            _suppressVolumeSlider = false;
+        }
+
+        private void SyncBrightnessSliderUI(int percent)
+        {
+            if (SysBrightnessSlider == null) return;
+            _suppressBrightnessSlider = true;
+            SysBrightnessSlider.Value = Math.Clamp(percent, 0, 100);
+            SysBrightnessText.Text = $"{percent}%";
+            _suppressBrightnessSlider = false;
+        }
+
+        private void HudPollTimer_Tick(object sender, object e)
+        {
+            if (!_showSystemHuds) return;
+
+            // 1. Poll Master Audio Volume & Mute
+            try
+            {
+                if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+                {
+                    if (_lastVolumePercent >= 0 && (vol != _lastVolumePercent || muted != _lastVolumeMuted))
+                    {
+                        _lastVolumePercent = vol;
+                        _lastVolumeMuted = muted;
+                        SyncVolumeSliderUI(vol, muted);
+                        if (!_isExpanded)
+                        {
+                            ShowOsdHud("Volume", vol, muted);
+                        }
+                    }
+                    else if (_lastVolumePercent < 0)
+                    {
+                        _lastVolumePercent = vol;
+                        _lastVolumeMuted = muted;
+                        SyncVolumeSliderUI(vol, muted);
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Poll Built-in LCD Brightness (< 1ms IOCTL)
+            try
+            {
+                if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+                {
+                    if (_lastBrightnessPercent >= 0 && br != _lastBrightnessPercent)
+                    {
+                        _lastBrightnessPercent = br;
+                        SyncBrightnessSliderUI(br);
+                        if (!_isExpanded)
+                        {
+                            ShowOsdHud("Brightness", br, false);
+                        }
+                    }
+                    else if (_lastBrightnessPercent < 0)
+                    {
+                        _lastBrightnessPercent = br;
+                        SyncBrightnessSliderUI(br);
+                    }
+                }
+            }
+            catch { }
+
+            // 3. Poll Caps Lock Toggle
+            try
+            {
+                bool caps = (GetKeyState(0x14) & 0x0001) != 0;
+                if (_capsLockInitialized && caps != _lastCapsLockState)
+                {
+                    _lastCapsLockState = caps;
+                    if (!_isExpanded)
+                    {
+                        ShowDeviceAlert(
+                            "Caps Lock",
+                            caps ? "ON" : "OFF",
+                            "\uE751",
+                            caps ? Windows.UI.Color.FromArgb(255, 251, 191, 36) : Windows.UI.Color.FromArgb(255, 148, 163, 184),
+                            "System",
+                            1800);
+                    }
+                }
+                else if (!_capsLockInitialized)
+                {
+                    _lastCapsLockState = caps;
+                    _capsLockInitialized = true;
+                }
+            }
+            catch { }
+        }
+
+        private void ShowOsdHud(string mode, int percent, bool isMuted)
+        {
+            _osdHudVersion++;
+            int ver = _osdHudVersion;
+            _activeOsdMode = mode;
+            _isOsdHudActive = true;
+
+            int clamped = Math.Clamp(percent, 0, 100);
+            if (mode == "Volume")
+            {
+                OsdHudLabel.Text = isMuted ? "Muted" : "Vol";
+                OsdHudIcon.Glyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
+                var col = isMuted ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 56, 189, 248);
+                OsdHudIcon.Foreground = new SolidColorBrush(col);
+                OsdHudBarFill.Background = new SolidColorBrush(col);
+                OsdHudBarFill.Width = isMuted ? 0 : Math.Round(88.0 * clamped / 100.0);
+                OsdHudValueText.Text = isMuted ? "0%" : $"{clamped}%";
+            }
+            else
+            {
+                OsdHudLabel.Text = "Bright";
+                OsdHudIcon.Glyph = "\uE706";
+                var col = Windows.UI.Color.FromArgb(255, 251, 191, 36);
+                OsdHudIcon.Foreground = new SolidColorBrush(col);
+                OsdHudBarFill.Background = new SolidColorBrush(col);
+                OsdHudBarFill.Width = Math.Round(88.0 * clamped / 100.0);
+                OsdHudValueText.Text = $"{clamped}%";
+            }
+
+            UpdateCollapsedState();
+
+            Task.Delay(2100).ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_osdHudVersion == ver)
+                    {
+                        _isOsdHudActive = false;
+                        UpdateCollapsedState();
+                    }
+                });
+            });
+        }
+
+        private void ShowDeviceAlert(string title, string subtitle, string glyph, Windows.UI.Color accent, string targetTab = "System", int durationMs = 3600)
+        {
+            _deviceAlertVersion++;
+            int ver = _deviceAlertVersion;
+            _isDeviceAlertActive = true;
+            _deviceAlertTargetTab = targetTab;
+
+            DeviceAlertIconBg.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(48, accent.R, accent.G, accent.B));
+            DeviceAlertIcon.Glyph = glyph;
+            DeviceAlertIcon.Foreground = new SolidColorBrush(accent);
+            DeviceAlertTitle.Text = title;
+            DeviceAlertSubtitle.Text = subtitle ?? "";
+            DeviceAlertSubtitle.Foreground = new SolidColorBrush(accent);
+
+            UpdateCollapsedState();
+
+            Task.Delay(durationMs).ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_deviceAlertVersion == ver)
+                    {
+                        _isDeviceAlertActive = false;
+                        UpdateCollapsedState();
+                    }
+                });
+            });
+        }
+
+        private void RefreshSystemMetricsUI()
+        {
+            var snap = _metricsCollector.Collect();
+            ApplySystemMetricsSnapshot(snap, allowAlerts: true);
+        }
+
+        private void ApplySystemMetricsSnapshot(SystemMetricsSnapshot snap, bool allowAlerts)
+        {
+            _latestCpuPercent = snap.CpuPercent;
+            _latestRamPercent = snap.RamPercent;
+
+            // Update System Panel Cards
+            if (SysCpuText != null)
+            {
+                SysCpuText.Text = $"{snap.CpuPercent}%";
+                SysCpuBar.Value = snap.CpuPercent;
+                SysUptimeText.Text = snap.Uptime.TotalDays >= 1
+                    ? $"Up {(int)snap.Uptime.TotalDays}d {snap.Uptime.Hours}h"
+                    : $"Up {snap.Uptime.Hours}h {snap.Uptime.Minutes}m";
+
+                SysRamPercentText.Text = $"{snap.RamPercent}%";
+                SysRamBar.Value = snap.RamPercent;
+                SysRamDetailText.Text = $"{snap.RamUsedGb:F1} / {snap.RamTotalGb:F1} GB";
+
+                bool ramCrit = snap.RamPercent >= 90;
+                bool ramWarn = snap.RamPercent >= _ramAlertThreshold;
+                var ramColor = ramCrit
+                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
+                    : (ramWarn ? Windows.UI.Color.FromArgb(255, 251, 191, 36) : Windows.UI.Color.FromArgb(255, 168, 85, 247));
+                SysRamBar.Foreground = new SolidColorBrush(ramColor);
+                SysRamIcon.Foreground = new SolidColorBrush(ramColor);
+                SysRamCard.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(ramWarn ? (byte)110 : (byte)38, ramColor.R, ramColor.G, ramColor.B));
+
+                SysNetDownText.Text = $"↓ {SystemMetricsCollector.FormatSpeed(snap.NetDownBytesPerSec)}";
+                SysNetUpText.Text = $"↑ {SystemMetricsCollector.FormatSpeed(snap.NetUpBytesPerSec)}";
+
+                // Wi-Fi & Ethernet Status Chips
+                SysWifiStatusText.Text = snap.IsWifiConnected
+                    ? (string.IsNullOrWhiteSpace(_lastWifiSsid) ? "Wi-Fi On" : _lastWifiSsid)
+                    : "Wi-Fi Off";
+                SysWifiIcon.Foreground = new SolidColorBrush(snap.IsWifiConnected
+                    ? Windows.UI.Color.FromArgb(255, 52, 211, 153)
+                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+
+                SysEthernetStatusText.Text = snap.IsEthernetConnected
+                    ? (snap.EthernetSpeedMbps > 0 ? $"Eth {snap.EthernetSpeedMbps}M" : "Ethernet On")
+                    : "Ethernet Off";
+                SysEthIcon.Foreground = new SolidColorBrush(snap.IsEthernetConnected
+                    ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+            }
+
+            // Update Idle Carousel Metrics Slide
+            if (MetricsSlideText != null)
+            {
+                MetricsSlideText.Text = $"RAM {snap.RamPercent}%";
+                MetricsSlideIcon.Foreground = new SolidColorBrush(snap.RamPercent >= 90
+                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
+                    : (snap.RamPercent >= _ramAlertThreshold
+                        ? Windows.UI.Color.FromArgb(255, 251, 191, 36)
+                        : Windows.UI.Color.FromArgb(255, 34, 211, 238)));
+            }
+
+            // High RAM Detection & Collapsed Alert
+            bool wasRamHigh = _isRamHigh;
+            _isRamHigh = snap.RamPercent >= _ramAlertThreshold;
+            if (_ramAlertEnabled && _isRamHigh && allowAlerts)
+            {
+                long now = Environment.TickCount64;
+                if (!wasRamHigh || (now - _lastHighRamAlertTick > 45000))
+                {
+                    _lastHighRamAlertTick = now;
+                    if (!_isExpanded)
+                    {
+                        bool critical = snap.RamPercent >= 90;
+                        ShowDeviceAlert(
+                            critical ? "RAM Critical" : "High RAM",
+                            $"{snap.RamPercent}% ({snap.RamUsedGb:F1} GB)",
+                            "\uE7BA",
+                            critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
+                            "System",
+                            4200);
+                    }
+                }
+            }
+            if (wasRamHigh != _isRamHigh)
+            {
+                UpdateCollapsedState();
+            }
+
+            // Ethernet Connect / Disconnect Detection
+            if (allowAlerts && _showSystemHuds && snap.IsEthernetConnected != _wasEthernetConnected)
+            {
+                string ethLabel = snap.IsEthernetConnected
+                    ? (snap.EthernetSpeedMbps > 0 ? $"{snap.EthernetSpeedMbps} Mbps" : "Connected")
+                    : "Disconnected";
+                if (!_isExpanded)
+                {
+                    ShowDeviceAlert(
+                        "Ethernet",
+                        ethLabel,
+                        "\uE839",
+                        snap.IsEthernetConnected
+                            ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                            : Windows.UI.Color.FromArgb(255, 248, 113, 113),
+                        "System",
+                        3600);
+                }
+            }
+            _wasEthernetConnected = snap.IsEthernetConnected;
+            _lastEthernetName = snap.EthernetName;
+        }
+
+        private async Task PollBluetoothDevicesAsync(bool allowAlert)
+        {
+            if (_bluetoothPollInFlight) return;
+            _bluetoothPollInFlight = true;
+            try
+            {
+                var currentList = await Task.Run(() => BluetoothMonitor.GetConnectedDeviceNames());
+                var currentSet = new HashSet<string>(currentList, StringComparer.OrdinalIgnoreCase);
+
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (SysBluetoothStatusText != null)
+                    {
+                        SysBluetoothStatusText.Text = currentList.Count == 0
+                            ? "BT Idle"
+                            : (currentList.Count == 1 ? currentList[0] : $"{currentList.Count} BT Devices");
+                        SysBtIcon.Foreground = new SolidColorBrush(currentList.Count > 0
+                            ? Windows.UI.Color.FromArgb(255, 129, 140, 248)
+                            : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                    }
+
+                    if (_bluetoothInitialized && allowAlert && _showSystemHuds && !_isExpanded)
+                    {
+                        var added = currentList.FirstOrDefault(d => !_connectedBluetoothDevices.Contains(d));
+                        if (!string.IsNullOrWhiteSpace(added))
+                        {
+                            ShowDeviceAlert("Bluetooth", $"{added}", "\uE702", Windows.UI.Color.FromArgb(255, 129, 140, 248), "System", 3800);
+                        }
+                        else
+                        {
+                            var removed = _connectedBluetoothDevices.FirstOrDefault(d => !currentSet.Contains(d));
+                            if (!string.IsNullOrWhiteSpace(removed))
+                            {
+                                ShowDeviceAlert("BT Disconnected", removed, "\uE702", Windows.UI.Color.FromArgb(255, 148, 163, 184), "System", 3200);
+                            }
+                        }
+                    }
+
+                    _connectedBluetoothDevices = currentSet;
+                    _bluetoothInitialized = true;
+                });
+            }
+            catch { }
+            finally
+            {
+                _bluetoothPollInFlight = false;
+            }
+        }
+
+        // --- Interactive System Panel Controls ---
+        private void SysVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            if (_suppressVolumeSlider) return;
+            int val = (int)Math.Round(e.NewValue);
+            if (AudioVolumeController.TrySetVolume(val))
+            {
+                _lastVolumePercent = val;
+                _lastVolumeMuted = false;
+                SysVolumeText.Text = $"{val}%";
+                SysMuteIcon.Glyph = val == 0 ? "\uE74F" : (val < 35 ? "\uE993" : (val < 70 ? "\uE994" : "\uE767"));
+                SysMuteIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+            }
+        }
+
+        private void SysMuteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            bool nextMute = !_lastVolumeMuted;
+            if (AudioVolumeController.TrySetMute(nextMute))
+            {
+                _lastVolumeMuted = nextMute;
+                SyncVolumeSliderUI(_lastVolumePercent < 0 ? 50 : _lastVolumePercent, nextMute);
+            }
+        }
+
+        private void SysBrightnessSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            if (_suppressBrightnessSlider) return;
+            int val = (int)Math.Round(e.NewValue);
+            if (BrightnessController.TrySetBrightness(_hwnd, val))
+            {
+                _lastBrightnessPercent = val;
+                SysBrightnessText.Text = $"{val}%";
+            }
+        }
+
+        private void QuickAction_TaskMgr_Click(object sender, RoutedEventArgs e)
+        {
+            try { Process.Start(new ProcessStartInfo("taskmgr.exe") { UseShellExecute = true }); } catch { }
+        }
+
+        private async void QuickAction_Sound_Click(object sender, RoutedEventArgs e)
+        {
+            try { await Launcher.LaunchUriAsync(new Uri("ms-settings:sound")); } catch { }
+        }
+
+        private async void QuickAction_Bluetooth_Click(object sender, RoutedEventArgs e)
+        {
+            try { await Launcher.LaunchUriAsync(new Uri("ms-settings:bluetooth")); } catch { }
+        }
+
+        private async void QuickAction_Network_Click(object sender, RoutedEventArgs e)
+        {
+            try { await Launcher.LaunchUriAsync(new Uri("ms-settings:network")); } catch { }
+        }
+
         private async void SystemTickTimer_Tick(object sender, object e)
         {
             CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
 
-            // Rotate collapsed idle carousel (Time -> Oladizz -> Battery %) every 3 seconds
+            // Collect live CPU, RAM, Network & Ethernet metrics every second
+            RefreshSystemMetricsUI();
+
+            // Rotate collapsed idle carousel (Time -> Oladizz -> RAM -> Battery %) every 3 seconds
             _idleTickCounter++;
             if (_idleTickCounter % 3 == 0)
             {
                 AdvanceIdleCarousel();
+            }
+            if (_idleTickCounter % 2 == 0)
+            {
+                _ = PollBluetoothDevicesAsync(allowAlert: true);
             }
             if (_idleTickCounter % 5 == 0)
             {
@@ -1943,12 +2895,13 @@ namespace IslandOS.UI
             {
                 var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
                 bool connected = profile != null &&
+                                 profile.IsWlanConnectionProfile &&
                                  profile.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None;
 
                 string ssid = "";
                 if (connected && profile != null)
                 {
-                    if (profile.IsWlanConnectionProfile && profile.WlanConnectionProfileDetails != null)
+                    if (profile.WlanConnectionProfileDetails != null)
                     {
                         ssid = profile.WlanConnectionProfileDetails.GetConnectedSsid();
                     }
@@ -1959,37 +2912,24 @@ namespace IslandOS.UI
                 }
 
                 bool newlyConnected = connected && (!_wasWifiConnected || (!string.IsNullOrWhiteSpace(ssid) && ssid != _lastWifiSsid));
+                bool newlyDisconnected = !connected && _wasWifiConnected;
+
                 _wasWifiConnected = connected;
                 if (connected) _lastWifiSsid = ssid;
 
-                if (allowAlert && newlyConnected)
+                if (allowAlert && _showSystemHuds && !_isExpanded)
                 {
-                    TriggerWifiPillAlert(ssid);
+                    if (newlyConnected)
+                    {
+                        ShowDeviceAlert("Wi-Fi", string.IsNullOrWhiteSpace(ssid) ? "Connected" : ssid, "\uE701", Windows.UI.Color.FromArgb(255, 52, 211, 153), "System", 3600);
+                    }
+                    else if (newlyDisconnected)
+                    {
+                        ShowDeviceAlert("Wi-Fi", "Disconnected", "\uE701", Windows.UI.Color.FromArgb(255, 248, 113, 113), "System", 3200);
+                    }
                 }
             }
             catch { }
-        }
-
-        private void TriggerWifiPillAlert(string ssid)
-        {
-            _wifiAlertVersion++;
-            int ver = _wifiAlertVersion;
-            _isWifiAlertActive = true;
-            WifiStateLabel.Text = "Wi-Fi";
-            WifiSsidText.Text = string.IsNullOrWhiteSpace(ssid) ? "Connected" : ssid;
-            UpdateCollapsedState();
-
-            Task.Delay(4000).ContinueWith(_ =>
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_wifiAlertVersion == ver)
-                    {
-                        _isWifiAlertActive = false;
-                        UpdateCollapsedState();
-                    }
-                });
-            });
         }
 
         // ====================================================================
@@ -2479,6 +3419,54 @@ namespace IslandOS.UI
                     }
                 }
             }
+        }
+
+        private async void ClipboardItem_DragStarting(UIElement sender, DragStartingEventArgs args)
+        {
+            if (sender is FrameworkElement fe && fe.Tag is string id)
+            {
+                var item = _allClipboardItems.FirstOrDefault(c => c.Id == id);
+                if (item == null)
+                {
+                    args.Cancel = true;
+                    return;
+                }
+
+                _isDraggingFromShelf = true;
+                args.Data.RequestedOperation = DataPackageOperation.Copy;
+
+                if (item.IsImage && !string.IsNullOrWhiteSpace(item.ImagePath) && File.Exists(item.ImagePath))
+                {
+                    var deferral = args.GetDeferral();
+                    try
+                    {
+                        var storageFile = await StorageFile.GetFileFromPathAsync(item.ImagePath);
+                        args.Data.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
+                        args.Data.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(storageFile));
+                    }
+                    catch { }
+                    finally
+                    {
+                        deferral.Complete();
+                    }
+                }
+                else
+                {
+                    string text = item.Text ?? "";
+                    args.Data.SetText(text);
+                    if (Uri.TryCreate(text.Trim(), UriKind.Absolute, out Uri uri) &&
+                        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+                    {
+                        try { args.Data.SetWebLink(uri); } catch { }
+                    }
+                }
+            }
+        }
+
+        private void ClipboardItem_DropCompleted(UIElement sender, DropCompletedEventArgs args)
+        {
+            _isDraggingFromShelf = false;
+            _lastExpandTick = Environment.TickCount64;
         }
 
         private void ToggleMaskClipboard_Click(object sender, RoutedEventArgs e)
@@ -3406,6 +4394,13 @@ namespace IslandOS.UI
         public bool AutoNotification { get; set; } = true;
         public int CustomFocusMinutes { get; set; } = 25;
         public int CustomBreakMinutes { get; set; } = 5;
+        public bool IsPositionLocked { get; set; } = true;
+        public double CustomOffsetX { get; set; } = 0;
+        public double CustomOffsetY { get; set; } = 8;
+        public bool RamAlertEnabled { get; set; } = true;
+        public int RamAlertThreshold { get; set; } = 80;
+        public bool ShowSystemHuds { get; set; } = true;
+        public bool ShowIdleMetrics { get; set; } = true;
     }
 
     public class PersistedTaskItem

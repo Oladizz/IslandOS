@@ -26,6 +26,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+SetupIconFile=IslandOS.UI\Assets\IslandOS.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=force
 

@@ -9,7 +9,7 @@
     <!-- The window is a fixed-size transparent canvas clipped by a window region.
          Only RootBorder/RootGrid sizes animate (no per-frame window resize = smooth on low-end PCs). -->
     <Grid x:Name="RootLayout"
-          Background="#0B0C10"
+          Background="#000000"
           PointerEntered="Island_PointerEntered"
           PointerExited="Island_PointerExited"
           AllowDrop="True"
@@ -17,23 +17,25 @@
         <!-- SYSTEM TRAY ICON -->
         <tb:TaskbarIcon x:Name="TrayIcon"
                         ToolTipText="IslandOS"
-                        IconSource="/Assets/Square44x44Logo.scale-200.png"
+                        IconSource="Assets/IslandOS.ico"
                         LeftClickCommand="{x:Bind ShowWindowCommand}">
             <tb:TaskbarIcon.ContextFlyout>
                 <MenuFlyout>
                     <MenuFlyoutItem Text="Show / Toggle Island" Click="ShowIsland_Click"/>
+                    <MenuFlyoutItem Text="Reset Position to Center" Click="ResetPosition_Click"/>
+                    <MenuFlyoutSeparator/>
                     <MenuFlyoutItem Text="Exit" Click="ExitApp_Click"/>
                 </MenuFlyout>
             </tb:TaskbarIcon.ContextFlyout>
         </tb:TaskbarIcon>
 
-        <!-- MAIN DYNAMIC ISLAND PILL / SHELL (visual only) -->
+        <!-- MAIN DYNAMIC ISLAND PILL / SHELL (pitch black, zero border) -->
         <Border x:Name="RootBorder"
-                Width="134"
+                Width="138"
                 Height="42"
-                Background="#0B0C10"
-                BorderBrush="#40FFFFFF"
-                BorderThickness="1.5"
+                Background="#000000"
+                BorderBrush="Transparent"
+                BorderThickness="0"
                 CornerRadius="21"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
@@ -43,24 +45,30 @@
             </Border.RenderTransform>
         </Border>
 
-            <Grid x:Name="RootGrid" Width="134" Height="42" HorizontalAlignment="Center" VerticalAlignment="Top">
+            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="21" HorizontalAlignment="Center" VerticalAlignment="Top">
 
-                <!-- 1. COLLAPSED COMPACT PILL STATE -->
+                <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
                       Height="40"
                       Padding="14,0"
                       VerticalAlignment="Center"
                       HorizontalAlignment="Stretch"
                       Background="Transparent"
-                      PointerPressed="CollapsedContent_PointerPressed">
+                      PointerPressed="CollapsedContent_PointerPressed"
+                      PointerMoved="IslandDrag_PointerMoved"
+                      PointerReleased="IslandDrag_PointerReleased"
+                      PointerWheelChanged="CollapsedContent_PointerWheelChanged">
+                    <Grid.RenderTransform>
+                        <TranslateTransform x:Name="CollapsedContentTransform" X="0" Y="0"/>
+                    </Grid.RenderTransform>
 
-                    <!-- Default Idle State: rotating carousel (Time -> Oladizz -> Battery) -->
+                    <!-- Default Idle State: rotating carousel (Time -> Oladizz -> Metrics -> Battery) -->
                     <StackPanel x:Name="CollapsedDefaultState"
                                 Orientation="Horizontal"
-                                Spacing="8"
+                                Spacing="7"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center">
-                        <Grid x:Name="IdleCarousel" Width="86" Height="26" VerticalAlignment="Center">
+                        <Grid x:Name="IdleCarousel" Width="96" Height="26" VerticalAlignment="Center">
                             <!-- Slide 1: Time -->
                             <StackPanel x:Name="TimeSlide" Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
@@ -96,17 +104,33 @@
                                 </TextBlock.Foreground>
                             </TextBlock>
 
-                            <!-- Slide 3: Battery % (only shown on devices with a real battery) -->
+                            <!-- Slide 3: Live RAM / CPU Metric -->
+                            <StackPanel x:Name="MetricsSlide" Orientation="Horizontal" Spacing="5" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
+                                <FontIcon x:Name="MetricsSlideIcon" Glyph="&#xE9D9;" FontSize="13" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="MetricsSlideText" Text="RAM 0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13.5" VerticalAlignment="Center"/>
+                            </StackPanel>
+
+                            <!-- Slide 4: Battery % -->
                             <StackPanel x:Name="BatterySlide" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
                                 <FontIcon x:Name="BatterySlideIcon" Glyph="&#xE83F;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="BatterySlideText" Text="--%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="15" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Grid>
-                        <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" BorderBrush="#66F59E0B" BorderThickness="1" CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
+
+                        <!-- Persistent High RAM Warning Pill Badge -->
+                        <Border x:Name="CollapsedRamIndicator" Visibility="Collapsed" Background="#33EF4444" CornerRadius="9" Padding="6,1" VerticalAlignment="Center" PointerPressed="CollapsedRamIndicator_PointerPressed">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon x:Name="CollapsedRamIcon" Glyph="&#xE7BA;" FontSize="10" Foreground="#F87171" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CollapsedRamText" Text="RAM 85%" Foreground="#FCA5A5" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
                             <TextBlock x:Name="CollapsedPomodoroText" Text="25:00" Foreground="#FBBF24" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         </Border>
-                        <Border x:Name="CollapsedTaskIndicator" Visibility="Collapsed" Background="#33A855F7" BorderBrush="#66A855F7" BorderThickness="1" CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
+                        <Border x:Name="CollapsedTaskIndicator" Visibility="Collapsed" Background="#33A855F7" CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal" Spacing="4">
                                 <FontIcon Glyph="&#xE73A;" FontSize="10" Foreground="#C084FC" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="CollapsedTaskCount" Text="0" Foreground="#E9D5FF" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -114,8 +138,24 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- Wi-Fi Connected State (Exclusive, Centered) -->
-                    <StackPanel x:Name="CollapsedWifi"
+                    <!-- Interactive Volume / Brightness OSD HUD (Exclusive, Centered) -->
+                    <StackPanel x:Name="CollapsedOsdHud"
+                                Orientation="Horizontal"
+                                Spacing="9"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Visibility="Collapsed"
+                                Opacity="0">
+                        <FontIcon x:Name="OsdHudIcon" Glyph="&#xE767;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="OsdHudLabel" Text="Volume" Foreground="#CBD5E1" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Border x:Name="OsdHudBarTrack" Width="88" Height="7" CornerRadius="3.5" Background="#26FFFFFF" VerticalAlignment="Center" PointerPressed="OsdHudBar_PointerPressed">
+                            <Border x:Name="OsdHudBarFill" Width="44" Height="7" CornerRadius="3.5" Background="#38BDF8" HorizontalAlignment="Left"/>
+                        </Border>
+                        <TextBlock x:Name="OsdHudValueText" Text="50%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" Width="34" TextAlignment="Right" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Unified System Alert Pill: Wi-Fi / Ethernet / Bluetooth / High RAM / Caps Lock -->
+                    <StackPanel x:Name="CollapsedDeviceAlert"
                                 Orientation="Horizontal"
                                 Spacing="8"
                                 HorizontalAlignment="Center"
@@ -123,11 +163,11 @@
                                 Visibility="Collapsed"
                                 Opacity="0">
                         <Grid Width="24" Height="24" VerticalAlignment="Center">
-                            <Ellipse Fill="#2610B981" Stroke="#5510B981" StrokeThickness="1"/>
-                            <FontIcon x:Name="WifiIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Ellipse x:Name="DeviceAlertIconBg" Fill="#2610B981"/>
+                            <FontIcon x:Name="DeviceAlertIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Grid>
-                        <TextBlock x:Name="WifiStateLabel" Text="Connected" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="WifiSsidText" Text="" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="Bold" MaxWidth="110" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="DeviceAlertTitle" Text="Connected" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="DeviceAlertSubtitle" Text="" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" MaxWidth="135" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                     </StackPanel>
 
                     <!-- Battery State (Strictly Exclusive, Centered) -->
@@ -152,9 +192,9 @@
                                 Opacity="0"
                                 Visibility="Collapsed">
                         <Grid Width="28" Height="28" VerticalAlignment="Center">
-                            <Ellipse Width="28" Height="28" Fill="#18181B" Stroke="#4D1DB954" StrokeThickness="1.5"/>
+                            <Ellipse Width="28" Height="28" Fill="#111114"/>
                             <FontIcon Glyph="&#xE189;" FontSize="13" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            <Ellipse x:Name="CollapsedAlbumArtEllipse" Width="28" Height="28" Stroke="#661DB954" StrokeThickness="1.5" Visibility="Collapsed">
+                            <Ellipse x:Name="CollapsedAlbumArtEllipse" Width="28" Height="28" Visibility="Collapsed">
                                 <Ellipse.Fill>
                                     <ImageBrush x:Name="CollapsedAlbumArtBrush" Stretch="UniformToFill"/>
                                 </Ellipse.Fill>
@@ -214,65 +254,85 @@
 
                 <!-- 3. EXPANDED DASHBOARD CONTENT -->
                 <Grid x:Name="ExpandedContent" Margin="20,14,20,18" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Top">
+                    <Grid.RenderTransform>
+                        <TranslateTransform x:Name="ExpandedContentTransform" X="0" Y="0"/>
+                    </Grid.RenderTransform>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <!-- TOP NAVIGATION BAR (Colorful Icons + Hover-to-Switch Support) -->
-                    <Grid x:Name="TopNav" Grid.Row="0" HorizontalAlignment="Stretch" Margin="0,0,0,6">
+                    <!-- TOP NAVIGATION BAR (Colorful Icons + Hover-to-Switch + Drag-to-Move when unlocked) -->
+                    <Grid x:Name="TopNav" Grid.Row="0" HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                          Background="Transparent"
+                          PointerPressed="TopNav_PointerPressed"
+                          PointerMoved="IslandDrag_PointerMoved"
+                          PointerReleased="IslandDrag_PointerReleased">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
                         <!-- Left Module Tabs -->
-                        <StackPanel x:Name="NavStack" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Spacing="6">
-                            <Border x:Name="SpotifyTab" Background="#291DB954" BorderBrush="#551DB954" BorderThickness="1" CornerRadius="16" Padding="12,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Media">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                        <StackPanel x:Name="NavStack" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Spacing="5">
+                            <Border x:Name="SpotifyTab" Background="#291DB954" BorderBrush="#551DB954" BorderThickness="1" CornerRadius="16" Padding="11,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Media">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE189;" FontSize="15" Foreground="#1DB954" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="SpotifyTabText" Text="Spotify" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Visible"/>
+                                    <TextBlock x:Name="SpotifyTabText" Text="Media" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Visible"/>
                                 </StackPanel>
                             </Border>
 
-                            <Border x:Name="CalendarTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="10,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Calendar">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border x:Name="SystemTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="System">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon Glyph="&#xE9D9;" FontSize="15" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="SystemTabText" Text="System" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="CalendarTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Calendar">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE787;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="CalendarTabText" Text="Calendar" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="CalendarTabText" Text="Calendar" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
 
-                            <Border x:Name="TasksTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="10,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Tasks">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border x:Name="TasksTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Tasks">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE73A;" FontSize="15" Foreground="#A855F7" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="TasksTabText" Text="Tasks" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="TasksTabText" Text="Tasks" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
 
-                            <Border x:Name="ClipboardTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="10,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Clipboard">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border x:Name="ClipboardTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Clipboard">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE8C8;" FontSize="15" Foreground="#06B6D4" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="ClipboardTabText" Text="Clipboard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="ClipboardTabText" Text="Clipboard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
 
-                            <Border x:Name="ShelfTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="10,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Shelf">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border x:Name="ShelfTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Shelf">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE8F1;" FontSize="15" Foreground="#EC4899" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="ShelfTabText" Text="Shelf" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="ShelfTabText" Text="Shelf" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
 
-                            <Border x:Name="PomodoroTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="10,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Pomodoro">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border x:Name="PomodoroTab" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" PointerPressed="Tab_PointerPressed" PointerEntered="Tab_PointerEntered" Tag="Pomodoro">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE916;" FontSize="15" Foreground="#F59E0B" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="PomodoroTabText" Text="Focus" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="PomodoroTabText" Text="Focus" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
 
-                        <!-- Right Utility Buttons (Settings & Collapse) -->
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0,0,0">
+                        <!-- Right Utility Buttons (Unlocked Drag Badge, Settings & Collapse) -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,0,0">
+                            <Button x:Name="DragUnlockBadge" Click="QuickLockPosition_Click" Visibility="Collapsed" Background="#26F59E0B" BorderThickness="0" CornerRadius="12" Height="26" Padding="8,0" ToolTipService.ToolTip="Position unlocked — drag bar to move, click to lock">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon Glyph="&#xE785;" FontSize="11" Foreground="#FBBF24"/>
+                                    <TextBlock Text="Move" Foreground="#FDE68A" FontSize="11" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="SettingsButton" Click="SettingsButton_Click" PointerEntered="SettingsButton_PointerEntered" Background="Transparent" BorderThickness="0" CornerRadius="14" Width="30" Height="30" Padding="0" ToolTipService.ToolTip="Settings">
                                 <FontIcon x:Name="SettingsIcon" Glyph="&#xE713;" FontSize="15" Foreground="#818CF8"/>
                             </Button>
@@ -542,7 +602,13 @@
                                 </ListView.ItemContainerStyle>
                                 <ListView.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Height="44" Background="#111C24" BorderBrush="#2606B6D4" BorderThickness="1" CornerRadius="14" Padding="10,0" PointerPressed="ClipboardItem_PointerPressed" Tag="{Binding Id}">
+                                        <Border Height="44" Background="#0D1217" BorderBrush="#2206B6D4" BorderThickness="1" CornerRadius="14" Padding="10,0"
+                                                CanDrag="True"
+                                                DragStarting="ClipboardItem_DragStarting"
+                                                DropCompleted="ClipboardItem_DropCompleted"
+                                                PointerPressed="ClipboardItem_PointerPressed"
+                                                ToolTipService.ToolTip="Click to copy • Drag out into any app"
+                                                Tag="{Binding Id}">
                                             <Grid VerticalAlignment="Center">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
@@ -704,51 +770,255 @@
                             </Grid>
                         </StackPanel>
 
-                        <!-- 7. SETTINGS PANEL -->
-                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="10">
+                        <!-- 7. SYSTEM & LIVE METRICS PANEL (Interactive) -->
+                        <StackPanel x:Name="SystemPanel" Visibility="Collapsed" Spacing="10">
+                            <!-- Live Metrics Row: CPU, RAM, Network -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- CPU Card -->
+                                <Border Grid.Column="0" Background="#0C0D10" BorderBrush="#2622D3EE" BorderThickness="1" CornerRadius="14" Padding="11,9">
+                                    <StackPanel Spacing="5">
+                                        <Grid>
+                                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                <FontIcon Glyph="&#xE950;" FontSize="12" Foreground="#22D3EE"/>
+                                                <TextBlock Text="CPU" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="SysCpuText" Text="0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="Bold" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <ProgressBar x:Name="SysCpuBar" Minimum="0" Maximum="100" Value="0" Height="5" CornerRadius="2.5" Foreground="#22D3EE" Background="#1AFFFFFF"/>
+                                        <TextBlock x:Name="SysUptimeText" Text="Up 0h 0m" Foreground="#64748B" FontSize="10.5"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- RAM Card -->
+                                <Border x:Name="SysRamCard" Grid.Column="1" Background="#0C0D10" BorderBrush="#26A855F7" BorderThickness="1" CornerRadius="14" Padding="11,9">
+                                    <StackPanel Spacing="5">
+                                        <Grid>
+                                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                <FontIcon x:Name="SysRamIcon" Glyph="&#xE964;" FontSize="12" Foreground="#A855F7"/>
+                                                <TextBlock Text="RAM" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="SysRamPercentText" Text="0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="Bold" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <ProgressBar x:Name="SysRamBar" Minimum="0" Maximum="100" Value="0" Height="5" CornerRadius="2.5" Foreground="#A855F7" Background="#1AFFFFFF"/>
+                                        <TextBlock x:Name="SysRamDetailText" Text="0.0 / 0.0 GB" Foreground="#64748B" FontSize="10.5"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Network Throughput Card -->
+                                <Border Grid.Column="2" Background="#0C0D10" BorderBrush="#2610B981" BorderThickness="1" CornerRadius="14" Padding="11,9">
+                                    <StackPanel Spacing="4">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon Glyph="&#xE774;" FontSize="12" Foreground="#10B981"/>
+                                            <TextBlock Text="NETWORK" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="SysNetDownText" Text="↓ 0 KB/s" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold"/>
+                                        <TextBlock x:Name="SysNetUpText" Text="↑ 0 KB/s" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Interactive Volume & Brightness Controls -->
+                            <Border Background="#0C0D10" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="12,8">
+                                <StackPanel Spacing="6">
+                                    <!-- Volume Slider -->
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="38"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="SysMuteBtn" Click="SysMuteBtn_Click" Background="#18FFFFFF" BorderThickness="0" CornerRadius="10" Width="30" Height="28" Padding="0" ToolTipService.ToolTip="Mute / Unmute">
+                                            <FontIcon x:Name="SysMuteIcon" Glyph="&#xE767;" FontSize="13" Foreground="#38BDF8"/>
+                                        </Button>
+                                        <Slider x:Name="SysVolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="SysVolumeSlider_ValueChanged"/>
+                                        <TextBlock x:Name="SysVolumeText" Grid.Column="2" Text="50%" Foreground="#E2E8F0" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" TextAlignment="Right"/>
+                                    </Grid>
+
+                                    <!-- Brightness Slider -->
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="38"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="#18FFFFFF" CornerRadius="10" Width="30" Height="28">
+                                            <FontIcon Glyph="&#xE706;" FontSize="13" Foreground="#FBBF24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <Slider x:Name="SysBrightnessSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="80" VerticalAlignment="Center" ValueChanged="SysBrightnessSlider_ValueChanged"/>
+                                        <TextBlock x:Name="SysBrightnessText" Grid.Column="2" Text="80%" Foreground="#E2E8F0" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" TextAlignment="Right"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Connectivity Status Chips: Wi-Fi, Ethernet, Bluetooth -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <Border Grid.Column="0" Background="#0C0D10" BorderBrush="#2210B981" BorderThickness="1" CornerRadius="12" Padding="9,6">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon x:Name="SysWifiIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="SysWifiStatusText" Text="Wi-Fi Off" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Grid.Column="1" Background="#0C0D10" BorderBrush="#2238BDF8" BorderThickness="1" CornerRadius="12" Padding="9,6">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon x:Name="SysEthIcon" Glyph="&#xE839;" FontSize="12" Foreground="#64748B" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="SysEthernetStatusText" Text="Ethernet Off" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Grid.Column="2" Background="#0C0D10" BorderBrush="#22818CF8" BorderThickness="1" CornerRadius="12" Padding="9,6">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon x:Name="SysBtIcon" Glyph="&#xE702;" FontSize="12" Foreground="#818CF8" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="SysBluetoothStatusText" Text="BT Idle" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Quick System Actions -->
+                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                <Button Click="QuickAction_TaskMgr_Click" Background="#14161D" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="11.5" Foreground="#E2E8F0" Content="Task Manager"/>
+                                <Button Click="QuickAction_Sound_Click" Background="#14161D" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="11.5" Foreground="#E2E8F0" Content="Sound"/>
+                                <Button Click="QuickAction_Bluetooth_Click" Background="#14161D" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="11.5" Foreground="#E2E8F0" Content="Bluetooth"/>
+                                <Button Click="QuickAction_Network_Click" Background="#14161D" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="11.5" Foreground="#E2E8F0" Content="Network"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 8. SETTINGS PANEL -->
+                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="8">
                             <TextBlock Text="Island Settings" Foreground="#818CF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="Bold"/>
 
-                            <Border Background="#131624" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="Switch Tabs on Icon Hover" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="Switch between modules automatically just by hovering over top icons" Foreground="#94A3B8" FontSize="11.5"/>
-                                    </StackPanel>
-                                    <ToggleSwitch x:Name="SwitchTabsOnHoverToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="SwitchTabsOnHoverToggle_Toggled" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
+                            <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Spacing="8" Padding="0,0,2,0">
+                                    <!-- Position Drag & Lock -->
+                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,9">
+                                        <StackPanel Spacing="8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Lock Island Position" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Unlock to drag the island anywhere on screen, then lock it in place" Foreground="#94A3B8" FontSize="11.5"/>
+                                                </StackPanel>
+                                                <ToggleSwitch x:Name="LockPositionToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="LockPositionToggle_Toggled" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock x:Name="PositionCoordsText" Text="Anchored: Top Center" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center"/>
+                                                <Button Click="ResetPosition_Click" Content="Reset to Top Center" Background="#1A1D29" Foreground="#C7D2FE" BorderThickness="0" CornerRadius="9" Height="26" Padding="10,0" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
 
-                            <Border Background="#131624" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="Expand Island on Click" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="Click pill to open instead of hover (click ✕ or outside to close)" Foreground="#94A3B8" FontSize="11.5"/>
-                                    </StackPanel>
-                                    <ToggleSwitch x:Name="ExpandOnClickToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="ExpandOnClickToggle_Toggled" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
+                                    <!-- High RAM Alert Threshold -->
+                                    <Border Background="#0C0D12" BorderBrush="#26EF4444" BorderThickness="1" CornerRadius="14" Padding="14,9">
+                                        <StackPanel Spacing="8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="High RAM Alert in Collapsed View" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                    <TextBlock x:Name="RamThresholdSubtext" Text="Warn in collapsed pill when RAM usage reaches 80%" Foreground="#94A3B8" FontSize="11.5"/>
+                                                </StackPanel>
+                                                <ToggleSwitch x:Name="RamAlertToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="RamAlertToggle_Toggled" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="Threshold:" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                <Button x:Name="RamThresh75Btn" Click="RamThreshold_Click" Tag="75" Content="75%" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11"/>
+                                                <Button x:Name="RamThresh80Btn" Click="RamThreshold_Click" Tag="80" Content="80%" Background="#33EF4444" Foreground="#FCA5A5" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" FontWeight="Bold"/>
+                                                <Button x:Name="RamThresh85Btn" Click="RamThreshold_Click" Tag="85" Content="85%" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11"/>
+                                                <Button x:Name="RamThresh90Btn" Click="RamThreshold_Click" Tag="90" Content="90%" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
 
-                            <Border Background="#131624" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="Auto-Expand on Notifications" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="Briefly expand island to show incoming notifications then contract" Foreground="#94A3B8" FontSize="11.5"/>
-                                    </StackPanel>
-                                    <ToggleSwitch x:Name="AutoNotificationToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="AutoNotificationToggle_Toggled" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
+                                    <!-- Live System HUDs -->
+                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="Collapsed System HUDs" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Show Volume, Brightness, Bluetooth, Ethernet &amp; Caps Lock in pill" Foreground="#94A3B8" FontSize="11.5"/>
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="SystemHudsToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="SystemHudsToggle_Toggled" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Live Metrics in Idle Carousel -->
+                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="Live RAM/CPU in Idle Carousel" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Cycle live RAM &amp; CPU stats alongside Time and Battery" Foreground="#94A3B8" FontSize="11.5"/>
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="IdleMetricsToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="IdleMetricsToggle_Toggled" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="Switch Tabs on Icon Hover" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Switch between modules automatically just by hovering over top icons" Foreground="#94A3B8" FontSize="11.5"/>
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="SwitchTabsOnHoverToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="SwitchTabsOnHoverToggle_Toggled" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="Expand Island on Click" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Click pill to open instead of hover (click ✕ or outside to close)" Foreground="#94A3B8" FontSize="11.5"/>
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="ExpandOnClickToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="ExpandOnClickToggle_Toggled" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="Auto-Expand on Notifications" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Briefly expand island to show incoming notifications then contract" Foreground="#94A3B8" FontSize="11.5"/>
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="AutoNotificationToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="AutoNotificationToggle_Toggled" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
                         </StackPanel>
 
                     </Grid>
