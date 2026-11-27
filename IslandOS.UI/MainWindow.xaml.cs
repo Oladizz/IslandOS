@@ -1325,7 +1325,7 @@ namespace IslandOS.UI
             {
                 int dx = pt.X - _dragStartCursor.X;
                 int dy = pt.Y - _dragStartCursor.Y;
-                _dragMovedDistance = Math.Max(_dragMovedDistance, Math.Hypot(dx, dy));
+                _dragMovedDistance = Math.Max(_dragMovedDistance, Math.Sqrt(dx * dx + dy * dy));
 
                 if (_dragMovedDistance > 3)
                 {
