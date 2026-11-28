@@ -2745,9 +2745,10 @@ namespace IslandOS.UI
                     CollapsedAlbumArtBrush.ImageSource = bmp2;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Visible;
 
+                    bool isDedicatedMusic = IsDedicatedMusicApp(session.SourceAppUserModelId, appName);
                     try
                     {
-                        if (!string.IsNullOrEmpty(_mediaArtDir) && title != "Unknown Track")
+                        if (isDedicatedMusic && !string.IsNullOrEmpty(_mediaArtDir) && title != "Unknown Track")
                         {
                             Directory.CreateDirectory(_mediaArtDir);
                             string safeHash = Math.Abs(trackKey.GetHashCode()).ToString("X8");
@@ -2767,7 +2768,7 @@ namespace IslandOS.UI
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
                 }
 
-                if (_isMediaActive && title != "Unknown Track")
+                if (_isMediaActive && title != "Unknown Track" && IsDedicatedMusicApp(session.SourceAppUserModelId, appName))
                 {
                     RecordMediaHistory(title, artist, appName, cachedThumbPath);
                 }
@@ -2778,13 +2779,52 @@ namespace IslandOS.UI
             }
         }
 
+        private bool IsDedicatedMusicApp(string appId, string friendlyName)
+        {
+            string idLower = (appId ?? "").ToLowerInvariant();
+            string nameLower = (friendlyName ?? "").ToLowerInvariant();
+
+            // Explicitly exclude web browsers so random X/Facebook/Instagram/website audio never enters history
+            if (idLower.Contains("chrome") || idLower.Contains("msedge") || idLower.Contains("firefox") ||
+                idLower.Contains("brave") || idLower.Contains("opera") || idLower.Contains("vivaldi") ||
+                idLower.Contains("waterfox") || idLower.Contains("arc.exe") ||
+                nameLower == "chrome" || nameLower == "edge" || nameLower == "firefox" || nameLower == "brave")
+            {
+                return false;
+            }
+
+            // Whitelist dedicated music players
+            return nameLower == "spotify" ||
+                   nameLower == "apple music" ||
+                   nameLower == "youtube music" ||
+                   nameLower == "vlc" ||
+                   nameLower == "foobar2000" ||
+                   nameLower == "tidal" ||
+                   nameLower == "deezer" ||
+                   nameLower == "amazon music" ||
+                   nameLower == "musicbee" ||
+                   nameLower == "aimp" ||
+                   nameLower == "winamp" ||
+                   nameLower == "media player" ||
+                   idLower.Contains("spotify") ||
+                   idLower.Contains("applemusic") ||
+                   idLower.Contains("itunes") ||
+                   idLower.Contains("zunemusic") ||
+                   idLower.Contains("tidal") ||
+                   idLower.Contains("deezer") ||
+                   idLower.Contains("amazonmusic") ||
+                   idLower.Contains("musicbee") ||
+                   idLower.Contains("foobar") ||
+                   idLower.Contains("vlc");
+        }
+
         private string GetFriendlyMediaAppName(string appId)
         {
-            if (string.IsNullOrWhiteSpace(appId)) return _preferredMusicApp;
+            if (string.IsNullOrWhiteSpace(appId)) return "Media";
             string lower = appId.ToLowerInvariant();
             if (lower.Contains("spotify")) return "Spotify";
             if (lower.Contains("applemusic") || lower.Contains("itunes") || lower.Contains("music.ui")) return "Apple Music";
-            if (lower.Contains("youtube")) return "YouTube Music";
+            if (lower.Contains("youtubemusic") || lower.Contains("youtube music")) return "YouTube Music";
             if (lower.Contains("chrome")) return "Chrome";
             if (lower.Contains("msedge") || lower.Contains("edge")) return "Edge";
             if (lower.Contains("firefox")) return "Firefox";
@@ -2793,6 +2833,9 @@ namespace IslandOS.UI
             if (lower.Contains("foobar")) return "foobar2000";
             if (lower.Contains("tidal")) return "TIDAL";
             if (lower.Contains("deezer")) return "Deezer";
+            if (lower.Contains("amazonmusic")) return "Amazon Music";
+            if (lower.Contains("musicbee")) return "MusicBee";
+            if (lower.Contains("zunemusic")) return "Media Player";
             int bang = appId.IndexOf('!');
             string clean = bang > 0 ? appId.Substring(0, bang) : appId;
             clean = Path.GetFileNameWithoutExtension(clean);
@@ -2809,7 +2852,7 @@ namespace IslandOS.UI
                     if (items != null)
                     {
                         _mediaHistory.Clear();
-                        _mediaHistory.AddRange(items.Take(8));
+                        _mediaHistory.AddRange(items.Where(i => IsDedicatedMusicApp("", i.AppName)).Take(8));
                     }
                 }
             }
@@ -3177,12 +3220,32 @@ namespace IslandOS.UI
             {
                 if (_currentSession != null)
                 {
-                    await _currentSession.TryTogglePlayPauseAsync();
+                    var pb = _currentSession.GetPlaybackInfo();
+                    bool isPlaying = pb?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                    string appName = GetFriendlyMediaAppName(_currentSession.SourceAppUserModelId);
+                    bool isMusicApp = IsDedicatedMusicApp(_currentSession.SourceAppUserModelId, appName);
+
+                    // If something is actively playing (even a browser video), allow pausing it.
+                    // If it's a dedicated music app (playing or paused), toggle play/pause normally.
+                    if (isPlaying || isMusicApp)
+                    {
+                        await _currentSession.TryTogglePlayPauseAsync();
+                        return;
+                    }
+
+                    // Otherwise current session is a paused browser/website reel — don't resume it!
+                    // Look for any open dedicated music app session first, else launch preferred music app.
+                    var musicSession = _smtcManager?.GetSessions()?.FirstOrDefault(s =>
+                        IsDedicatedMusicApp(s.SourceAppUserModelId, GetFriendlyMediaAppName(s.SourceAppUserModelId)));
+                    if (musicSession != null)
+                    {
+                        AttachSession(musicSession);
+                        await musicSession.TryPlayAsync();
+                        return;
+                    }
                 }
-                else
-                {
-                    await LaunchAndPlayPreferredMusicAppAsync();
-                }
+
+                await LaunchAndPlayPreferredMusicAppAsync();
             }
             catch { }
         }
