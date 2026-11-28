@@ -77,6 +77,15 @@ jobs:
         } else {
             Write-Host "App is running successfully! It did not crash."
             Stop-Process -Id $process.Id -Force
+            if (Test-Path "$env:APPDATA\IslandOS\launch.log") {
+                Write-Host "--- launch.log ---"
+                $logContent = Get-Content "$env:APPDATA\IslandOS\launch.log" -Raw
+                Write-Host $logContent
+                if ($logContent -match "failed|UnhandledException|Exception") {
+                    Write-Host "ERROR: launch.log recorded startup/runtime exceptions!"
+                    exit 1
+                }
+            }
         }
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length

@@ -113,6 +113,7 @@ namespace IslandOS.UI
         private int _ramAlertThreshold = 80;
         private bool _showIdleMetrics = true;
         private bool _isLoadingSettings = false;
+        private bool _isUiInitialized = false;
 
         private bool _isOsdHudActive = false;
         private int _osdHudVersion = 0;
@@ -305,6 +306,7 @@ namespace IslandOS.UI
             try
             {
                 this.InitializeComponent();
+                _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 RootGrid.Loaded += OnWindowLoaded;
 
@@ -1688,91 +1690,96 @@ namespace IslandOS.UI
             int hash = btn.GetHashCode();
             if (!_styledButtonHashes.Add(hash)) return;
 
-            EnsureNoiseTextureAndTactileSound();
-
-            Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(220, 26, 35, 50);
-            if (btn.Background is SolidColorBrush scb)
+            try
             {
-                baseColor = scb.Color;
-            }
+                EnsureNoiseTextureAndTactileSound();
 
-            // 1. 3D Vertical Gradient Background + 3D Bevel Rim Border (Zero GPU Shadow Surface Overhead)
-            btn.Background = Create3DGradientBrush(baseColor);
-            btn.BorderBrush = Create3DBevelBorderBrush(baseColor.A > 40 ? baseColor : (Windows.UI.Color?)null);
-            btn.BorderThickness = new Thickness(1, 1.5, 1, 2);
+                Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(220, 26, 35, 50);
+                if (btn.Background is SolidColorBrush scb)
+                {
+                    baseColor = scb.Color;
+                }
 
-            // 2. Film-Grain Noise Texture + Specular Gloss Sheen Overlay Inside Button
-            Thickness origPad = btn.Padding;
-            object origContent = btn.Content;
-            btn.Padding = new Thickness(0);
+                // 1. 3D Vertical Gradient Background + 3D Bevel Rim Border (Zero GPU Shadow Surface Overhead)
+                btn.Background = Create3DGradientBrush(baseColor);
+                btn.BorderBrush = Create3DBevelBorderBrush(baseColor.A > 40 ? baseColor : (Windows.UI.Color?)null);
+                btn.BorderThickness = new Thickness(1, 1.5, 1, 2);
 
-            var wrapper = new Grid
-            {
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch,
-                CornerRadius = btn.CornerRadius
-            };
+                // 2. Film-Grain Noise Texture + Specular Gloss Sheen Overlay Inside Button
+                Thickness origPad = btn.Padding;
+                object origContent = btn.Content;
+                btn.Content = null;
+                btn.Padding = new Thickness(0);
 
-            // Top gloss highlight
-            var glossBrush = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0),
-                EndPoint = new Windows.Foundation.Point(0, 1)
-            };
-            glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(42, 255, 255, 255), Offset = 0.0 });
-            glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, 255, 255, 255), Offset = 0.55 });
+                var wrapper = new Grid
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    CornerRadius = btn.CornerRadius
+                };
 
-            wrapper.Children.Add(new Border
-            {
-                Background = glossBrush,
-                CornerRadius = btn.CornerRadius,
-                IsHitTestVisible = false
-            });
+                // Top gloss highlight
+                var glossBrush = new LinearGradientBrush
+                {
+                    StartPoint = new Windows.Foundation.Point(0, 0),
+                    EndPoint = new Windows.Foundation.Point(0, 1)
+                };
+                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(42, 255, 255, 255), Offset = 0.0 });
+                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, 255, 255, 255), Offset = 0.55 });
 
-            // High-frequency film-grain noise overlay
-            if (_noiseBitmap != null)
-            {
                 wrapper.Children.Add(new Border
                 {
-                    Background = new ImageBrush
-                    {
-                        ImageSource = _noiseBitmap,
-                        Stretch = Stretch.UniformToFill,
-                        Opacity = 0.32
-                    },
+                    Background = glossBrush,
                     CornerRadius = btn.CornerRadius,
                     IsHitTestVisible = false
                 });
+
+                // High-frequency film-grain noise overlay
+                if (_noiseBitmap != null)
+                {
+                    wrapper.Children.Add(new Border
+                    {
+                        Background = new ImageBrush
+                        {
+                            ImageSource = _noiseBitmap,
+                            Stretch = Stretch.UniformToFill,
+                            Opacity = 0.32
+                        },
+                        CornerRadius = btn.CornerRadius,
+                        IsHitTestVisible = false
+                    });
+                }
+
+                var contentHolder = new ContentPresenter
+                {
+                    Content = origContent,
+                    Padding = origPad,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center
+                };
+                wrapper.Children.Add(contentHolder);
+                btn.Content = wrapper;
+
+                // 3. Tactile Physical Press Depression & Click Sound
+                btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
+                {
+                    btn.Translation = new System.Numerics.Vector3(0, 1.5f, 0);
+                    PlayTactileButtonClick();
+                }), true);
+
+                btn.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((s, args) =>
+                {
+                    btn.Translation = new System.Numerics.Vector3(0, 0, 0);
+                }), true);
+
+                btn.PointerExited += (s, args) =>
+                {
+                    btn.Translation = new System.Numerics.Vector3(0, 0, 0);
+                };
             }
-
-            var contentHolder = new ContentPresenter
-            {
-                Content = origContent,
-                Padding = origPad,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center
-            };
-            wrapper.Children.Add(contentHolder);
-            btn.Content = wrapper;
-
-            // 3. Tactile Physical Press Depression & Click Sound
-            btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
-            {
-                btn.Translation = new System.Numerics.Vector3(0, 1.5f, 0);
-                PlayTactileButtonClick();
-            }), true);
-
-            btn.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((s, args) =>
-            {
-                btn.Translation = new System.Numerics.Vector3(0, 0, 0);
-            }), true);
-
-            btn.PointerExited += (s, args) =>
-            {
-                btn.Translation = new System.Numerics.Vector3(0, 0, 0);
-            };
+            catch { }
         }
 
         private Windows.UI.Color GetModuleAccentColor(string tag)
@@ -1850,28 +1857,28 @@ namespace IslandOS.UI
 
         private void SwitchTabsOnHoverToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _switchTabsOnHover = SwitchTabsOnHoverToggle.IsOn;
             SaveSettings();
         }
 
         private void ExpandOnClickToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _expandOnClick = ExpandOnClickToggle.IsOn;
             SaveSettings();
         }
 
         private void AutoNotificationToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _autoNotificationExpand = AutoNotificationToggle.IsOn;
             SaveSettings();
         }
 
         private void LockPositionToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _isPositionLocked = LockPositionToggle.IsOn;
             UpdatePositionLockUI();
             SaveSettings();
@@ -1897,7 +1904,7 @@ namespace IslandOS.UI
 
         private void RamAlertToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _ramAlertEnabled = RamAlertToggle.IsOn;
             SaveSettings();
             UpdateCollapsedState();
@@ -1938,14 +1945,14 @@ namespace IslandOS.UI
 
         private void SystemHudsToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _showSystemHuds = SystemHudsToggle.IsOn;
             SaveSettings();
         }
 
         private void IdleMetricsToggle_Toggled(object sender, RoutedEventArgs e)
         {
-            if (_isLoadingSettings) return;
+            if (!_isUiInitialized || _isLoadingSettings) return;
             _showIdleMetrics = IdleMetricsToggle.IsOn;
             SaveSettings();
         }
@@ -2412,15 +2419,25 @@ namespace IslandOS.UI
         // --- Interactive System Panel Controls ---
         private void SysVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
         {
-            if (_suppressVolumeSlider) return;
-            int val = (int)Math.Round(e.NewValue);
-            if (AudioVolumeController.TrySetVolume(val))
+            if (!_isUiInitialized || _suppressVolumeSlider) return;
+            try
             {
-                _lastVolumePercent = val;
-                _lastVolumeMuted = false;
-                SysVolumeText.Text = $"{val}%";
-                SysMuteIcon.Glyph = val == 0 ? "\uE74F" : (val < 35 ? "\uE993" : (val < 70 ? "\uE994" : "\uE767"));
-                SysMuteIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                int val = (int)Math.Round(e.NewValue);
+                if (AudioVolumeController.TrySetVolume(val))
+                {
+                    _lastVolumePercent = val;
+                    _lastVolumeMuted = false;
+                    if (SysVolumeText != null) SysVolumeText.Text = $"{val}%";
+                    if (SysMuteIcon != null)
+                    {
+                        SysMuteIcon.Glyph = val == 0 ? "\uE74F" : (val < 35 ? "\uE993" : (val < 70 ? "\uE994" : "\uE767"));
+                        SysMuteIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("SysVolumeSlider_ValueChanged failed", ex);
             }
         }
 
@@ -2436,12 +2453,19 @@ namespace IslandOS.UI
 
         private void SysBrightnessSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
         {
-            if (_suppressBrightnessSlider) return;
-            int val = (int)Math.Round(e.NewValue);
-            if (BrightnessController.TrySetBrightness(_hwnd, val))
+            if (!_isUiInitialized || _suppressBrightnessSlider) return;
+            try
             {
-                _lastBrightnessPercent = val;
-                SysBrightnessText.Text = $"{val}%";
+                int val = (int)Math.Round(e.NewValue);
+                if (BrightnessController.TrySetBrightness(_hwnd, val))
+                {
+                    _lastBrightnessPercent = val;
+                    if (SysBrightnessText != null) SysBrightnessText.Text = $"{val}%";
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("SysBrightnessSlider_ValueChanged failed", ex);
             }
         }
 
@@ -3374,6 +3398,7 @@ namespace IslandOS.UI
 
         private void ClipboardSearchBox_TextChanged(object sender, TextChangedEventArgs e)
         {
+            if (!_isUiInitialized) return;
             RefreshClipboardFilter();
             RecalculateTargetSize();
         }
