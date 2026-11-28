@@ -125,11 +125,18 @@ namespace IslandOS.UI
 
         private int _lastVolumePercent = -1;
         private bool _lastVolumeMuted = false;
+        private bool _lastMicMuted = false;
         private bool _suppressVolumeSlider = false;
         private int _lastBrightnessPercent = -1;
         private bool _suppressBrightnessSlider = false;
         private bool _lastCapsLockState = false;
         private bool _capsLockInitialized = false;
+
+        private string _preferredMusicApp = "Spotify";
+        private bool _isLaunchingMusicApp = false;
+        private string _mediaHistoryPath = "";
+        private string _mediaArtDir = "";
+        private readonly List<MediaHistoryItem> _mediaHistory = new List<MediaHistoryItem>();
 
         private HashSet<string> _connectedBluetoothDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool _bluetoothInitialized = false;
@@ -320,6 +327,9 @@ namespace IslandOS.UI
                 _tasksDataPath = Path.Combine(_appDataDir, "tasks.json");
                 _clipboardDataPath = Path.Combine(_appDataDir, "clipboard.json");
                 _calendarDataPath = Path.Combine(_appDataDir, "calendar.json");
+                _mediaHistoryPath = Path.Combine(_appDataDir, "media_history.json");
+                _mediaArtDir = Path.Combine(_appDataDir, "media_art");
+                Directory.CreateDirectory(_mediaArtDir);
 
                 TasksListView.ItemsSource = _tasksList;
                 ClipboardListView.ItemsSource = _filteredClipboardHistory;
@@ -345,6 +355,7 @@ namespace IslandOS.UI
                 LoadClipboardHistory();
                 LoadShelf();
                 LoadCalendarData();
+                LoadMediaHistory();
                 UpdatePomodoroDotsUI();
 
                 SetupMediaSync();
@@ -1595,24 +1606,24 @@ namespace IslandOS.UI
 
         private LinearGradientBrush Create3DGradientBrush(Windows.UI.Color baseColor)
         {
-            byte a = baseColor.A < 35 ? (byte)190 : baseColor.A;
-            byte r = baseColor.A < 35 ? (byte)28 : baseColor.R;
-            byte g = baseColor.A < 35 ? (byte)36 : baseColor.G;
-            byte b = baseColor.A < 35 ? (byte)52 : baseColor.B;
+            byte a = baseColor.A < 35 ? (byte)175 : baseColor.A;
+            byte r = baseColor.A < 35 ? (byte)26 : baseColor.R;
+            byte g = baseColor.A < 35 ? (byte)32 : baseColor.G;
+            byte b = baseColor.A < 35 ? (byte)46 : baseColor.B;
 
             var topColor = Windows.UI.Color.FromArgb(
-                (byte)Math.Min(255, a + 25),
-                (byte)Math.Min(255, r + (255 - r) * 32 / 100),
-                (byte)Math.Min(255, g + (255 - g) * 32 / 100),
-                (byte)Math.Min(255, b + (255 - b) * 32 / 100));
+                (byte)Math.Min(255, a + 10),
+                (byte)Math.Min(255, r + (255 - r) * 10 / 100),
+                (byte)Math.Min(255, g + (255 - g) * 10 / 100),
+                (byte)Math.Min(255, b + (255 - b) * 10 / 100));
 
             var midColor = Windows.UI.Color.FromArgb(a, r, g, b);
 
             var botColor = Windows.UI.Color.FromArgb(
-                (byte)Math.Min(255, a + 30),
-                (byte)(r * 68 / 100),
-                (byte)(g * 68 / 100),
-                (byte)(b * 68 / 100));
+                (byte)Math.Min(255, a + 12),
+                (byte)(r * 90 / 100),
+                (byte)(g * 90 / 100),
+                (byte)(b * 90 / 100));
 
             var brush = new LinearGradientBrush
             {
@@ -1620,7 +1631,7 @@ namespace IslandOS.UI
                 EndPoint = new Windows.Foundation.Point(0, 1)
             };
             brush.GradientStops.Add(new GradientStop { Color = topColor, Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = midColor, Offset = 0.48 });
+            brush.GradientStops.Add(new GradientStop { Color = midColor, Offset = 0.5 });
             brush.GradientStops.Add(new GradientStop { Color = botColor, Offset = 1.0 });
             return brush;
         }
@@ -1628,17 +1639,17 @@ namespace IslandOS.UI
         private LinearGradientBrush Create3DBevelBorderBrush(Windows.UI.Color? accentTint = null)
         {
             var topRim = accentTint.HasValue
-                ? Windows.UI.Color.FromArgb(185,
-                    (byte)Math.Min(255, accentTint.Value.R + 75),
-                    (byte)Math.Min(255, accentTint.Value.G + 75),
-                    (byte)Math.Min(255, accentTint.Value.B + 75))
-                : Windows.UI.Color.FromArgb(145, 255, 255, 255);
+                ? Windows.UI.Color.FromArgb(72,
+                    (byte)Math.Min(255, accentTint.Value.R + 35),
+                    (byte)Math.Min(255, accentTint.Value.G + 35),
+                    (byte)Math.Min(255, accentTint.Value.B + 35))
+                : Windows.UI.Color.FromArgb(50, 255, 255, 255);
 
             var midRim = accentTint.HasValue
-                ? Windows.UI.Color.FromArgb(75, accentTint.Value.R, accentTint.Value.G, accentTint.Value.B)
-                : Windows.UI.Color.FromArgb(45, 255, 255, 255);
+                ? Windows.UI.Color.FromArgb(30, accentTint.Value.R, accentTint.Value.G, accentTint.Value.B)
+                : Windows.UI.Color.FromArgb(18, 255, 255, 255);
 
-            var botRim = Windows.UI.Color.FromArgb(175, 0, 0, 0);
+            var botRim = Windows.UI.Color.FromArgb(75, 0, 0, 0);
 
             var brush = new LinearGradientBrush
             {
@@ -1694,18 +1705,18 @@ namespace IslandOS.UI
             {
                 EnsureNoiseTextureAndTactileSound();
 
-                Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(220, 26, 35, 50);
+                Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(200, 24, 31, 45);
                 if (btn.Background is SolidColorBrush scb)
                 {
                     baseColor = scb.Color;
                 }
 
-                // 1. 3D Vertical Gradient Background + 3D Bevel Rim Border (Zero GPU Shadow Surface Overhead)
+                // 1. Subtle Vertical Gradient + Clean 1px Rim Border
                 btn.Background = Create3DGradientBrush(baseColor);
                 btn.BorderBrush = Create3DBevelBorderBrush(baseColor.A > 40 ? baseColor : (Windows.UI.Color?)null);
-                btn.BorderThickness = new Thickness(1, 1.5, 1, 2);
+                btn.BorderThickness = new Thickness(1);
 
-                // 2. Film-Grain Noise Texture + Specular Gloss Sheen Overlay Inside Button
+                // 2. Subtle Noise Texture + Soft Top Highlight Inside Button
                 Thickness origPad = btn.Padding;
                 object origContent = btn.Content;
                 btn.Content = null;
@@ -1718,14 +1729,14 @@ namespace IslandOS.UI
                     CornerRadius = btn.CornerRadius
                 };
 
-                // Top gloss highlight
+                // Subtle top highlight
                 var glossBrush = new LinearGradientBrush
                 {
                     StartPoint = new Windows.Foundation.Point(0, 0),
                     EndPoint = new Windows.Foundation.Point(0, 1)
                 };
-                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(42, 255, 255, 255), Offset = 0.0 });
-                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, 255, 255, 255), Offset = 0.55 });
+                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(16, 255, 255, 255), Offset = 0.0 });
+                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, 255, 255, 255), Offset = 0.45 });
 
                 wrapper.Children.Add(new Border
                 {
@@ -1734,7 +1745,7 @@ namespace IslandOS.UI
                     IsHitTestVisible = false
                 });
 
-                // High-frequency film-grain noise overlay
+                // Subtle film-grain noise overlay
                 if (_noiseBitmap != null)
                 {
                     wrapper.Children.Add(new Border
@@ -1743,7 +1754,7 @@ namespace IslandOS.UI
                         {
                             ImageSource = _noiseBitmap,
                             Stretch = Stretch.UniformToFill,
-                            Opacity = 0.32
+                            Opacity = 0.09
                         },
                         CornerRadius = btn.CornerRadius,
                         IsHitTestVisible = false
@@ -1762,10 +1773,10 @@ namespace IslandOS.UI
                 wrapper.Children.Add(contentHolder);
                 btn.Content = wrapper;
 
-                // 3. Tactile Physical Press Depression & Click Sound
+                // 3. Subtle Tactile Press Depression & Click Sound
                 btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
                 {
-                    btn.Translation = new System.Numerics.Vector3(0, 1.5f, 0);
+                    btn.Translation = new System.Numerics.Vector3(0, 0.75f, 0);
                     PlayTactileButtonClick();
                 }), true);
 
@@ -1977,6 +1988,10 @@ namespace IslandOS.UI
                         _ramAlertThreshold = Math.Clamp(doc.RamAlertThreshold, 50, 95);
                         _showSystemHuds = doc.ShowSystemHuds;
                         _showIdleMetrics = doc.ShowIdleMetrics;
+                        if (!string.IsNullOrWhiteSpace(doc.PreferredMusicApp))
+                        {
+                            _preferredMusicApp = doc.PreferredMusicApp;
+                        }
 
                         if (doc.CustomFocusMinutes >= 1 && doc.CustomFocusMinutes <= 240)
                         {
@@ -1998,6 +2013,7 @@ namespace IslandOS.UI
             RamAlertToggle.IsOn = _ramAlertEnabled;
             SystemHudsToggle.IsOn = _showSystemHuds;
             IdleMetricsToggle.IsOn = _showIdleMetrics;
+            if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
             _isLoadingSettings = false;
 
             UpdatePositionLockUI();
@@ -2025,7 +2041,8 @@ namespace IslandOS.UI
                     RamAlertEnabled = _ramAlertEnabled,
                     RamAlertThreshold = _ramAlertThreshold,
                     ShowSystemHuds = _showSystemHuds,
-                    ShowIdleMetrics = _showIdleMetrics
+                    ShowIdleMetrics = _showIdleMetrics,
+                    PreferredMusicApp = _preferredMusicApp
                 };
                 File.WriteAllText(_settingsDataPath, JsonSerializer.Serialize(doc));
             }
@@ -2039,6 +2056,7 @@ namespace IslandOS.UI
         {
             try
             {
+                RefreshAudioDeviceAndMicUI();
                 if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
                 {
                     _lastVolumePercent = vol;
@@ -2451,6 +2469,57 @@ namespace IslandOS.UI
             }
         }
 
+        private void SysMicMuteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                bool nextMute = !_lastMicMuted;
+                if (AudioVolumeController.TrySetMicMute(nextMute))
+                {
+                    _lastMicMuted = nextMute;
+                    UpdateMicMuteVisuals(nextMute);
+                }
+            }
+            catch { }
+        }
+
+        private void UpdateMicMuteVisuals(bool isMuted)
+        {
+            if (SysMicMuteIcon != null)
+            {
+                SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
+                SysMicMuteIcon.Foreground = new SolidColorBrush(isMuted
+                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
+                    : Windows.UI.Color.FromArgb(255, 52, 211, 153));
+            }
+            if (SysMicMuteText != null)
+            {
+                SysMicMuteText.Text = isMuted ? "Mic Muted" : "Mic On";
+                SysMicMuteText.Foreground = new SolidColorBrush(isMuted
+                    ? Windows.UI.Color.FromArgb(255, 252, 165, 165)
+                    : Windows.UI.Color.FromArgb(255, 226, 232, 240));
+            }
+        }
+
+        private void RefreshAudioDeviceAndMicUI()
+        {
+            try
+            {
+                string devName = AudioVolumeController.GetDefaultOutputDeviceName();
+                if (!string.IsNullOrWhiteSpace(devName) && SysAudioDeviceText != null)
+                {
+                    SysAudioDeviceText.Text = devName;
+                }
+
+                if (AudioVolumeController.TryGetMicMute(out bool micMuted))
+                {
+                    _lastMicMuted = micMuted;
+                    UpdateMicMuteVisuals(micMuted);
+                }
+            }
+            catch { }
+        }
+
         private void SysBrightnessSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
         {
             if (!_isUiInitialized || _suppressBrightnessSlider) return;
@@ -2501,6 +2570,7 @@ namespace IslandOS.UI
             if (_idleTickCounter % 3 == 0)
             {
                 AdvanceIdleCarousel();
+                RefreshAudioDeviceAndMicUI();
             }
             if (_idleTickCounter % 2 == 0)
             {
@@ -2598,12 +2668,11 @@ namespace IslandOS.UI
             {
                 _isMediaActive = false;
                 _isMediaPlaying = false;
-                MediaTitleText.Text = "No Track Playing";
-                MediaArtistText.Text = "Play media in any app";
                 CollapsedTrackTitle.Text = "";
-                AlbumArtImage.Source = null;
                 CollapsedAlbumArtBrush.ImageSource = null;
                 CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
+                ExpandedPlayPauseIcon.Glyph = "\uE768";
+                ApplyIdleMediaFallback();
                 UpdateCollapsedState();
                 return;
             }
@@ -2612,6 +2681,7 @@ namespace IslandOS.UI
             {
                 var info = await session.TryGetMediaPropertiesAsync();
                 var playbackInfo = session.GetPlaybackInfo();
+                string appName = GetFriendlyMediaAppName(session.SourceAppUserModelId);
 
                 string title = info != null && !string.IsNullOrWhiteSpace(info.Title) ? info.Title : "Unknown Track";
                 string artist = info != null && !string.IsNullOrWhiteSpace(info.Artist) ? info.Artist : "Unknown Artist";
@@ -2630,6 +2700,11 @@ namespace IslandOS.UI
 
                     ExpandedPlayPauseIcon.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
 
+                    MediaSourceStatusText.Text = _isMediaPlaying ? $"{appName} • Playing" : $"{appName} • Paused";
+                    MediaSourceDot.Fill = new SolidColorBrush(_isMediaPlaying
+                        ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
+                        : Windows.UI.Color.FromArgb(255, 251, 191, 36));
+
                     bool shuffle = playbackInfo.IsShuffleActive ?? false;
                     MediaShuffleIcon.Foreground = new SolidColorBrush(shuffle
                         ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
@@ -2644,6 +2719,7 @@ namespace IslandOS.UI
                 {
                     _isMediaActive = false;
                     _isMediaPlaying = false;
+                    MediaSourceStatusText.Text = $"{appName} • Connected";
                 }
 
                 string trackKey = $"{title}|{artist}";
@@ -2655,6 +2731,7 @@ namespace IslandOS.UI
 
                 UpdateCollapsedState();
 
+                string cachedThumbPath = "";
                 if (info?.Thumbnail != null)
                 {
                     using var stream = await info.Thumbnail.OpenReadAsync();
@@ -2667,6 +2744,21 @@ namespace IslandOS.UI
                     await bmp2.SetSourceAsync(stream);
                     CollapsedAlbumArtBrush.ImageSource = bmp2;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Visible;
+
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(_mediaArtDir) && title != "Unknown Track")
+                        {
+                            Directory.CreateDirectory(_mediaArtDir);
+                            string safeHash = Math.Abs(trackKey.GetHashCode()).ToString("X8");
+                            cachedThumbPath = Path.Combine(_mediaArtDir, $"{safeHash}.img");
+                            stream.Seek(0);
+                            using var netStream = stream.AsStreamForRead();
+                            using var fs = File.Create(cachedThumbPath);
+                            await netStream.CopyToAsync(fs);
+                        }
+                    }
+                    catch { cachedThumbPath = ""; }
                 }
                 else
                 {
@@ -2674,10 +2766,378 @@ namespace IslandOS.UI
                     CollapsedAlbumArtBrush.ImageSource = null;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
                 }
+
+                if (_isMediaActive && title != "Unknown Track")
+                {
+                    RecordMediaHistory(title, artist, appName, cachedThumbPath);
+                }
             }
             catch
             {
                 UpdateCollapsedState();
+            }
+        }
+
+        private string GetFriendlyMediaAppName(string appId)
+        {
+            if (string.IsNullOrWhiteSpace(appId)) return _preferredMusicApp;
+            string lower = appId.ToLowerInvariant();
+            if (lower.Contains("spotify")) return "Spotify";
+            if (lower.Contains("applemusic") || lower.Contains("itunes") || lower.Contains("music.ui")) return "Apple Music";
+            if (lower.Contains("youtube")) return "YouTube Music";
+            if (lower.Contains("chrome")) return "Chrome";
+            if (lower.Contains("msedge") || lower.Contains("edge")) return "Edge";
+            if (lower.Contains("firefox")) return "Firefox";
+            if (lower.Contains("brave")) return "Brave";
+            if (lower.Contains("vlc")) return "VLC";
+            if (lower.Contains("foobar")) return "foobar2000";
+            if (lower.Contains("tidal")) return "TIDAL";
+            if (lower.Contains("deezer")) return "Deezer";
+            int bang = appId.IndexOf('!');
+            string clean = bang > 0 ? appId.Substring(0, bang) : appId;
+            clean = Path.GetFileNameWithoutExtension(clean);
+            return string.IsNullOrWhiteSpace(clean) ? "Media" : clean;
+        }
+
+        private void LoadMediaHistory()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(_mediaHistoryPath) && File.Exists(_mediaHistoryPath))
+                {
+                    var items = JsonSerializer.Deserialize<List<MediaHistoryItem>>(File.ReadAllText(_mediaHistoryPath));
+                    if (items != null)
+                    {
+                        _mediaHistory.Clear();
+                        _mediaHistory.AddRange(items.Take(8));
+                    }
+                }
+            }
+            catch { }
+
+            RefreshMediaHistoryUI();
+            if (_currentSession == null)
+            {
+                ApplyIdleMediaFallback();
+            }
+        }
+
+        private void SaveMediaHistory()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(_mediaHistoryPath))
+                {
+                    File.WriteAllText(_mediaHistoryPath, JsonSerializer.Serialize(_mediaHistory));
+                }
+            }
+            catch { }
+        }
+
+        private void RecordMediaHistory(string title, string artist, string appName, string thumbnailPath)
+        {
+            try
+            {
+                var existing = _mediaHistory.FirstOrDefault(x =>
+                    string.Equals(x.Title, title, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(x.Artist, artist, StringComparison.OrdinalIgnoreCase));
+
+                string thumbToKeep = !string.IsNullOrEmpty(thumbnailPath) ? thumbnailPath : (existing?.ThumbnailPath ?? "");
+                if (existing != null) _mediaHistory.Remove(existing);
+
+                _mediaHistory.Insert(0, new MediaHistoryItem
+                {
+                    Title = title,
+                    Artist = artist,
+                    AppName = string.IsNullOrWhiteSpace(appName) ? _preferredMusicApp : appName,
+                    ThumbnailPath = thumbToKeep,
+                    PlayedAtUtc = DateTime.UtcNow
+                });
+
+                if (_mediaHistory.Count > 8)
+                {
+                    _mediaHistory.RemoveRange(8, _mediaHistory.Count - 8);
+                }
+
+                SaveMediaHistory();
+                RefreshMediaHistoryUI();
+            }
+            catch { }
+        }
+
+        private void ApplyIdleMediaFallback()
+        {
+            try
+            {
+                if (_mediaHistory.Count > 0)
+                {
+                    var last = _mediaHistory[0];
+                    MediaTitleText.Text = last.Title;
+                    MediaArtistText.Text = last.Artist;
+                    MediaSourceStatusText.Text = $"Last played on {last.AppName} • Click Play to resume";
+                    MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184));
+
+                    if (!string.IsNullOrEmpty(last.ThumbnailPath) && File.Exists(last.ThumbnailPath))
+                    {
+                        AlbumArtImage.Source = new BitmapImage(new Uri(last.ThumbnailPath));
+                    }
+                    else
+                    {
+                        AlbumArtImage.Source = null;
+                    }
+                }
+                else
+                {
+                    MediaTitleText.Text = "Ready to Play";
+                    MediaArtistText.Text = $"Click Play to launch {_preferredMusicApp}";
+                    MediaSourceStatusText.Text = $"{_preferredMusicApp} • Standby";
+                    MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                    AlbumArtImage.Source = null;
+                }
+            }
+            catch { }
+        }
+
+        private void RefreshMediaHistoryUI()
+        {
+            if (MediaHistoryPanel == null || MediaHistorySection == null) return;
+            try
+            {
+                MediaHistoryPanel.Children.Clear();
+                var items = _mediaHistory.Take(4).ToList();
+                if (items.Count == 0)
+                {
+                    MediaHistorySection.Visibility = Visibility.Collapsed;
+                    return;
+                }
+
+                MediaHistorySection.Visibility = Visibility.Visible;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    bool isMostRecent = (i == 0);
+
+                    var rowGrid = new Grid { ColumnSpacing = 8 };
+                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var artBorder = new Border
+                    {
+                        Width = 28,
+                        Height = 28,
+                        CornerRadius = new CornerRadius(7),
+                        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 22, 27, 38))
+                    };
+                    if (!string.IsNullOrEmpty(item.ThumbnailPath) && File.Exists(item.ThumbnailPath))
+                    {
+                        artBorder.Child = new Image
+                        {
+                            Source = new BitmapImage(new Uri(item.ThumbnailPath)),
+                            Stretch = Stretch.UniformToFill
+                        };
+                    }
+                    else
+                    {
+                        artBorder.Child = new FontIcon
+                        {
+                            Glyph = "\uE189",
+                            FontSize = 12,
+                            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84)),
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                    }
+                    Grid.SetColumn(artBorder, 0);
+                    rowGrid.Children.Add(artBorder);
+
+                    var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 0 };
+                    textStack.Children.Add(new TextBlock
+                    {
+                        Text = item.Title,
+                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 241, 245, 249)),
+                        FontSize = 11.5,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxLines = 1
+                    });
+                    textStack.Children.Add(new TextBlock
+                    {
+                        Text = $"{item.Artist} • {item.AppName}",
+                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184)),
+                        FontSize = 10,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxLines = 1
+                    });
+                    Grid.SetColumn(textStack, 1);
+                    rowGrid.Children.Add(textStack);
+
+                    var playIcon = new FontIcon
+                    {
+                        Glyph = "\uE768",
+                        FontSize = 11,
+                        Foreground = new SolidColorBrush(isMostRecent
+                            ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
+                            : Windows.UI.Color.FromArgb(255, 148, 163, 184)),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(playIcon, 2);
+                    rowGrid.Children.Add(playIcon);
+
+                    var rowBorder = new Border
+                    {
+                        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255)),
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(7, 5, 10, 5),
+                        Child = rowGrid
+                    };
+
+                    var capturedItem = item;
+                    bool capturedIsTop = isMostRecent;
+                    rowBorder.PointerEntered += (s, ev) =>
+                    {
+                        rowBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(34, 29, 185, 84));
+                    };
+                    rowBorder.PointerExited += (s, ev) =>
+                    {
+                        rowBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
+                    };
+                    rowBorder.PointerPressed += async (s, ev) =>
+                    {
+                        ev.Handled = true;
+                        if (capturedIsTop && _currentSession != null)
+                        {
+                            try { await _currentSession.TryPlayAsync(); } catch { }
+                        }
+                        else if (capturedIsTop)
+                        {
+                            await LaunchAndPlayPreferredMusicAppAsync(targetAppOverride: capturedItem.AppName);
+                        }
+                        else
+                        {
+                            string query = $"{capturedItem.Title} {capturedItem.Artist}".Trim();
+                            await LaunchAndPlayPreferredMusicAppAsync(searchQuery: query, targetAppOverride: capturedItem.AppName);
+                        }
+                    };
+
+                    MediaHistoryPanel.Children.Add(rowBorder);
+                }
+
+                if (_isExpanded && _activeTab == "Media")
+                {
+                    RecalculateTargetSize();
+                }
+            }
+            catch { }
+        }
+
+        private void PreferredMusicApp_Click(object sender, RoutedEventArgs e)
+        {
+            string[] apps = { "Spotify", "YouTube Music", "Apple Music", "VLC" };
+            int idx = Array.IndexOf(apps, _preferredMusicApp);
+            _preferredMusicApp = apps[(idx + 1) % apps.Length];
+            if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
+            SaveSettings();
+            if (_currentSession == null) ApplyIdleMediaFallback();
+        }
+
+        private async Task LaunchAndPlayPreferredMusicAppAsync(string searchQuery = null, string targetAppOverride = null)
+        {
+            if (_isLaunchingMusicApp) return;
+            _isLaunchingMusicApp = true;
+            try
+            {
+                string app = !string.IsNullOrWhiteSpace(targetAppOverride) &&
+                             (targetAppOverride == "Spotify" || targetAppOverride == "Apple Music" || targetAppOverride == "YouTube Music" || targetAppOverride == "VLC")
+                    ? targetAppOverride
+                    : _preferredMusicApp;
+
+                MediaSourceStatusText.Text = $"Connecting to {app}...";
+                MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+
+                bool launched = false;
+                if (app == "Spotify")
+                {
+                    if (!string.IsNullOrWhiteSpace(searchQuery))
+                    {
+                        try
+                        {
+                            string uri = "spotify:search:" + Uri.EscapeDataString(searchQuery);
+                            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+                            launched = true;
+                        }
+                        catch { }
+                    }
+                    else
+                    {
+                        string localSpotify = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Spotify", "Spotify.exe");
+                        if (File.Exists(localSpotify))
+                        {
+                            try { Process.Start(new ProcessStartInfo(localSpotify) { UseShellExecute = true }); launched = true; } catch { }
+                        }
+                        if (!launched)
+                        {
+                            try { Process.Start(new ProcessStartInfo("spotify:") { UseShellExecute = true }); launched = true; } catch { }
+                        }
+                    }
+                }
+                else if (app == "YouTube Music")
+                {
+                    string url = !string.IsNullOrWhiteSpace(searchQuery)
+                        ? "https://music.youtube.com/search?q=" + Uri.EscapeDataString(searchQuery)
+                        : "https://music.youtube.com";
+                    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); launched = true; } catch { }
+                }
+                else if (app == "Apple Music")
+                {
+                    try { Process.Start(new ProcessStartInfo("music:") { UseShellExecute = true }); launched = true; } catch { }
+                }
+                else if (app == "VLC")
+                {
+                    try { Process.Start(new ProcessStartInfo("vlc.exe") { UseShellExecute = true }); launched = true; } catch { }
+                }
+
+                // Wait for SMTC session to attach and automatically trigger playback
+                if (string.IsNullOrWhiteSpace(searchQuery))
+                {
+                    bool played = false;
+                    for (int attempt = 0; attempt < 16; attempt++)
+                    {
+                        await Task.Delay(450);
+                        try
+                        {
+                            var sess = _smtcManager?.GetCurrentSession();
+                            if (sess != null)
+                            {
+                                if (sess != _currentSession) AttachSession(sess);
+                                var pb = sess.GetPlaybackInfo();
+                                if (pb?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                                {
+                                    played = true;
+                                    break;
+                                }
+                                bool ok = await sess.TryPlayAsync();
+                                if (ok)
+                                {
+                                    played = true;
+                                    break;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (!played && launched)
+                    {
+                        AudioVolumeController.SendMediaPlayPauseKey();
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                _isLaunchingMusicApp = false;
+                if (_currentSession == null) ApplyIdleMediaFallback();
             }
         }
 
@@ -2713,7 +3173,18 @@ namespace IslandOS.UI
 
         private async void MediaPlayPause_Click(object sender, RoutedEventArgs e)
         {
-            try { if (_currentSession != null) await _currentSession.TryTogglePlayPauseAsync(); } catch { }
+            try
+            {
+                if (_currentSession != null)
+                {
+                    await _currentSession.TryTogglePlayPauseAsync();
+                }
+                else
+                {
+                    await LaunchAndPlayPreferredMusicAppAsync();
+                }
+            }
+            catch { }
         }
 
         private async void MediaPrev_Click(object sender, RoutedEventArgs e)
@@ -4426,6 +4897,16 @@ namespace IslandOS.UI
         public int RamAlertThreshold { get; set; } = 80;
         public bool ShowSystemHuds { get; set; } = true;
         public bool ShowIdleMetrics { get; set; } = true;
+        public string PreferredMusicApp { get; set; } = "Spotify";
+    }
+
+    public class MediaHistoryItem
+    {
+        public string Title { get; set; } = "";
+        public string Artist { get; set; } = "";
+        public string AppName { get; set; } = "Spotify";
+        public string ThumbnailPath { get; set; } = "";
+        public DateTime PlayedAtUtc { get; set; } = DateTime.UtcNow;
     }
 
     public class PersistedTaskItem

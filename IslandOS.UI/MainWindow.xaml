@@ -346,7 +346,7 @@
                     <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,8,0,0">
 
                         <!-- 1. MEDIA PANEL -->
-                        <StackPanel x:Name="MediaPanel" Visibility="Visible" Spacing="16">
+                        <StackPanel x:Name="MediaPanel" Visibility="Visible" Spacing="12">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -354,23 +354,35 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
 
-                                <Border Width="76" Height="76" CornerRadius="14" Background="#13161F" BorderBrush="#401DB954" BorderThickness="1.5" Grid.Column="0">
+                                <Border Width="72" Height="72" CornerRadius="14" Background="#13161F" BorderBrush="#331DB954" BorderThickness="1" Grid.Column="0">
                                     <Grid CornerRadius="13">
-                                        <FontIcon Glyph="&#xE189;" FontSize="28" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <FontIcon Glyph="&#xE189;" FontSize="26" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         <Image x:Name="AlbumArtImage" Stretch="UniformToFill" />
                                     </Grid>
                                 </Border>
 
-                                <StackPanel Grid.Column="1" Margin="18,0,14,0" VerticalAlignment="Center" Spacing="3">
-                                    <TextBlock x:Name="MediaTitleText" Text="No Track Playing" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="21" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-                                    <TextBlock x:Name="MediaArtistText" Text="Play media in any app" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center" Spacing="2">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="MediaSourceDot" Width="6" Height="6" Fill="#1DB954" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="MediaSourceStatusText" Text="Ready • Click Play to launch Spotify" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="MediaTitleText" Text="No Track Playing" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="19" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                    <TextBlock x:Name="MediaArtistText" Text="Connect to Spotify or play any media" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-                                    <Rectangle Width="3.5" Height="16" Fill="#1DB954" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave1" ScaleY="0.5" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
-                                    <Rectangle Width="3.5" Height="20" Fill="#34D399" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave2" ScaleY="0.9" CenterY="10"/></Rectangle.RenderTransform></Rectangle>
-                                    <Rectangle Width="3.5" Height="14" Fill="#38BDF8" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave3" ScaleY="0.6" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
-                                    <Rectangle Width="3.5" Height="18" Fill="#A855F7" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave4" ScaleY="0.75" CenterY="9"/></Rectangle.RenderTransform></Rectangle>
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="6">
+                                    <Button x:Name="PreferredMusicAppBtn" Click="PreferredMusicApp_Click" Background="#14231C" BorderThickness="0" CornerRadius="10" Height="24" Padding="8,0" HorizontalAlignment="Right" ToolTipService.ToolTip="Click to switch default music app launched by Play">
+                                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE8D6;" FontSize="10.5" Foreground="#1DB954" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="PreferredMusicAppText" Text="Spotify" Foreground="#A7F3D0" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Right">
+                                        <Rectangle Width="3.5" Height="14" Fill="#1DB954" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave1" ScaleY="0.5" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="18" Fill="#34D399" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave2" ScaleY="0.9" CenterY="9"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="12" Fill="#38BDF8" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave3" ScaleY="0.6" CenterY="6"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="16" Fill="#A855F7" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave4" ScaleY="0.75" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                    </StackPanel>
                                 </StackPanel>
                             </Grid>
 
@@ -381,29 +393,40 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="MediaPositionText" Text="0:00" Foreground="#94A3B8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                <ProgressBar x:Name="MediaProgressBar" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="6" CornerRadius="3" Foreground="#1DB954" Background="#1E293B" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="MediaDurationText" Grid.Column="2" Text="0:00" Foreground="#94A3B8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                <TextBlock x:Name="MediaPositionText" Text="0:00" Foreground="#94A3B8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <ProgressBar x:Name="MediaProgressBar" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="5" CornerRadius="2.5" Foreground="#1DB954" Background="#1E293B" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="MediaDurationText" Grid.Column="2" Text="0:00" Foreground="#94A3B8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,0"/>
                             </Grid>
 
                             <!-- Transport Controls -->
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="14">
-                                <Button x:Name="MediaShuffleBtn" Click="MediaShuffle_Click" Background="Transparent" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0" VerticalAlignment="Center">
-                                    <FontIcon x:Name="MediaShuffleIcon" Glyph="&#xE8B1;" FontSize="15" Foreground="#94A3B8"/>
+                                <Button x:Name="MediaShuffleBtn" Click="MediaShuffle_Click" Background="Transparent" BorderThickness="0" CornerRadius="19" Width="38" Height="38" Padding="0" VerticalAlignment="Center">
+                                    <FontIcon x:Name="MediaShuffleIcon" Glyph="&#xE8B1;" FontSize="14.5" Foreground="#94A3B8"/>
                                 </Button>
-                                <Button Background="#1E293B" BorderThickness="0" CornerRadius="22" Width="44" Height="44" Padding="0" Click="MediaPrev_Click" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE892;" FontSize="15" Foreground="White"/>
+                                <Button Background="#1E293B" BorderThickness="0" CornerRadius="20" Width="42" Height="42" Padding="0" Click="MediaPrev_Click" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE892;" FontSize="14.5" Foreground="White"/>
                                 </Button>
-                                <Button Background="#1DB954" BorderThickness="0" CornerRadius="18" Width="66" Height="46" Padding="0" Click="MediaPlayPause_Click" VerticalAlignment="Center">
-                                    <FontIcon x:Name="ExpandedPlayPauseIcon" Glyph="&#xE768;" FontSize="18" Foreground="#090D16"/>
+                                <Button Background="#1DB954" BorderThickness="0" CornerRadius="17" Width="64" Height="44" Padding="0" Click="MediaPlayPause_Click" VerticalAlignment="Center">
+                                    <FontIcon x:Name="ExpandedPlayPauseIcon" Glyph="&#xE768;" FontSize="17" Foreground="#090D16"/>
                                 </Button>
-                                <Button Background="#1E293B" BorderThickness="0" CornerRadius="22" Width="44" Height="44" Padding="0" Click="MediaNext_Click" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE893;" FontSize="15" Foreground="White"/>
+                                <Button Background="#1E293B" BorderThickness="0" CornerRadius="20" Width="42" Height="42" Padding="0" Click="MediaNext_Click" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE893;" FontSize="14.5" Foreground="White"/>
                                 </Button>
-                                <Button x:Name="MediaRepeatBtn" Click="MediaRepeat_Click" Background="Transparent" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0" VerticalAlignment="Center">
-                                    <FontIcon x:Name="MediaRepeatIcon" Glyph="&#xE8EE;" FontSize="15" Foreground="#94A3B8"/>
+                                <Button x:Name="MediaRepeatBtn" Click="MediaRepeat_Click" Background="Transparent" BorderThickness="0" CornerRadius="19" Width="38" Height="38" Padding="0" VerticalAlignment="Center">
+                                    <FontIcon x:Name="MediaRepeatIcon" Glyph="&#xE8EE;" FontSize="14.5" Foreground="#94A3B8"/>
                                 </Button>
                             </StackPanel>
+
+                            <!-- Continue Listening / Recently Played History -->
+                            <Border x:Name="MediaHistorySection" Visibility="Collapsed" Background="#0B0D12" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="12" Padding="10,8">
+                                <StackPanel Spacing="6">
+                                    <Grid>
+                                        <TextBlock Text="RECENTLY PLAYED" Foreground="#64748B" FontSize="10" FontWeight="Bold" CharacterSpacing="60" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Click any track to continue" Foreground="#475569" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <StackPanel x:Name="MediaHistoryPanel" Spacing="4"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- 2. CALENDAR PANEL (Single-Month Grid + Colorful Agenda) -->
@@ -826,6 +849,24 @@
                             <!-- Interactive Volume & Brightness Controls -->
                             <Border Background="#0C0D10" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="12,8">
                                 <StackPanel Spacing="6">
+                                    <!-- Active Audio Output Device & 1-Click Mic Mute -->
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE7F6;" FontSize="11.5" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="SysAudioDeviceText" Text="Default Audio Output" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <Button x:Name="SysMicMuteBtn" Grid.Column="1" Click="SysMicMuteBtn_Click" Background="#162234" BorderThickness="0" CornerRadius="9" Height="24" Padding="8,0" ToolTipService.ToolTip="Mute / Unmute Microphone">
+                                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                <FontIcon x:Name="SysMicMuteIcon" Glyph="&#xE720;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="SysMicMuteText" Text="Mic On" Foreground="#E2E8F0" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+
                                     <!-- Volume Slider -->
                                     <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>

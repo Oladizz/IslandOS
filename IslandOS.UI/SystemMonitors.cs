@@ -220,7 +220,52 @@ namespace IslandOS.UI
         {
             [PreserveSig]
             int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+
+            [PreserveSig]
+            int OpenPropertyStore(uint stgmAccess, out IPropertyStore ppProperties);
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROPERTYKEY
+        {
+            public Guid fmtid;
+            public uint pid;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROPVARIANT
+        {
+            public ushort vt;
+            public ushort wReserved1;
+            public ushort wReserved2;
+            public ushort wReserved3;
+            public IntPtr pwszVal;
+            public IntPtr p2;
+        }
+
+        [ComImport]
+        [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            [PreserveSig] int GetCount(out uint cProps);
+            [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+            [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        }
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+        private static readonly PROPERTYKEY PKEY_Device_FriendlyName = new PROPERTYKEY
+        {
+            fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),
+            pid = 14
+        };
 
         [ComImport]
         [Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
@@ -242,7 +287,7 @@ namespace IslandOS.UI
             [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
         }
 
-        private static IAudioEndpointVolume GetEndpointVolume(out IMMDeviceEnumerator enumerator, out IMMDevice device)
+        private static IAudioEndpointVolume GetEndpointVolume(out IMMDeviceEnumerator enumerator, out IMMDevice device, int dataFlow = 0, int role = 1)
         {
             enumerator = null;
             device = null;
@@ -254,8 +299,8 @@ namespace IslandOS.UI
                 enumerator = Activator.CreateInstance(enumType) as IMMDeviceEnumerator;
                 if (enumerator == null) return null;
 
-                // eRender = 0, eMultimedia = 1
-                int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out device);
+                // dataFlow: eRender = 0, eCapture = 1; role: eConsole = 0, eMultimedia = 1, eCommunications = 2
+                int hr = enumerator.GetDefaultAudioEndpoint(dataFlow, role, out device);
                 if (hr != 0 || device == null) return null;
 
                 Guid iid = IID_IAudioEndpointVolume;
@@ -365,6 +410,106 @@ namespace IslandOS.UI
                 SafeRelease(device);
                 SafeRelease(enumerator);
             }
+        }
+
+        public static string GetDefaultOutputDeviceName()
+        {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            IPropertyStore store = null;
+            PROPVARIANT pv = default;
+            try
+            {
+                Type enumType = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
+                if (enumType == null) return "";
+
+                enumerator = Activator.CreateInstance(enumType) as IMMDeviceEnumerator;
+                if (enumerator == null) return "";
+
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null)
+                    return "";
+
+                if (device.OpenPropertyStore(0 /* STGM_READ */, out store) != 0 || store == null)
+                    return "";
+
+                var key = PKEY_Device_FriendlyName;
+                if (store.GetValue(ref key, out pv) == 0 && pv.vt == 31 /* VT_LPWSTR */ && pv.pwszVal != IntPtr.Zero)
+                {
+                    return Marshal.PtrToStringUni(pv.pwszVal) ?? "";
+                }
+                return "";
+            }
+            catch
+            {
+                return "";
+            }
+            finally
+            {
+                try { PropVariantClear(ref pv); } catch { }
+                SafeRelease(store);
+                SafeRelease(device);
+                SafeRelease(enumerator);
+            }
+        }
+
+        public static bool TryGetMicMute(out bool isMuted)
+        {
+            isMuted = false;
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            IAudioEndpointVolume vol = null;
+            try
+            {
+                vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 2);
+                if (vol == null) vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 0);
+                if (vol == null) return false;
+                return vol.GetMute(out isMuted) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                SafeRelease(vol);
+                SafeRelease(device);
+                SafeRelease(enumerator);
+            }
+        }
+
+        public static bool TrySetMicMute(bool mute)
+        {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            IAudioEndpointVolume vol = null;
+            try
+            {
+                vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 2);
+                if (vol == null) vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 0);
+                if (vol == null) return false;
+                Guid ctx = Guid.Empty;
+                return vol.SetMute(mute, ref ctx) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                SafeRelease(vol);
+                SafeRelease(device);
+                SafeRelease(enumerator);
+            }
+        }
+
+        public static void SendMediaPlayPauseKey()
+        {
+            try
+            {
+                keybd_event(VK_MEDIA_PLAY_PAUSE, 0, 0, UIntPtr.Zero);
+                keybd_event(VK_MEDIA_PLAY_PAUSE, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            }
+            catch { }
         }
     }
 
