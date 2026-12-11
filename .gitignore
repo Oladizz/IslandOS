@@ -5,6 +5,8 @@
 # C# / .NET
 /IslandOS.UI/bin/
 /IslandOS.UI/obj/
+/IslandOS.UI.Tests/bin/
+/IslandOS.UI.Tests/obj/
 .vs/
 *.user
 *.suo
