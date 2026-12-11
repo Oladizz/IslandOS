@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -21,8 +22,16 @@ namespace IslandOS.UI
 
             try
             {
-                Directory.CreateDirectory(logDir);
-                File.AppendAllText(logFile, $"[{DateTime.Now}] IslandOS starting...\n");
+                string startupMessage = $"[{DateTime.Now}] IslandOS starting...\n";
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(logDir);
+                        File.AppendAllText(logFile, startupMessage);
+                    }
+                    catch { }
+                });
 
                 WinRT.ComWrappersSupport.InitializeComWrappers();
                 
@@ -38,6 +47,7 @@ namespace IslandOS.UI
                 string error = $"[{DateTime.Now}] FATAL ERROR:\n{ex.ToString()}\n";
                 try
                 {
+                    Directory.CreateDirectory(logDir);
                     File.AppendAllText(logFile, error);
                 }
                 catch { }

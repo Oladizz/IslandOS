@@ -180,7 +180,8 @@ namespace IslandOS.UI
         private string _lastMediaTrackKey = "";
         private Random _rnd = new Random();
 
-        // Data Persistence Paths
+        // Data Persistence Paths & Async Store
+        private readonly AsyncJsonStore _jsonStore = new AsyncJsonStore();
         private string _appDataDir;
         private string _clipboardImagesDir;
         private string _shelfDataPath;
@@ -188,6 +189,13 @@ namespace IslandOS.UI
         private string _tasksDataPath;
         private string _clipboardDataPath;
         private string _calendarDataPath;
+        private bool _settingsModifiedByUser = false;
+        private bool _tasksModifiedByUser = false;
+        private bool _clipboardModifiedByUser = false;
+        private bool _calendarModifiedByUser = false;
+        private bool _shelfModifiedByUser = false;
+        private bool _mediaHistoryModifiedByUser = false;
+        private bool _isExiting = false;
 
         // Clipboard & Button Depth/Noise State
         private uint _lastClipboardSequenceNumber = 0;
@@ -315,12 +323,11 @@ namespace IslandOS.UI
                 this.InitializeComponent();
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
+                this.Closed += MainWindow_Closed;
                 RootGrid.Loaded += OnWindowLoaded;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _clipboardImagesDir = Path.Combine(_appDataDir, "clipboard_images");
-                Directory.CreateDirectory(_appDataDir);
-                Directory.CreateDirectory(_clipboardImagesDir);
 
                 _shelfDataPath = Path.Combine(_appDataDir, "shelf.json");
                 _settingsDataPath = Path.Combine(_appDataDir, "settings.json");
@@ -329,7 +336,6 @@ namespace IslandOS.UI
                 _calendarDataPath = Path.Combine(_appDataDir, "calendar.json");
                 _mediaHistoryPath = Path.Combine(_appDataDir, "media_history.json");
                 _mediaArtDir = Path.Combine(_appDataDir, "media_art");
-                Directory.CreateDirectory(_mediaArtDir);
 
                 TasksListView.ItemsSource = _tasksList;
                 ClipboardListView.ItemsSource = _filteredClipboardHistory;
@@ -350,12 +356,7 @@ namespace IslandOS.UI
                 EnsureNoiseTextureAndTactileSound();
                 ApplyDepthAndNoiseToTree(RootLayout);
 
-                LoadSettings();
-                LoadTasks();
-                LoadClipboardHistory();
-                LoadShelf();
-                LoadCalendarData();
-                LoadMediaHistory();
+                _ = InitializePersistenceAndHydrateAsync();
                 UpdatePomodoroDotsUI();
 
                 SetupMediaSync();
@@ -387,6 +388,33 @@ namespace IslandOS.UI
                 App.WriteCrashLog("MainWindow constructor failed", ex);
                 throw;
             }
+        }
+
+        private async Task InitializePersistenceAndHydrateAsync()
+        {
+            try
+            {
+                Task ensureDirsTask = Task.Run(() =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(_appDataDir);
+                        Directory.CreateDirectory(_clipboardImagesDir);
+                        Directory.CreateDirectory(_mediaArtDir);
+                    }
+                    catch { }
+                });
+
+                await Task.WhenAll(
+                    ensureDirsTask,
+                    LoadSettingsAsync(),
+                    LoadTasksAsync(),
+                    LoadClipboardHistoryAsync(),
+                    LoadShelfAsync(),
+                    LoadCalendarDataAsync(),
+                    LoadMediaHistoryAsync());
+            }
+            catch { }
         }
 
         // ====================================================================
@@ -1481,10 +1509,26 @@ namespace IslandOS.UI
             if (!_isExpanded) ExpandIsland();
         }
 
-        private void ExitApp_Click(object sender, RoutedEventArgs e)
+        private async void ExitApp_Click(object sender, RoutedEventArgs e)
         {
+            if (_isExiting) return;
+            _isExiting = true;
             if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+            try
+            {
+                await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+            }
+            catch { }
             Application.Current.Exit();
+        }
+
+        private void MainWindow_Closed(object sender, WindowEventArgs args)
+        {
+            try
+            {
+                _jsonStore.FlushAll(TimeSpan.FromSeconds(3));
+            }
+            catch { }
         }
 
         // ====================================================================
@@ -1968,14 +2012,22 @@ namespace IslandOS.UI
             SaveSettings();
         }
 
-        private void LoadSettings()
+        private async Task LoadSettingsAsync()
         {
-            _isLoadingSettings = true;
+            PersistedSettings doc = null;
             try
             {
-                if (File.Exists(_settingsDataPath))
+                doc = await _jsonStore.ReadAsync<PersistedSettings>(_settingsDataPath);
+            }
+            catch { }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_settingsModifiedByUser) return;
+
+                _isLoadingSettings = true;
+                try
                 {
-                    var doc = JsonSerializer.Deserialize<PersistedSettings>(File.ReadAllText(_settingsDataPath));
                     if (doc != null)
                     {
                         _expandOnClick = doc.ExpandOnClick;
@@ -2002,32 +2054,44 @@ namespace IslandOS.UI
                             _customBreakMinutes = doc.CustomBreakMinutes;
                         }
                     }
+
+                    ExpandOnClickToggle.IsOn = _expandOnClick;
+                    SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
+                    AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                    LockPositionToggle.IsOn = _isPositionLocked;
+                    RamAlertToggle.IsOn = _ramAlertEnabled;
+                    SystemHudsToggle.IsOn = _showSystemHuds;
+                    IdleMetricsToggle.IsOn = _showIdleMetrics;
+                    if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
                 }
-            }
-            catch { }
+                finally
+                {
+                    _isLoadingSettings = false;
+                }
 
-            ExpandOnClickToggle.IsOn = _expandOnClick;
-            SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
-            AutoNotificationToggle.IsOn = _autoNotificationExpand;
-            LockPositionToggle.IsOn = _isPositionLocked;
-            RamAlertToggle.IsOn = _ramAlertEnabled;
-            SystemHudsToggle.IsOn = _showSystemHuds;
-            IdleMetricsToggle.IsOn = _showIdleMetrics;
-            if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
-            _isLoadingSettings = false;
+                UpdatePositionLockUI();
+                UpdateRamThresholdButtonsUI();
 
-            UpdatePositionLockUI();
-            UpdateRamThresholdButtonsUI();
+                if (!_isTimerRunning)
+                {
+                    _timeRemaining = _customFocusMinutes * 60;
+                    TimerText.Text = $"{_customFocusMinutes:D2}:00";
+                }
+                CustomFocusMinutesBox.Text = _customFocusMinutes.ToString();
 
-            _timeRemaining = _customFocusMinutes * 60;
-            CustomFocusMinutesBox.Text = _customFocusMinutes.ToString();
-            TimerText.Text = $"{_customFocusMinutes:D2}:00";
+                if (_startupConfigurationComplete)
+                {
+                    PlaceCanvasWindow();
+                    UpdateCollapsedState();
+                }
+            });
         }
 
         private void SaveSettings()
         {
             try
             {
+                _settingsModifiedByUser = true;
                 var doc = new PersistedSettings
                 {
                     ExpandOnClick = _expandOnClick,
@@ -2044,7 +2108,7 @@ namespace IslandOS.UI
                     ShowIdleMetrics = _showIdleMetrics,
                     PreferredMusicApp = _preferredMusicApp
                 };
-                File.WriteAllText(_settingsDataPath, JsonSerializer.Serialize(doc));
+                _jsonStore.ScheduleSave(_settingsDataPath, doc);
             }
             catch { }
         }
@@ -2842,27 +2906,53 @@ namespace IslandOS.UI
             return string.IsNullOrWhiteSpace(clean) ? "Media" : clean;
         }
 
-        private void LoadMediaHistory()
+        private async Task LoadMediaHistoryAsync()
         {
+            List<MediaHistoryItem> filtered = null;
             try
             {
-                if (!string.IsNullOrEmpty(_mediaHistoryPath) && File.Exists(_mediaHistoryPath))
+                if (!string.IsNullOrEmpty(_mediaHistoryPath))
                 {
-                    var items = JsonSerializer.Deserialize<List<MediaHistoryItem>>(File.ReadAllText(_mediaHistoryPath));
+                    var items = await _jsonStore.ReadAsync<List<MediaHistoryItem>>(_mediaHistoryPath);
                     if (items != null)
                     {
-                        _mediaHistory.Clear();
-                        _mediaHistory.AddRange(items.Where(i => IsDedicatedMusicApp("", i.AppName)).Take(8));
+                        filtered = items.Where(i => IsDedicatedMusicApp("", i.AppName)).Take(8).ToList();
                     }
                 }
             }
             catch { }
 
-            RefreshMediaHistoryUI();
-            if (_currentSession == null)
+            DispatcherQueue.TryEnqueue(() =>
             {
-                ApplyIdleMediaFallback();
-            }
+                if (filtered != null)
+                {
+                    if (!_mediaHistoryModifiedByUser)
+                    {
+                        _mediaHistory.Clear();
+                        _mediaHistory.AddRange(filtered);
+                    }
+                    else
+                    {
+                        foreach (var item in filtered)
+                        {
+                            if (_mediaHistory.Count >= 8) break;
+                            bool exists = _mediaHistory.Any(x =>
+                                string.Equals(x.Title, item.Title, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(x.Artist, item.Artist, StringComparison.OrdinalIgnoreCase));
+                            if (!exists)
+                            {
+                                _mediaHistory.Add(item);
+                            }
+                        }
+                    }
+                }
+
+                RefreshMediaHistoryUI();
+                if (_currentSession == null)
+                {
+                    ApplyIdleMediaFallback();
+                }
+            });
         }
 
         private void SaveMediaHistory()
@@ -2871,7 +2961,16 @@ namespace IslandOS.UI
             {
                 if (!string.IsNullOrEmpty(_mediaHistoryPath))
                 {
-                    File.WriteAllText(_mediaHistoryPath, JsonSerializer.Serialize(_mediaHistory));
+                    _mediaHistoryModifiedByUser = true;
+                    var snapshot = _mediaHistory.Select(m => new MediaHistoryItem
+                    {
+                        Title = m.Title,
+                        Artist = m.Artist,
+                        AppName = m.AppName,
+                        ThumbnailPath = m.ThumbnailPath,
+                        PlayedAtUtc = m.PlayedAtUtc
+                    }).ToList();
+                    _jsonStore.ScheduleSave(_mediaHistoryPath, snapshot);
                 }
             }
             catch { }
@@ -3493,14 +3592,20 @@ namespace IslandOS.UI
         // ====================================================================
         // 8. TASKS MODULE
         // ====================================================================
-        private void LoadTasks()
+        private async Task LoadTasksAsync()
         {
+            List<PersistedTaskItem> items = null;
             try
             {
-                if (File.Exists(_tasksDataPath))
+                items = await _jsonStore.ReadAsync<List<PersistedTaskItem>>(_tasksDataPath);
+            }
+            catch { }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (items != null)
                 {
-                    var items = JsonSerializer.Deserialize<List<PersistedTaskItem>>(File.ReadAllText(_tasksDataPath));
-                    if (items != null)
+                    if (!_tasksModifiedByUser)
                     {
                         _tasksList.Clear();
                         foreach (var item in items)
@@ -3516,16 +3621,42 @@ namespace IslandOS.UI
                             });
                         }
                     }
+                    else
+                    {
+                        var existingIds = new HashSet<string>(_tasksList.Select(t => t.Id));
+                        foreach (var item in items)
+                        {
+                            string id = item.Id ?? Guid.NewGuid().ToString();
+                            if (existingIds.Add(id))
+                            {
+                                _tasksList.Add(new TaskItem
+                                {
+                                    Id = id,
+                                    Title = item.Title ?? "",
+                                    DueTimeText = item.DueTimeText,
+                                    CreatedAt = item.CreatedAt == default ? DateTime.Now : item.CreatedAt,
+                                    IsCompleted = item.IsCompleted,
+                                    Notified = item.Notified
+                                });
+                            }
+                        }
+                    }
                 }
-            }
-            catch { }
-            RefreshTasksEmptyState();
+
+                RefreshTasksEmptyState();
+                UpdateCollapsedState();
+                if (_startupConfigurationComplete && !_isExpanded)
+                {
+                    RecalculateTargetSize();
+                }
+            });
         }
 
         private void SaveTasks()
         {
             try
             {
+                _tasksModifiedByUser = true;
                 var list = _tasksList.Select(t => new PersistedTaskItem
                 {
                     Id = t.Id,
@@ -3535,7 +3666,7 @@ namespace IslandOS.UI
                     IsCompleted = t.IsCompleted,
                     Notified = t.Notified
                 }).ToList();
-                File.WriteAllText(_tasksDataPath, JsonSerializer.Serialize(list));
+                _jsonStore.ScheduleSave(_tasksDataPath, list);
             }
             catch { }
             RefreshTasksEmptyState();
@@ -3634,21 +3765,30 @@ namespace IslandOS.UI
         // ====================================================================
         // 9. SMART CLIPBOARD MODULE (SINGLE-LINE + COPIED IMAGE SUPPORT)
         // ====================================================================
-        private void LoadClipboardHistory()
+        private async Task LoadClipboardHistoryAsync()
         {
+            List<PersistedClipboardItem> validItems = null;
             try
             {
-                if (File.Exists(_clipboardDataPath))
+                var items = await _jsonStore.ReadAsync<List<PersistedClipboardItem>>(_clipboardDataPath);
+                if (items != null)
                 {
-                    var items = JsonSerializer.Deserialize<List<PersistedClipboardItem>>(File.ReadAllText(_clipboardDataPath));
-                    if (items != null)
+                    validItems = await Task.Run(() => items
+                        .Where(i => !i.IsImage || (!string.IsNullOrWhiteSpace(i.ImagePath) && File.Exists(i.ImagePath)))
+                        .ToList());
+                }
+            }
+            catch { }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (validItems != null)
+                {
+                    if (!_clipboardModifiedByUser)
                     {
                         _allClipboardItems.Clear();
-                        foreach (var i in items)
+                        foreach (var i in validItems)
                         {
-                            if (i.IsImage && (string.IsNullOrWhiteSpace(i.ImagePath) || !File.Exists(i.ImagePath)))
-                                continue;
-
                             _allClipboardItems.Add(CreateClipboardItem(
                                 i.Text,
                                 i.SourceApp,
@@ -3658,19 +3798,44 @@ namespace IslandOS.UI
                                 i.Id,
                                 i.IsImage,
                                 i.ImagePath,
-                                i.ImageDimensions));
+                                i.ImageDimensions,
+                                imageFileVerified: true));
+                        }
+                    }
+                    else
+                    {
+                        foreach (var i in validItems)
+                        {
+                            bool duplicate = i.IsImage
+                                ? _allClipboardItems.Any(c => c.IsImage && string.Equals(c.ImagePath, i.ImagePath, StringComparison.OrdinalIgnoreCase))
+                                : _allClipboardItems.Any(c => !c.IsImage && c.Text == (i.Text ?? ""));
+                            if (!duplicate)
+                            {
+                                _allClipboardItems.Add(CreateClipboardItem(
+                                    i.Text,
+                                    i.SourceApp,
+                                    i.TimeString,
+                                    i.IsPinned,
+                                    i.IsMasked,
+                                    i.Id,
+                                    i.IsImage,
+                                    i.ImagePath,
+                                    i.ImageDimensions,
+                                    imageFileVerified: true));
+                            }
                         }
                     }
                 }
-            }
-            catch { }
-            RefreshClipboardFilter();
+
+                RefreshClipboardFilter();
+            });
         }
 
         private void SaveClipboardHistory()
         {
             try
             {
+                _clipboardModifiedByUser = true;
                 var list = _allClipboardItems.Select(c => new PersistedClipboardItem
                 {
                     Id = c.Id,
@@ -3683,7 +3848,7 @@ namespace IslandOS.UI
                     ImagePath = c.ImagePath,
                     ImageDimensions = c.ImageDimensions
                 }).ToList();
-                File.WriteAllText(_clipboardDataPath, JsonSerializer.Serialize(list));
+                _jsonStore.ScheduleSave(_clipboardDataPath, list);
             }
             catch { }
         }
@@ -3717,7 +3882,8 @@ namespace IslandOS.UI
             string id = null,
             bool isImage = false,
             string imagePath = null,
-            string imageDimensions = null)
+            string imageDimensions = null,
+            bool imageFileVerified = false)
         {
             var item = new ClipboardItem
             {
@@ -3731,7 +3897,7 @@ namespace IslandOS.UI
                 ImagePath = imagePath ?? "",
                 ImageDimensions = imageDimensions ?? ""
             };
-            item.ComputeVisuals();
+            item.ComputeVisuals(imageFileVerified);
             return item;
         }
 
@@ -4073,25 +4239,53 @@ namespace IslandOS.UI
         // ====================================================================
         // 10. CALENDAR MODULE (SINGLE-MONTH GRID + COLORFUL AGENDA)
         // ====================================================================
-        private void LoadCalendarData()
+        private async Task LoadCalendarDataAsync()
         {
+            List<PersistedCalendarEvent> loaded = null;
             try
             {
-                if (File.Exists(_calendarDataPath))
-                {
-                    var loaded = JsonSerializer.Deserialize<List<PersistedCalendarEvent>>(File.ReadAllText(_calendarDataPath));
-                    if (loaded != null) _allCalendarEvents = loaded;
-                }
+                loaded = await _jsonStore.ReadAsync<List<PersistedCalendarEvent>>(_calendarDataPath);
             }
             catch { }
-            RefreshCalendarUI();
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (loaded != null)
+                {
+                    if (!_calendarModifiedByUser)
+                    {
+                        _allCalendarEvents = loaded;
+                    }
+                    else
+                    {
+                        var existingIds = new HashSet<string>(_allCalendarEvents.Select(e => e.Id));
+                        foreach (var ev in loaded)
+                        {
+                            if (existingIds.Add(ev.Id))
+                            {
+                                _allCalendarEvents.Add(ev);
+                            }
+                        }
+                    }
+                }
+                RefreshCalendarUI();
+            });
         }
 
         private void SaveCalendarData()
         {
             try
             {
-                File.WriteAllText(_calendarDataPath, JsonSerializer.Serialize(_allCalendarEvents));
+                _calendarModifiedByUser = true;
+                var snapshot = _allCalendarEvents.Select(e => new PersistedCalendarEvent
+                {
+                    Id = e.Id,
+                    Date = e.Date,
+                    Title = e.Title,
+                    TimeText = e.TimeText,
+                    MeetingUrl = e.MeetingUrl
+                }).ToList();
+                _jsonStore.ScheduleSave(_calendarDataPath, snapshot);
             }
             catch { }
         }
@@ -4629,29 +4823,53 @@ namespace IslandOS.UI
         // ====================================================================
         // 12. REAL-LIFE SHELF MODULE (UNLIMITED ITEMS + DRAG-OUT COPY REPEATEDLY)
         // ====================================================================
-        private void LoadShelf()
+        private async Task LoadShelfAsync()
         {
+            List<string> validPaths = null;
             try
             {
-                if (File.Exists(_shelfDataPath))
+                var data = await _jsonStore.ReadAsync<List<string>>(_shelfDataPath);
+                if (data != null)
                 {
-                    var data = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_shelfDataPath));
-                    if (data != null)
-                    {
-                        _shelfFiles = data.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).Distinct().ToList();
-                    }
+                    validPaths = await Task.Run(() => data
+                        .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                        .Distinct()
+                        .ToList());
                 }
             }
             catch { }
 
-            RebuildShelfGrid();
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (validPaths != null)
+                {
+                    if (!_shelfModifiedByUser)
+                    {
+                        _shelfFiles = validPaths;
+                    }
+                    else
+                    {
+                        foreach (var path in validPaths)
+                        {
+                            if (!_shelfFiles.Contains(path))
+                            {
+                                _shelfFiles.Add(path);
+                            }
+                        }
+                    }
+                }
+
+                RebuildShelfGrid();
+            });
         }
 
         private void SaveShelf()
         {
             try
             {
-                File.WriteAllText(_shelfDataPath, JsonSerializer.Serialize(_shelfFiles));
+                _shelfModifiedByUser = true;
+                var snapshot = new List<string>(_shelfFiles);
+                _jsonStore.ScheduleSave(_shelfDataPath, snapshot);
             }
             catch { }
         }
@@ -4667,7 +4885,7 @@ namespace IslandOS.UI
                 ShelfItemsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             }
 
-            _shelfFiles.RemoveAll(p => string.IsNullOrWhiteSpace(p) || !File.Exists(p));
+            _shelfFiles.RemoveAll(string.IsNullOrWhiteSpace);
 
             int count = _shelfFiles.Count;
             ShelfStatusText.Text = count == 0
@@ -5129,7 +5347,7 @@ namespace IslandOS.UI
         public SolidColorBrush BadgeBrush { get; set; } = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 6, 182, 212));
         public string BadgeGlyph { get; set; } = "\uE8C8";
 
-        public void ComputeVisuals()
+        public void ComputeVisuals(bool imageFileVerified = false)
         {
             if (IsImage)
             {
@@ -5137,7 +5355,7 @@ namespace IslandOS.UI
                 BadgeGlyph = "\uEB9F";
                 try
                 {
-                    if (!string.IsNullOrWhiteSpace(ImagePath) && File.Exists(ImagePath))
+                    if (!string.IsNullOrWhiteSpace(ImagePath) && (imageFileVerified || File.Exists(ImagePath)))
                     {
                         var bmp = new BitmapImage
                         {
