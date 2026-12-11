@@ -139,6 +139,7 @@ namespace IslandOS.UI
         private readonly List<MediaHistoryItem> _mediaHistory = new List<MediaHistoryItem>();
 
         private HashSet<string> _connectedBluetoothDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private List<string> _lastConnectedBluetoothDevices = new List<string>();
         private bool _bluetoothInitialized = false;
         private bool _bluetoothPollInFlight = false;
 
@@ -146,6 +147,33 @@ namespace IslandOS.UI
         private int _latestRamPercent = 0;
         private int _latestCpuPercent = 0;
         private long _lastHighRamAlertTick = 0;
+
+        // Cached idle-control state for dirty checks
+        private string _lastCollapsedTimeText;
+        private int _lastMetricsSlideRamPercent = -1;
+        private int _lastMetricsSlideRamBand = -1;
+
+        // Cached UI-thread SolidColorBrush instances (initialized on UI thread in constructor)
+        private SolidColorBrush _brushRamCritical;
+        private SolidColorBrush _brushRamWarning;
+        private SolidColorBrush _brushRamNormal;
+        private SolidColorBrush _brushRamCriticalBorderWarn;
+        private SolidColorBrush _brushRamCriticalBorderNormal;
+        private SolidColorBrush _brushRamWarningBorder;
+        private SolidColorBrush _brushRamNormalBorder;
+        private SolidColorBrush _brushMetricsNormal;
+        private SolidColorBrush _brushCollapsedRamBgCritical;
+        private SolidColorBrush _brushCollapsedRamBgWarning;
+        private SolidColorBrush _brushCollapsedRamTextCritical;
+        private SolidColorBrush _brushCollapsedRamTextWarning;
+        private SolidColorBrush _brushStatusConnectedGreen;
+        private SolidColorBrush _brushStatusInactive;
+        private SolidColorBrush _brushSkyBlue;
+        private SolidColorBrush _brushBluetoothActive;
+        private SolidColorBrush _brushMicMutedText;
+        private SolidColorBrush _brushMicOnText;
+        private SolidColorBrush _brushBatteryCharging;
+        private SolidColorBrush _brushBatteryLow;
 
         // Expansion & Interaction State
         private bool _isExpanded = false;
@@ -171,6 +199,13 @@ namespace IslandOS.UI
         private int _batteryAlertVersion = 0;
         private Windows.System.Power.BatteryStatus _lastBatteryStatus;
         private int _lastBatteryPercent = -1;
+        private bool _batteryVisualsInitialized = false;
+        private int _lastRenderedBatteryPercent = -1;
+        private Windows.System.Power.BatteryStatus _lastRenderedBatteryStatus;
+
+        private bool IsSystemPanelVisible => _isExpanded && _activeTab == "System";
+        private bool IsMediaPanelVisible => _isExpanded && _activeTab == "Media";
+        private bool IsTasksPanelVisible => _isExpanded && _activeTab == "Tasks";
 
         // Media State
         private GlobalSystemMediaTransportControlsSessionManager _smtcManager;
@@ -313,6 +348,7 @@ namespace IslandOS.UI
             try
             {
                 this.InitializeComponent();
+                InitializeCachedBrushes();
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 RootGrid.Loaded += OnWindowLoaded;
@@ -375,7 +411,7 @@ namespace IslandOS.UI
                 }
                 _currentIdleSlide = TimeSlide;
 
-                CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+                UpdateCollapsedTimeText();
                 UpdateCollapsedState();
 
                 StartAudioWaveform();
@@ -389,12 +425,48 @@ namespace IslandOS.UI
             }
         }
 
+        private void InitializeCachedBrushes()
+        {
+            _brushRamCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 248, 113, 113));
+            _brushRamWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 251, 191, 36));
+            _brushRamNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 168, 85, 247));
+            _brushRamCriticalBorderWarn = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 248, 113, 113));
+            _brushRamCriticalBorderNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 248, 113, 113));
+            _brushRamWarningBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 251, 191, 36));
+            _brushRamNormalBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 168, 85, 247));
+            _brushMetricsNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 211, 238));
+            _brushCollapsedRamBgCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(70, 239, 68, 68));
+            _brushCollapsedRamBgWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(60, 245, 158, 11));
+            _brushCollapsedRamTextCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 254, 202, 202));
+            _brushCollapsedRamTextWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 253, 230, 138));
+            _brushStatusConnectedGreen = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 52, 211, 153));
+            _brushStatusInactive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+            _brushSkyBlue = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+            _brushBluetoothActive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 129, 140, 248));
+            _brushMicMutedText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 252, 165, 165));
+            _brushMicOnText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 226, 232, 240));
+            _brushBatteryCharging = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
+            _brushBatteryLow = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+
+            TaskItem.InitializeCachedBrushes();
+        }
+
+        private void UpdateCollapsedTimeText()
+        {
+            string nowText = DateTime.Now.ToString("HH:mm");
+            if (!string.Equals(nowText, _lastCollapsedTimeText, StringComparison.Ordinal))
+            {
+                _lastCollapsedTimeText = nowText;
+                CollapsedTimeText.Text = nowText;
+            }
+        }
+
         // ====================================================================
         // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (PITCH BLACK, BORDERLESS)
         // ====================================================================
         private void UpdateCollapsedState()
         {
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            UpdateCollapsedTimeText();
 
             int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
             CollapsedTaskIndicator.Visibility = pendingTasks > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -417,15 +489,9 @@ namespace IslandOS.UI
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
                 bool critical = _latestRamPercent >= 90;
-                CollapsedRamIndicator.Background = new SolidColorBrush(critical
-                    ? Windows.UI.Color.FromArgb(70, 239, 68, 68)
-                    : Windows.UI.Color.FromArgb(60, 245, 158, 11));
-                CollapsedRamIcon.Foreground = new SolidColorBrush(critical
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : Windows.UI.Color.FromArgb(255, 251, 191, 36));
-                CollapsedRamText.Foreground = new SolidColorBrush(critical
-                    ? Windows.UI.Color.FromArgb(255, 254, 202, 202)
-                    : Windows.UI.Color.FromArgb(255, 253, 230, 138));
+                CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
+                CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
+                CollapsedRamText.Foreground = critical ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
             }
             else
             {
@@ -1855,14 +1921,36 @@ namespace IslandOS.UI
                 }
             }
 
-            if (tag == "Calendar")
+            if (tag == "Media")
+            {
+                if (_isExpanded && _currentSession != null)
+                {
+                    UpdateTimeline(_currentSession);
+                }
+            }
+            else if (tag == "Calendar")
             {
                 RefreshCalendarUI();
             }
+            else if (tag == "Tasks")
+            {
+                if (_isExpanded)
+                {
+                    foreach (var task in _tasksList)
+                    {
+                        task.RefreshRelativeTime();
+                    }
+                }
+            }
             else if (tag == "System")
             {
-                RefreshSystemMetricsUI();
-                SyncHardwareSlidersFromSystem();
+                if (_isExpanded)
+                {
+                    RefreshSystemMetricsUI();
+                    SyncHardwareSlidersFromSystem();
+                    RefreshAudioDeviceAndMicUI();
+                    ApplyCachedBluetoothStatusUI();
+                }
             }
         }
 
@@ -2283,8 +2371,8 @@ namespace IslandOS.UI
             _latestCpuPercent = snap.CpuPercent;
             _latestRamPercent = snap.RamPercent;
 
-            // Update System Panel Cards
-            if (SysCpuText != null)
+            // Update System Panel Cards (only while SystemPanel is visible)
+            if (IsSystemPanelVisible && SysCpuText != null)
             {
                 SysCpuText.Text = $"{snap.CpuPercent}%";
                 SysCpuBar.Value = snap.CpuPercent;
@@ -2298,12 +2386,15 @@ namespace IslandOS.UI
 
                 bool ramCrit = snap.RamPercent >= 90;
                 bool ramWarn = snap.RamPercent >= _ramAlertThreshold;
-                var ramColor = ramCrit
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : (ramWarn ? Windows.UI.Color.FromArgb(255, 251, 191, 36) : Windows.UI.Color.FromArgb(255, 168, 85, 247));
-                SysRamBar.Foreground = new SolidColorBrush(ramColor);
-                SysRamIcon.Foreground = new SolidColorBrush(ramColor);
-                SysRamCard.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(ramWarn ? (byte)110 : (byte)38, ramColor.R, ramColor.G, ramColor.B));
+                SolidColorBrush ramBrush = ramCrit
+                    ? _brushRamCritical
+                    : (ramWarn ? _brushRamWarning : _brushRamNormal);
+                SolidColorBrush ramBorderBrush = ramCrit
+                    ? (ramWarn ? _brushRamCriticalBorderWarn : _brushRamCriticalBorderNormal)
+                    : (ramWarn ? _brushRamWarningBorder : _brushRamNormalBorder);
+                SysRamBar.Foreground = ramBrush;
+                SysRamIcon.Foreground = ramBrush;
+                SysRamCard.BorderBrush = ramBorderBrush;
 
                 SysNetDownText.Text = $"↓ {SystemMetricsCollector.FormatSpeed(snap.NetDownBytesPerSec)}";
                 SysNetUpText.Text = $"↑ {SystemMetricsCollector.FormatSpeed(snap.NetUpBytesPerSec)}";
@@ -2312,27 +2403,27 @@ namespace IslandOS.UI
                 SysWifiStatusText.Text = snap.IsWifiConnected
                     ? (string.IsNullOrWhiteSpace(_lastWifiSsid) ? "Wi-Fi On" : _lastWifiSsid)
                     : "Wi-Fi Off";
-                SysWifiIcon.Foreground = new SolidColorBrush(snap.IsWifiConnected
-                    ? Windows.UI.Color.FromArgb(255, 52, 211, 153)
-                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                SysWifiIcon.Foreground = snap.IsWifiConnected ? _brushStatusConnectedGreen : _brushStatusInactive;
 
                 SysEthernetStatusText.Text = snap.IsEthernetConnected
                     ? (snap.EthernetSpeedMbps > 0 ? $"Eth {snap.EthernetSpeedMbps}M" : "Ethernet On")
                     : "Ethernet Off";
-                SysEthIcon.Foreground = new SolidColorBrush(snap.IsEthernetConnected
-                    ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
-                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                SysEthIcon.Foreground = snap.IsEthernetConnected ? _brushSkyBlue : _brushStatusInactive;
             }
 
-            // Update Idle Carousel Metrics Slide
+            // Update Idle Carousel Metrics Slide (only when RAM % or severity band changes)
             if (MetricsSlideText != null)
             {
-                MetricsSlideText.Text = $"RAM {snap.RamPercent}%";
-                MetricsSlideIcon.Foreground = new SolidColorBrush(snap.RamPercent >= 90
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : (snap.RamPercent >= _ramAlertThreshold
-                        ? Windows.UI.Color.FromArgb(255, 251, 191, 36)
-                        : Windows.UI.Color.FromArgb(255, 34, 211, 238)));
+                int ramBand = snap.RamPercent >= 90 ? 2 : (snap.RamPercent >= _ramAlertThreshold ? 1 : 0);
+                if (snap.RamPercent != _lastMetricsSlideRamPercent || ramBand != _lastMetricsSlideRamBand)
+                {
+                    _lastMetricsSlideRamPercent = snap.RamPercent;
+                    _lastMetricsSlideRamBand = ramBand;
+                    MetricsSlideText.Text = $"RAM {snap.RamPercent}%";
+                    MetricsSlideIcon.Foreground = ramBand == 2
+                        ? _brushRamCritical
+                        : (ramBand == 1 ? _brushRamWarning : _brushMetricsNormal);
+                }
             }
 
             // High RAM Detection & Collapsed Alert
@@ -2396,16 +2487,6 @@ namespace IslandOS.UI
 
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (SysBluetoothStatusText != null)
-                    {
-                        SysBluetoothStatusText.Text = currentList.Count == 0
-                            ? "BT Idle"
-                            : (currentList.Count == 1 ? currentList[0] : $"{currentList.Count} BT Devices");
-                        SysBtIcon.Foreground = new SolidColorBrush(currentList.Count > 0
-                            ? Windows.UI.Color.FromArgb(255, 129, 140, 248)
-                            : Windows.UI.Color.FromArgb(255, 100, 116, 139));
-                    }
-
                     if (_bluetoothInitialized && allowAlert && _showSystemHuds && !_isExpanded)
                     {
                         var added = currentList.FirstOrDefault(d => !_connectedBluetoothDevices.Contains(d));
@@ -2424,7 +2505,13 @@ namespace IslandOS.UI
                     }
 
                     _connectedBluetoothDevices = currentSet;
+                    _lastConnectedBluetoothDevices = currentList;
                     _bluetoothInitialized = true;
+
+                    if (IsSystemPanelVisible)
+                    {
+                        ApplyCachedBluetoothStatusUI();
+                    }
                 });
             }
             catch { }
@@ -2432,6 +2519,16 @@ namespace IslandOS.UI
             {
                 _bluetoothPollInFlight = false;
             }
+        }
+
+        private void ApplyCachedBluetoothStatusUI()
+        {
+            if (SysBluetoothStatusText == null) return;
+            int count = _lastConnectedBluetoothDevices.Count;
+            SysBluetoothStatusText.Text = count == 0
+                ? "BT Idle"
+                : (count == 1 ? _lastConnectedBluetoothDevices[0] : $"{count} BT Devices");
+            SysBtIcon.Foreground = count > 0 ? _brushBluetoothActive : _brushStatusInactive;
         }
 
         // --- Interactive System Panel Controls ---
@@ -2488,16 +2585,12 @@ namespace IslandOS.UI
             if (SysMicMuteIcon != null)
             {
                 SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
-                SysMicMuteIcon.Foreground = new SolidColorBrush(isMuted
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : Windows.UI.Color.FromArgb(255, 52, 211, 153));
+                SysMicMuteIcon.Foreground = isMuted ? _brushRamCritical : _brushStatusConnectedGreen;
             }
             if (SysMicMuteText != null)
             {
                 SysMicMuteText.Text = isMuted ? "Mic Muted" : "Mic On";
-                SysMicMuteText.Foreground = new SolidColorBrush(isMuted
-                    ? Windows.UI.Color.FromArgb(255, 252, 165, 165)
-                    : Windows.UI.Color.FromArgb(255, 226, 232, 240));
+                SysMicMuteText.Foreground = isMuted ? _brushMicMutedText : _brushMicOnText;
             }
         }
 
@@ -2560,7 +2653,7 @@ namespace IslandOS.UI
 
         private async void SystemTickTimer_Tick(object sender, object e)
         {
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            UpdateCollapsedTimeText();
 
             // Collect live CPU, RAM, Network & Ethernet metrics every second
             RefreshSystemMetricsUI();
@@ -2570,7 +2663,10 @@ namespace IslandOS.UI
             if (_idleTickCounter % 3 == 0)
             {
                 AdvanceIdleCarousel();
-                RefreshAudioDeviceAndMicUI();
+                if (IsSystemPanelVisible)
+                {
+                    RefreshAudioDeviceAndMicUI();
+                }
             }
             if (_idleTickCounter % 2 == 0)
             {
@@ -2604,11 +2700,12 @@ namespace IslandOS.UI
                 }
             }
 
-            if (_currentSession != null && _isMediaPlaying)
+            if (IsMediaPanelVisible && _currentSession != null && _isMediaPlaying)
             {
                 UpdateTimeline(_currentSession);
             }
 
+            bool refreshTaskTimes = IsTasksPanelVisible;
             string nowTimeStr = DateTime.Now.ToString("h:mm tt");
             foreach (var task in _tasksList)
             {
@@ -2621,7 +2718,10 @@ namespace IslandOS.UI
                         ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
                     }
                 }
-                task.RefreshRelativeTime();
+                if (refreshTaskTimes)
+                {
+                    task.RefreshRelativeTime();
+                }
             }
 
             await CheckSystemNotificationsAsync();
@@ -2656,10 +2756,16 @@ namespace IslandOS.UI
             {
                 session.MediaPropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
                 session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
-                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateTimeline(s); });
+                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (s == _currentSession && IsMediaPanelVisible) UpdateTimeline(s);
+                });
             }
             UpdateMedia(session);
-            UpdateTimeline(session);
+            if (IsMediaPanelVisible)
+            {
+                UpdateTimeline(session);
+            }
         }
 
         private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
@@ -3354,6 +3460,15 @@ namespace IslandOS.UI
                 int charge = (rawCharge < 0 || rawCharge > 100) ? 100 : rawCharge;
                 var status = Windows.System.Power.PowerManager.BatteryStatus;
 
+                if (_batteryVisualsInitialized && charge == _lastRenderedBatteryPercent && status == _lastRenderedBatteryStatus)
+                {
+                    return;
+                }
+
+                _batteryVisualsInitialized = true;
+                _lastRenderedBatteryPercent = charge;
+                _lastRenderedBatteryStatus = status;
+
                 BatteryText.Text = $"{charge}%";
                 BatterySlideText.Text = $"{charge}%";
 
@@ -3362,30 +3477,27 @@ namespace IslandOS.UI
                     BatteryStateLabel.Text = "Charging";
                     BatteryIcon.Glyph = "\uE83E";
                     BatterySlideIcon.Glyph = "\uE83E";
-                    var green = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
-                    BatteryIcon.Foreground = green;
-                    BatteryText.Foreground = green;
-                    BatterySlideIcon.Foreground = green;
+                    BatteryIcon.Foreground = _brushBatteryCharging;
+                    BatteryText.Foreground = _brushBatteryCharging;
+                    BatterySlideIcon.Foreground = _brushBatteryCharging;
                 }
                 else if (charge <= 20)
                 {
                     BatteryStateLabel.Text = "Low Battery";
                     BatteryIcon.Glyph = "\uE850";
                     BatterySlideIcon.Glyph = "\uE850";
-                    var orange = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
-                    BatteryIcon.Foreground = orange;
-                    BatteryText.Foreground = orange;
-                    BatterySlideIcon.Foreground = orange;
+                    BatteryIcon.Foreground = _brushBatteryLow;
+                    BatteryText.Foreground = _brushBatteryLow;
+                    BatterySlideIcon.Foreground = _brushBatteryLow;
                 }
                 else
                 {
                     BatteryStateLabel.Text = "Battery";
                     BatteryIcon.Glyph = "\uE83F";
                     BatterySlideIcon.Glyph = "\uE83F";
-                    var sky = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
-                    BatteryIcon.Foreground = sky;
-                    BatteryText.Foreground = sky;
-                    BatterySlideIcon.Foreground = sky;
+                    BatteryIcon.Foreground = _brushSkyBlue;
+                    BatteryText.Foreground = _brushSkyBlue;
+                    BatterySlideIcon.Foreground = _brushSkyBlue;
                 }
             }
             catch { }
@@ -4980,60 +5092,6 @@ namespace IslandOS.UI
         public DateTime CreatedAt { get; set; }
         public bool IsCompleted { get; set; }
         public bool Notified { get; set; }
-    }
-
-    public class TaskItem : INotifyPropertyChanged
-    {
-        public string Id { get; set; } = Guid.NewGuid().ToString();
-
-        private string _title;
-        public string Title
-        {
-            get => _title;
-            set { _title = value; Notify(nameof(Title)); }
-        }
-
-        public string DueTimeText { get; set; }
-        public DateTime CreatedAt { get; set; } = DateTime.Now;
-        public bool Notified { get; set; }
-
-        public string DisplayTime
-        {
-            get
-            {
-                if (!string.IsNullOrWhiteSpace(DueTimeText)) return DueTimeText;
-                TimeSpan age = DateTime.Now - CreatedAt;
-                if (age.TotalMinutes < 1) return "now";
-                if (age.TotalHours < 1) return $"{(int)age.TotalMinutes}m";
-                if (age.TotalDays < 1) return $"{(int)age.TotalHours}h";
-                return $"{(int)age.TotalDays}d";
-            }
-        }
-
-        private bool _isCompleted;
-        public bool IsCompleted
-        {
-            get => _isCompleted;
-            set
-            {
-                _isCompleted = value;
-                Notify(nameof(IsCompleted));
-                Notify(nameof(StrikethroughVisibility));
-                Notify(nameof(IncompleteVisibility));
-                Notify(nameof(TitleBrush));
-            }
-        }
-
-        public Visibility StrikethroughVisibility => _isCompleted ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility IncompleteVisibility => _isCompleted ? Visibility.Collapsed : Visibility.Visible;
-        public SolidColorBrush TitleBrush => _isCompleted
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139))
-            : new SolidColorBrush(Microsoft.UI.Colors.White);
-
-        public void RefreshRelativeTime() => Notify(nameof(DisplayTime));
-
-        public event PropertyChangedEventHandler PropertyChanged;
-        private void Notify(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
     }
 
     public class PersistedClipboardItem
