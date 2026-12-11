@@ -175,21 +175,32 @@ namespace IslandOS.UI
         private SolidColorBrush _brushBatteryCharging;
         private SolidColorBrush _brushBatteryLow;
 
-        // Expansion & Interaction State
+        // Expansion, Focus & Interaction State
+        private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private bool _isExpanded = false;
         private bool _isHidden = false;
-        private bool _expandOnClick = false;
-        private bool _switchTabsOnHover = true;
+        private bool _expandOnClick = true;
+        private bool _switchTabsOnHover = false;
+        private bool _alwaysShowInAltTab = false;
         private bool _autoNotificationExpand = true;
         private bool _isDraggingFromShelf = false;
         private string _activeTab = "Media";
         private long _lastExpandTick = 0;
         private long _cursorOutsideStartTick = 0;
         private bool _wasMousePressedOutside = false;
+        private bool _wasEscapePressedOutside = false;
+        private DispatcherTimer _hoverTabSwitchTimer;
+        private string _pendingHoverTabTag;
+        private bool _isKeyboardNavigatingTopNav = false;
 
         // Notification Banner State
         private bool _isNotificationShowing = false;
         private int _notificationVersion = 0;
+        private DispatcherTimer _notificationAutoHideTimer;
+        private bool _isNotificationBannerHovered = false;
+        private bool _isNotificationBannerFocused = false;
+        private TimeSpan _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
+        private long _notificationTimerStartedTick = 0;
         private HashSet<uint> _seenSystemNotificationIds = new HashSet<uint>();
         private bool _systemNotificationsInitialized = false;
         private bool _systemNotificationAccessGranted = false;
@@ -382,6 +393,12 @@ namespace IslandOS.UI
 
                 _hudPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
                 _hudPollTimer.Tick += HudPollTimer_Tick;
+
+                _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
+
+                _notificationAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4200) };
+                _notificationAutoHideTimer.Tick += NotificationAutoHideTimer_Tick;
 
                 EnsureNoiseTextureAndTactileSound();
                 ApplyDepthAndNoiseToTree(RootLayout);
@@ -694,7 +711,6 @@ namespace IslandOS.UI
             DispatcherQueue.TryEnqueue(() =>
             {
                 _notificationVersion++;
-                int currentVer = _notificationVersion;
 
                 NotifBannerApp.Text = (appName ?? "ISLANDOS").ToUpperInvariant();
                 NotifBannerTime.Text = DateTime.Now.ToString("HH:mm");
@@ -706,6 +722,10 @@ namespace IslandOS.UI
                 if (_isExpanded) return;
 
                 _isNotificationShowing = true;
+                _isNotificationBannerHovered = false;
+                _isNotificationBannerFocused = false;
+                _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
+
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
@@ -714,22 +734,57 @@ namespace IslandOS.UI
                 _activeDamping = OpenSpringDamping;
                 RecalculateTargetSize();
 
-                Task.Delay(4200).ContinueWith(_ =>
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (_notificationVersion == currentVer && _isNotificationShowing)
-                        {
-                            HideNotificationBanner();
-                        }
-                    });
-                });
+                StartNotificationAutoHideTimer(_notificationRemainingDuration);
             });
         }
 
-        private void HideNotificationBanner()
+        private void StartNotificationAutoHideTimer(TimeSpan duration)
         {
+            if (_notificationAutoHideTimer == null) return;
+            _notificationAutoHideTimer.Stop();
+            _notificationRemainingDuration = duration < TimeSpan.FromMilliseconds(500)
+                ? TimeSpan.FromMilliseconds(500)
+                : duration;
+            _notificationAutoHideTimer.Interval = _notificationRemainingDuration;
+            _notificationTimerStartedTick = Environment.TickCount64;
+            _notificationAutoHideTimer.Start();
+        }
+
+        private void PauseNotificationAutoHideTimer()
+        {
+            if (_notificationAutoHideTimer == null || !_notificationAutoHideTimer.IsEnabled) return;
+            long elapsedMs = Math.Max(0, Environment.TickCount64 - _notificationTimerStartedTick);
+            double remainingMs = Math.Max(500, _notificationRemainingDuration.TotalMilliseconds - elapsedMs);
+            _notificationRemainingDuration = TimeSpan.FromMilliseconds(remainingMs);
+            _notificationAutoHideTimer.Stop();
+        }
+
+        private void ResumeNotificationAutoHideTimerIfIdle()
+        {
+            if (!_isNotificationShowing) return;
+            if (_focusCoordinator.ShouldPauseNotificationAutoHide(_isNotificationBannerHovered, _isNotificationBannerFocused))
+            {
+                return;
+            }
+
+            StartNotificationAutoHideTimer(_notificationRemainingDuration);
+        }
+
+        private void NotificationAutoHideTimer_Tick(object sender, object e)
+        {
+            _notificationAutoHideTimer?.Stop();
+            if (_isNotificationShowing && !_focusCoordinator.ShouldPauseNotificationAutoHide(_isNotificationBannerHovered, _isNotificationBannerFocused))
+            {
+                HideNotificationBanner();
+            }
+        }
+
+        private void HideNotificationBanner(bool restorePreviousFocus = false)
+        {
+            _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _isNotificationBannerHovered = false;
+            _isNotificationBannerFocused = false;
             NotificationBanner.Visibility = Visibility.Collapsed;
 
             if (_isExpanded)
@@ -744,23 +799,90 @@ namespace IslandOS.UI
                 CollapsedContent.Visibility = Visibility.Visible;
                 CollapsedContent.Opacity = 1;
                 UpdateCollapsedState();
+
+                if (restorePreviousFocus)
+                {
+                    _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                }
             }
 
             RecalculateTargetSize();
         }
 
+        private void NotificationBanner_PointerEntered(object sender, PointerRoutedEventArgs e)
+        {
+            _isNotificationBannerHovered = true;
+            PauseNotificationAutoHideTimer();
+        }
+
+        private void NotificationBanner_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            _isNotificationBannerHovered = false;
+            ResumeNotificationAutoHideTimerIfIdle();
+        }
+
+        private void NotificationBanner_GotFocus(object sender, RoutedEventArgs e)
+        {
+            _isNotificationBannerFocused = true;
+            PauseNotificationAutoHideTimer();
+        }
+
+        private void NotificationBanner_LostFocus(object sender, RoutedEventArgs e)
+        {
+            var focused = RootLayout?.XamlRoot != null
+                ? FocusManager.GetFocusedElement(RootLayout.XamlRoot) as DependencyObject
+                : null;
+            if (!IsDescendantOf(focused, NotificationBanner))
+            {
+                _isNotificationBannerFocused = false;
+                ResumeNotificationAutoHideTimerIfIdle();
+            }
+        }
+
+        private void NotificationBanner_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (!_isNotificationShowing) return;
+            if ((e.Key == VirtualKey.Enter || e.Key == VirtualKey.Space) &&
+                !IsDescendantOf(e.OriginalSource as DependencyObject, DismissNotificationButton))
+            {
+                e.Handled = true;
+                ActivateNotificationBanner(IslandActivationSource.KeyboardHotkey);
+            }
+        }
+
+        private void ActivateNotificationBanner(IslandActivationSource activationSource)
+        {
+            _notificationVersion++;
+            _notificationAutoHideTimer?.Stop();
+            _isNotificationShowing = false;
+            _isNotificationBannerHovered = false;
+            _isNotificationBannerFocused = false;
+            NotificationBanner.Visibility = Visibility.Collapsed;
+            ExpandIsland(activationSource: activationSource);
+        }
+
+        private void NotificationBannerActionButton_Click(object sender, RoutedEventArgs e)
+        {
+            var source = sender is Control ctrl && ctrl.FocusState == FocusState.Keyboard
+                ? IslandActivationSource.KeyboardHotkey
+                : IslandActivationSource.PointerClick;
+            ActivateNotificationBanner(source);
+        }
+
         private void DismissNotification_Click(object sender, RoutedEventArgs e)
         {
             _notificationVersion++;
-            HideNotificationBanner();
+            bool isKeyboard = sender is Control ctrl && ctrl.FocusState == FocusState.Keyboard;
+            HideNotificationBanner(restorePreviousFocus: isKeyboard);
         }
 
         private void NotificationBanner_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
-            _notificationVersion++;
-            _isNotificationShowing = false;
-            NotificationBanner.Visibility = Visibility.Collapsed;
-            ExpandIsland();
+            if (IsDescendantOf(e.OriginalSource as DependencyObject, DismissNotificationButton))
+            {
+                return;
+            }
+            ActivateNotificationBanner(IslandActivationSource.PointerClick);
         }
 
         // ====================================================================
@@ -772,13 +894,6 @@ namespace IslandOS.UI
             {
                 _startupConfigurationComplete = true;
                 ConfigureWindowLayout();
-            }
-            else if (args.WindowActivationState == WindowActivationState.Deactivated && _expandOnClick && _isExpanded && !_isDraggingFromShelf && !_isDraggingWindow && !HasOpenPopups())
-            {
-                if (Environment.TickCount64 - _lastExpandTick > 300)
-                {
-                    CollapseIsland();
-                }
             }
         }
 
@@ -825,6 +940,29 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void UpdateWindowSwitcherVisibility(bool isExpanded)
+        {
+            if (_hwnd == IntPtr.Zero || _appWindow == null) return;
+            try
+            {
+                bool showInSwitchers = _focusCoordinator.ShouldShowInTaskSwitcher(isExpanded, _alwaysShowInAltTab);
+                _appWindow.IsShownInSwitchers = showInSwitchers;
+
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                int newExStyle = showInSwitchers
+                    ? (exStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+                    : (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+
+                if (newExStyle != exStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
+                    SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                }
+            }
+            catch { }
+        }
+
         private void ConfigureWindowLayout()
         {
             try
@@ -835,9 +973,6 @@ namespace IslandOS.UI
                 WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
                 _appWindow = AppWindow.GetFromWindowId(windowId);
                 if (_appWindow == null) return;
-
-                // Strictly hide from Windows Taskbar and Alt+Tab switcher
-                _appWindow.IsShownInSwitchers = false;
 
                 // Load custom IslandOS App Icon for window & system tray
                 try
@@ -864,9 +999,8 @@ namespace IslandOS.UI
                 this.SystemBackdrop = null;
                 this.ExtendsContentIntoTitleBar = true;
 
-                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                SetWindowLong(_hwnd, GWL_EXSTYLE, (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
-                SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                // Dynamically hide from Alt+Tab when collapsed unless AlwaysShowInAltTab is enabled
+                UpdateWindowSwitcherVisibility(_isExpanded);
 
                 StripDwmOuterFrame();
 
@@ -902,7 +1036,7 @@ namespace IslandOS.UI
         {
             if (uMsg == 0x0312) // WM_HOTKEY
             {
-                ToggleIslandVisibility(null);
+                ToggleIslandVisibility(IslandActivationSource.KeyboardHotkey);
             }
             else if (uMsg == 0x02E0) // WM_DPICHANGED -> re-place the canvas at the new scale
             {
@@ -1175,6 +1309,92 @@ namespace IslandOS.UI
             }
         }
 
+        private bool HasFocusInsideRoot()
+        {
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot;
+                return xamlRoot != null && FocusManager.GetFocusedElement(xamlRoot) != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsDescendantOf(DependencyObject element, DependencyObject ancestor)
+        {
+            if (element == null || ancestor == null) return false;
+            DependencyObject current = element;
+            while (current != null)
+            {
+                if (ReferenceEquals(current, ancestor)) return true;
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return false;
+        }
+
+        private Button GetTabButtonForTag(string tag)
+        {
+            return tag switch
+            {
+                "Media" => SpotifyTab,
+                "System" => SystemTab,
+                "Calendar" => CalendarTab,
+                "Tasks" => TasksTab,
+                "Clipboard" => ClipboardTab,
+                "Shelf" => ShelfTab,
+                "Pomodoro" => PomodoroTab,
+                "Settings" => SettingsButton,
+                _ => SpotifyTab
+            };
+        }
+
+        private void FocusActiveTabButton()
+        {
+            var tabButton = GetTabButtonForTag(_activeTab);
+            tabButton?.Focus(FocusState.Programmatic);
+        }
+
+        private bool TryHandleEscapeDismissal()
+        {
+            if (HasOpenPopups())
+            {
+                return false;
+            }
+
+            if (_isNotificationShowing)
+            {
+                _notificationVersion++;
+                HideNotificationBanner(restorePreviousFocus: true);
+                return true;
+            }
+
+            if (_isExpanded)
+            {
+                CollapseIsland(restorePreviousFocus: true);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void RootLayout_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Escape && TryHandleEscapeDismissal())
+            {
+                e.Handled = true;
+            }
+        }
+
+        private void RootLayout_EscapeAcceleratorInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+        {
+            if (TryHandleEscapeDismissal())
+            {
+                args.Handled = true;
+            }
+        }
+
         private void AnimTimer_Tick(object sender, object e)
         {
             // Lightweight cursor hit-testing only while expanded
@@ -1185,8 +1405,28 @@ namespace IslandOS.UI
                                 pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
 
                 long now = Environment.TickCount64;
+                bool isIslandForeground = GetForegroundWindow() == _hwnd;
+                bool hasFocusInsideRoot = isIslandForeground && HasFocusInsideRoot();
 
-                if (!_expandOnClick)
+                // Allow Escape dismissal of hover-expanded content without moving the pointer (SC 1.4.13)
+                bool escapeDown = (GetAsyncKeyState(0x1B) & 0x8000) != 0;
+                if (_focusCoordinator.ActivationSource == IslandActivationSource.PointerHover &&
+                    !isIslandForeground &&
+                    escapeDown &&
+                    !_wasEscapePressedOutside)
+                {
+                    _wasEscapePressedOutside = true;
+                    CollapseIsland(restorePreviousFocus: false);
+                    return;
+                }
+                _wasEscapePressedOutside = escapeDown;
+
+                bool skipAutoCollapse = _focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(
+                    _expandOnClick,
+                    isIslandForeground,
+                    hasFocusInsideRoot);
+
+                if (!skipAutoCollapse)
                 {
                     if (isInside)
                     {
@@ -1201,18 +1441,22 @@ namespace IslandOS.UI
                         else if (now - _cursorOutsideStartTick > 200)
                         {
                             _cursorOutsideStartTick = 0;
-                            CollapseIsland();
+                            CollapseIsland(restorePreviousFocus: false);
                         }
                     }
                 }
                 else
                 {
-                    bool mouseDown = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
-                    if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 280))
+                    _cursorOutsideStartTick = 0;
+                    if (_expandOnClick)
                     {
-                        CollapseIsland();
+                        bool mouseDown = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
+                        if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 280))
+                        {
+                            CollapseIsland(restorePreviousFocus: false);
+                        }
+                        _wasMousePressedOutside = mouseDown;
                     }
-                    _wasMousePressedOutside = mouseDown;
                 }
             }
         }
@@ -1258,25 +1502,45 @@ namespace IslandOS.UI
             sb.Begin();
         }
 
-        private void ExpandIsland(string targetTab = null)
+        private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
         {
             if (!string.IsNullOrWhiteSpace(targetTab))
             {
                 _activeTab = targetTab;
             }
 
+            _focusCoordinator.BeginExpansion(activationSource, _hwnd);
+            bool shouldActivate = _focusCoordinator.ShouldActivateWindowOnExpand(activationSource);
+
             if (_isExpanded)
             {
+                UpdateWindowSwitcherVisibility(isExpanded: true);
                 SelectTabUI(_activeTab);
                 RecalculateTargetSize();
+
+                if (shouldActivate)
+                {
+                    _focusCoordinator.TryActivateIslandWindow(_hwnd);
+                    this.Activate();
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_isExpanded) FocusActiveTabButton();
+                    });
+                }
                 return;
             }
 
             _isExpanded = true;
+            _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _isNotificationBannerHovered = false;
+            _isNotificationBannerFocused = false;
             _lastExpandTick = Environment.TickCount64;
             _cursorOutsideStartTick = 0;
+            _wasEscapePressedOutside = false;
             int ver = ++_contentTransitionVersion;
+
+            UpdateWindowSwitcherVisibility(isExpanded: true);
 
             _activeStiffness = OpenSpringStiffness;
             _activeDamping = OpenSpringDamping;
@@ -1292,17 +1556,33 @@ namespace IslandOS.UI
             RecalculateTargetSize();
             _animTimer.Start();
 
+            if (shouldActivate)
+            {
+                _focusCoordinator.TryActivateIslandWindow(_hwnd);
+                this.Activate();
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_isExpanded) FocusActiveTabButton();
+                });
+            }
+
             AnimateContentFade(ExpandedContent, ExpandedContentTransform, show: true, durationMs: 210, delayMs: 35);
             _ = ver;
         }
 
-        private void CollapseIsland()
+        private void CollapseIsland(bool restorePreviousFocus = false)
         {
             if (!_isExpanded) return;
             _isExpanded = false;
             _cursorOutsideStartTick = 0;
+            _wasEscapePressedOutside = false;
+            _isKeyboardNavigatingTopNav = false;
+            CancelPendingHoverTabSwitch();
             _animTimer.Stop();
             int ver = ++_contentTransitionVersion;
+
+            UpdateWindowSwitcherVisibility(isExpanded: false);
+            _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus);
 
             _activeStiffness = CloseSpringStiffness;
             _activeDamping = CloseSpringDamping;
@@ -1332,7 +1612,7 @@ namespace IslandOS.UI
             _cursorOutsideStartTick = 0;
             if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive)
             {
-                ExpandIsland();
+                ExpandIsland(activationSource: IslandActivationSource.PointerHover);
             }
         }
 
@@ -1345,7 +1625,7 @@ namespace IslandOS.UI
         {
             if (_isDraggingFromShelf) return;
             _activeTab = "Shelf";
-            if (!_isExpanded) ExpandIsland("Shelf");
+            if (!_isExpanded) ExpandIsland("Shelf", IslandActivationSource.PointerHover);
             else
             {
                 SelectTabUI("Shelf");
@@ -1522,21 +1802,33 @@ namespace IslandOS.UI
 
         private void CloseButton_Click(object sender, RoutedEventArgs e)
         {
-            CollapseIsland();
+            bool isKeyboard = sender is Control ctrl && ctrl.FocusState == FocusState.Keyboard;
+            CollapseIsland(restorePreviousFocus: isKeyboard);
         }
 
         private static void ToggleIslandVisibility(object parameter)
         {
             if (_instance == null) return;
+            var activationSource = parameter is IslandActivationSource src
+                ? src
+                : IslandActivationSource.PointerClick;
+
             if (_instance._isHidden)
             {
                 _instance._isHidden = false;
                 _instance._appWindow.Show();
+                _instance.ExpandIsland(activationSource: activationSource);
             }
             else
             {
-                if (!_instance._isExpanded) _instance.ExpandIsland();
-                else _instance.CollapseIsland();
+                if (!_instance._isExpanded)
+                {
+                    _instance.ExpandIsland(activationSource: activationSource);
+                }
+                else
+                {
+                    _instance.CollapseIsland(restorePreviousFocus: activationSource == IslandActivationSource.KeyboardHotkey);
+                }
             }
         }
 
@@ -1544,7 +1836,7 @@ namespace IslandOS.UI
         {
             _isHidden = false;
             _appWindow?.Show();
-            if (!_isExpanded) ExpandIsland();
+            ExpandIsland(activationSource: IslandActivationSource.PointerClick);
         }
 
         private void ExitApp_Click(object sender, RoutedEventArgs e)
@@ -1554,30 +1846,153 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 4. COLORFUL TOP NAVIGATION TABS & HOVER-TO-SWITCH
+        // 4. COLORFUL TOP NAVIGATION TABS, KEYBOARD NAV & HOVER-INTENT SWITCH
         // ====================================================================
-        private void Tab_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private void TopNav_GotFocus(object sender, RoutedEventArgs e)
         {
-            if (sender is Border border && border.Tag is string tag)
+            if (e.OriginalSource is Control ctrl &&
+                (ctrl.FocusState == FocusState.Keyboard || ctrl.FocusState == FocusState.Programmatic))
             {
+                _isKeyboardNavigatingTopNav = true;
+                CancelPendingHoverTabSwitch();
+            }
+        }
+
+        private void TopNav_LostFocus(object sender, RoutedEventArgs e)
+        {
+            var focused = RootLayout?.XamlRoot != null
+                ? FocusManager.GetFocusedElement(RootLayout.XamlRoot) as DependencyObject
+                : null;
+            if (!IsDescendantOf(focused, TopNav))
+            {
+                _isKeyboardNavigatingTopNav = false;
+            }
+        }
+
+        private void TopNavItem_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key != VirtualKey.Left && e.Key != VirtualKey.Right &&
+                e.Key != VirtualKey.Home && e.Key != VirtualKey.End)
+            {
+                return;
+            }
+
+            var navItems = new List<Button>
+            {
+                SpotifyTab, SystemTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab
+            };
+            if (DragUnlockBadge != null && DragUnlockBadge.Visibility == Visibility.Visible)
+            {
+                navItems.Add(DragUnlockBadge);
+            }
+            navItems.Add(SettingsButton);
+            navItems.Add(CloseButton);
+
+            int currentIndex = navItems.IndexOf(sender as Button);
+            if (currentIndex < 0 || navItems.Count == 0) return;
+
+            int nextIndex = e.Key switch
+            {
+                VirtualKey.Right => (currentIndex + 1) % navItems.Count,
+                VirtualKey.Left => (currentIndex - 1 + navItems.Count) % navItems.Count,
+                VirtualKey.Home => 0,
+                VirtualKey.End => navItems.Count - 1,
+                _ => currentIndex
+            };
+
+            _isKeyboardNavigatingTopNav = true;
+            CancelPendingHoverTabSwitch();
+            navItems[nextIndex].Focus(FocusState.Keyboard);
+            e.Handled = true;
+        }
+
+        private void ScheduleHoverTabSwitch(string tag)
+        {
+            if (_focusCoordinator.ShouldIgnoreHoverTabSwitch(_switchTabsOnHover, _isExpanded, _isKeyboardNavigatingTopNav))
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(tag) || _activeTab == tag)
+            {
+                CancelPendingHoverTabSwitch();
+                return;
+            }
+
+            _pendingHoverTabTag = tag;
+            _hoverTabSwitchTimer?.Stop();
+            _hoverTabSwitchTimer?.Start();
+        }
+
+        private void CancelPendingHoverTabSwitch(string tagFilter = null)
+        {
+            if (tagFilter == null || string.Equals(_pendingHoverTabTag, tagFilter, StringComparison.Ordinal))
+            {
+                _pendingHoverTabTag = null;
+                _hoverTabSwitchTimer?.Stop();
+            }
+        }
+
+        private void HoverTabSwitchTimer_Tick(object sender, object e)
+        {
+            _hoverTabSwitchTimer?.Stop();
+            string targetTag = _pendingHoverTabTag;
+            _pendingHoverTabTag = null;
+
+            if (string.IsNullOrWhiteSpace(targetTag) || _activeTab == targetTag)
+            {
+                return;
+            }
+
+            if (_focusCoordinator.ShouldIgnoreHoverTabSwitch(_switchTabsOnHover, _isExpanded, _isKeyboardNavigatingTopNav))
+            {
+                return;
+            }
+
+            _activeTab = targetTag;
+            SelectTabUI(targetTag);
+            RecalculateTargetSize();
+        }
+
+        private void Tab_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button btn && btn.Tag is string tag)
+            {
+                if (btn.FocusState == FocusState.Pointer)
+                {
+                    _isKeyboardNavigatingTopNav = false;
+                }
+                CancelPendingHoverTabSwitch();
                 _activeTab = tag;
                 SelectTabUI(tag);
                 RecalculateTargetSize();
+                PlayTactileButtonClick();
             }
         }
 
         private void Tab_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            if (_switchTabsOnHover && _isExpanded && sender is Border border && border.Tag is string tag && _activeTab != tag)
+            if (sender is Button btn && btn.Tag is string tag)
             {
-                _activeTab = tag;
-                SelectTabUI(tag);
-                RecalculateTargetSize();
+                ScheduleHoverTabSwitch(tag);
+            }
+        }
+
+        private void Tab_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            if (sender is Button btn && btn.Tag is string tag)
+            {
+                CancelPendingHoverTabSwitch(tag);
             }
         }
 
         private void SettingsButton_Click(object sender, RoutedEventArgs e)
         {
+            if (sender is Control ctrl && ctrl.FocusState == FocusState.Pointer)
+            {
+                _isKeyboardNavigatingTopNav = false;
+            }
+            CancelPendingHoverTabSwitch();
             _activeTab = "Settings";
             SelectTabUI("Settings");
             RecalculateTargetSize();
@@ -1585,12 +2000,12 @@ namespace IslandOS.UI
 
         private void SettingsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            if (_switchTabsOnHover && _isExpanded && _activeTab != "Settings")
-            {
-                _activeTab = "Settings";
-                SelectTabUI("Settings");
-                RecalculateTargetSize();
-            }
+            ScheduleHoverTabSwitch("Settings");
+        }
+
+        private void SettingsButton_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            CancelPendingHoverTabSwitch("Settings");
         }
 
         // ====================================================================
@@ -1761,9 +2176,16 @@ namespace IslandOS.UI
             }
         }
 
+        private bool IsCustomStyledShellButton(Button btn)
+        {
+            return btn == SpotifyTab || btn == SystemTab || btn == CalendarTab ||
+                   btn == TasksTab || btn == ClipboardTab || btn == ShelfTab ||
+                   btn == PomodoroTab || btn == NotificationBannerActionButton;
+        }
+
         private void StyleButtonWithDepthAndNoise(Button btn)
         {
-            if (btn == null) return;
+            if (btn == null || IsCustomStyledShellButton(btn)) return;
             int hash = btn.GetHashCode();
             if (!_styledButtonHashes.Add(hash)) return;
 
@@ -1886,7 +2308,7 @@ namespace IslandOS.UI
             PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
-            Border[] tabs = { SpotifyTab, SystemTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
+            Button[] tabs = { SpotifyTab, SystemTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             foreach (var tab in tabs)
             {
                 string tabTag = tab.Tag as string ?? "";
@@ -1908,7 +2330,7 @@ namespace IslandOS.UI
 
                 tab.Padding = isSelected ? new Thickness(11, 6, 11, 6) : new Thickness(9, 6, 9, 6);
 
-                if (tab.Child is StackPanel sp && sp.Children.Count >= 2)
+                if (tab.Content is StackPanel sp && sp.Children.Count >= 2)
                 {
                     if (sp.Children[0] is FontIcon icon)
                     {
@@ -1965,6 +2387,14 @@ namespace IslandOS.UI
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
             _expandOnClick = ExpandOnClickToggle.IsOn;
+            SaveSettings();
+        }
+
+        private void AlwaysShowInAltTabToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (!_isUiInitialized || _isLoadingSettings) return;
+            _alwaysShowInAltTab = AlwaysShowInAltTabToggle.IsOn;
+            UpdateWindowSwitcherVisibility(_isExpanded);
             SaveSettings();
         }
 
@@ -2068,6 +2498,7 @@ namespace IslandOS.UI
                     {
                         _expandOnClick = doc.ExpandOnClick;
                         _switchTabsOnHover = doc.SwitchTabsOnHover;
+                        _alwaysShowInAltTab = doc.AlwaysShowInAltTab;
                         _autoNotificationExpand = doc.AutoNotification;
                         _isPositionLocked = doc.IsPositionLocked;
                         _customOffsetX = doc.CustomOffsetX;
@@ -2096,6 +2527,7 @@ namespace IslandOS.UI
 
             ExpandOnClickToggle.IsOn = _expandOnClick;
             SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
+            AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
             AutoNotificationToggle.IsOn = _autoNotificationExpand;
             LockPositionToggle.IsOn = _isPositionLocked;
             RamAlertToggle.IsOn = _ramAlertEnabled;
@@ -2120,6 +2552,7 @@ namespace IslandOS.UI
                 {
                     ExpandOnClick = _expandOnClick,
                     SwitchTabsOnHover = _switchTabsOnHover,
+                    AlwaysShowInAltTab = _alwaysShowInAltTab,
                     AutoNotification = _autoNotificationExpand,
                     CustomFocusMinutes = _customFocusMinutes,
                     CustomBreakMinutes = _customBreakMinutes,
@@ -5060,8 +5493,9 @@ namespace IslandOS.UI
     // ====================================================================
     public class PersistedSettings
     {
-        public bool ExpandOnClick { get; set; } = false;
-        public bool SwitchTabsOnHover { get; set; } = true;
+        public bool ExpandOnClick { get; set; } = true;
+        public bool SwitchTabsOnHover { get; set; } = false;
+        public bool AlwaysShowInAltTab { get; set; } = false;
         public bool AutoNotification { get; set; } = true;
         public int CustomFocusMinutes { get; set; } = 25;
         public int CustomBreakMinutes { get; set; } = 5;
