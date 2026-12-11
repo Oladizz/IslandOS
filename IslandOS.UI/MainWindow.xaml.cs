@@ -192,6 +192,8 @@ namespace IslandOS.UI
         // Clipboard & Button Depth/Noise State
         private uint _lastClipboardSequenceNumber = 0;
         private bool _isSettingClipboardInternally = false;
+        private bool _clipboardCaptureInFlight = false;
+        private bool _clipboardCapturePending = false;
         private WriteableBitmap _noiseBitmap;
         private byte[] _tactileClickWav;
         private HashSet<int> _styledButtonHashes = new HashSet<int>();
@@ -2589,7 +2591,7 @@ namespace IslandOS.UI
                 if (seq != _lastClipboardSequenceNumber)
                 {
                     _lastClipboardSequenceNumber = seq;
-                    CaptureCurrentClipboardAsync();
+                    _ = CaptureCurrentClipboardAsync();
                 }
             }
             catch { }
@@ -3688,7 +3690,7 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private string GetActiveForegroundAppName()
+        private uint GetActiveForegroundProcessId()
         {
             try
             {
@@ -3696,16 +3698,37 @@ namespace IslandOS.UI
                 if (fg != IntPtr.Zero && fg != _hwnd)
                 {
                     GetWindowThreadProcessId(fg, out uint pid);
-                    if (pid != 0)
-                    {
-                        using var proc = Process.GetProcessById((int)pid);
-                        if (!string.IsNullOrWhiteSpace(proc.ProcessName))
-                            return proc.ProcessName;
-                    }
+                    return pid;
                 }
             }
             catch { }
-            return "";
+            return 0;
+        }
+
+        private static Task<string> ResolveProcessNameAsync(uint pid)
+        {
+            if (pid == 0) return Task.FromResult("");
+            return Task.Run(() =>
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById((int)pid);
+                    if (!string.IsNullOrWhiteSpace(proc.ProcessName))
+                        return proc.ProcessName;
+                }
+                catch { }
+                return "";
+            });
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    File.Delete(path);
+            }
+            catch { }
         }
 
         private ClipboardItem CreateClipboardItem(
@@ -3735,7 +3758,7 @@ namespace IslandOS.UI
             return item;
         }
 
-        private string ComputeImageHash(byte[] pixels, uint width, uint height)
+        private static string ComputeImageHash(byte[] pixels, uint width, uint height)
         {
             ulong hash = 14695981039346656037UL;
             hash = (hash ^ width) * 1099511628211UL;
@@ -3754,11 +3777,11 @@ namespace IslandOS.UI
         private void SetupClipboardManager()
         {
             try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
-            CaptureCurrentClipboardAsync();
+            _ = CaptureCurrentClipboardAsync();
             Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += (s, e) =>
             {
                 try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
-                CaptureCurrentClipboardAsync();
+                _ = CaptureCurrentClipboardAsync();
             };
         }
 
@@ -3796,13 +3819,30 @@ namespace IslandOS.UI
             });
         }
 
-        private async void CaptureCurrentClipboardAsync()
+        private async Task CaptureCurrentClipboardAsync()
         {
             if (_isSettingClipboardInternally) return;
+            if (_clipboardCaptureInFlight)
+            {
+                _clipboardCapturePending = true;
+                return;
+            }
+
+            _clipboardCaptureInFlight = true;
+            _clipboardCapturePending = false;
+            uint capturedSeq = _lastClipboardSequenceNumber;
+            try
+            {
+                capturedSeq = GetClipboardSequenceNumber();
+                _lastClipboardSequenceNumber = capturedSeq;
+            }
+            catch { }
 
             try
             {
-                string sourceApp = GetActiveForegroundAppName();
+                uint foregroundPid = GetActiveForegroundProcessId();
+                Task<string> sourceAppTask = ResolveProcessNameAsync(foregroundPid);
+
                 var dataPackageView = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
                 if (dataPackageView == null) return;
 
@@ -3810,46 +3850,74 @@ namespace IslandOS.UI
                 if (dataPackageView.Contains(StandardDataFormats.Bitmap))
                 {
                     var bmpRef = await dataPackageView.GetBitmapAsync();
-                    if (bmpRef != null)
+                    if (bmpRef != null && !string.IsNullOrEmpty(_clipboardImagesDir))
                     {
-                        using var stream = await bmpRef.OpenReadAsync();
-                        var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
-                        uint w = decoder.PixelWidth;
-                        uint h = decoder.PixelHeight;
-                        if (w > 0 && h > 0)
+                        string imagesDir = _clipboardImagesDir;
+                        var bmpResult = await Task.Run(async () =>
                         {
+                            using var stream = await bmpRef.OpenReadAsync();
+                            var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+                            uint w = decoder.PixelWidth;
+                            uint h = decoder.PixelHeight;
+                            if (w == 0 || h == 0)
+                                return (ImgPath: (string)null, Dims: (string)null);
+
                             var pixelProvider = await decoder.GetPixelDataAsync();
                             byte[] pixels = pixelProvider.DetachPixelData();
                             string hash = ComputeImageHash(pixels, w, h);
-                            string imgPath = Path.Combine(_clipboardImagesDir, $"clip_{hash}.png");
+                            string imgPath = Path.Combine(imagesDir, $"clip_{hash}.png");
 
                             if (!File.Exists(imgPath))
                             {
-                                using (var fs = File.Open(imgPath, FileMode.Create, FileAccess.Write))
-                                using (var ras = fs.AsRandomAccessStream())
+                                Directory.CreateDirectory(imagesDir);
+                                string tempPath = Path.Combine(imagesDir, $"clip_{hash}_{Guid.NewGuid():N}.tmp");
+                                try
                                 {
-                                    var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
-                                        Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, ras);
-                                    encoder.SetPixelData(
-                                        decoder.BitmapPixelFormat,
-                                        decoder.BitmapAlphaMode,
-                                        w,
-                                        h,
-                                        decoder.DpiX > 0 ? decoder.DpiX : 96,
-                                        decoder.DpiY > 0 ? decoder.DpiY : 96,
-                                        pixels);
-                                    await encoder.FlushAsync();
+                                    using (var fs = File.Open(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                                    using (var ras = fs.AsRandomAccessStream())
+                                    {
+                                        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
+                                            Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, ras);
+                                        encoder.SetPixelData(
+                                            decoder.BitmapPixelFormat,
+                                            decoder.BitmapAlphaMode,
+                                            w,
+                                            h,
+                                            decoder.DpiX > 0 ? decoder.DpiX : 96,
+                                            decoder.DpiY > 0 ? decoder.DpiY : 96,
+                                            pixels);
+                                        await encoder.FlushAsync();
+                                    }
+
+                                    if (!File.Exists(imgPath))
+                                    {
+                                        File.Move(tempPath, imgPath, overwrite: true);
+                                    }
+                                    else
+                                    {
+                                        TryDeleteFile(tempPath);
+                                    }
+                                }
+                                catch
+                                {
+                                    TryDeleteFile(tempPath);
+                                    throw;
                                 }
                             }
 
-                            string dims = $"{w}×{h}";
+                            return (ImgPath: imgPath, Dims: $"{w}×{h}");
+                        });
+
+                        if (!string.IsNullOrEmpty(bmpResult.ImgPath))
+                        {
+                            string sourceApp = await sourceAppTask;
                             var imgItem = CreateClipboardItem(
-                                $"Copied Image ({dims})",
+                                $"Copied Image ({bmpResult.Dims})",
                                 sourceApp,
                                 DateTime.Now.ToString("HH:mm"),
                                 isImage: true,
-                                imagePath: imgPath,
-                                imageDimensions: dims);
+                                imagePath: bmpResult.ImgPath,
+                                imageDimensions: bmpResult.Dims);
                             UpsertClipboardItemOnUI(imgItem, sourceApp);
                             return;
                         }
@@ -3860,30 +3928,83 @@ namespace IslandOS.UI
                 if (dataPackageView.Contains(StandardDataFormats.StorageItems))
                 {
                     var items = await dataPackageView.GetStorageItemsAsync();
-                    string[] imgExts = { ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif" };
-                    foreach (var storageItem in items)
+                    var candidatePaths = new List<string>();
+                    if (items != null)
                     {
-                        if (storageItem is StorageFile file && !string.IsNullOrWhiteSpace(file.Path))
+                        foreach (var storageItem in items)
                         {
-                            string ext = Path.GetExtension(file.Path)?.ToLowerInvariant() ?? "";
-                            if (imgExts.Contains(ext) && File.Exists(file.Path))
+                            if (storageItem is StorageFile file && !string.IsNullOrWhiteSpace(file.Path))
                             {
-                                string destName = $"file_{Math.Abs(file.Path.GetHashCode()):X8}_{Path.GetFileName(file.Path)}";
-                                string destPath = Path.Combine(_clipboardImagesDir, destName);
-                                if (!File.Exists(destPath))
-                                {
-                                    File.Copy(file.Path, destPath, overwrite: true);
-                                }
-                                var imgItem = CreateClipboardItem(
-                                    Path.GetFileName(file.Path),
-                                    sourceApp,
-                                    DateTime.Now.ToString("HH:mm"),
-                                    isImage: true,
-                                    imagePath: destPath,
-                                    imageDimensions: ext.TrimStart('.').ToUpperInvariant());
-                                UpsertClipboardItemOnUI(imgItem, sourceApp);
-                                return;
+                                candidatePaths.Add(file.Path);
                             }
+                        }
+                    }
+
+                    if (candidatePaths.Count > 0 && !string.IsNullOrEmpty(_clipboardImagesDir))
+                    {
+                        string imagesDir = _clipboardImagesDir;
+                        var fileResult = await Task.Run(() =>
+                        {
+                            string[] imgExts = { ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif" };
+                            foreach (string sourcePath in candidatePaths)
+                            {
+                                try
+                                {
+                                    string ext = Path.GetExtension(sourcePath)?.ToLowerInvariant() ?? "";
+                                    if (!imgExts.Contains(ext) || !File.Exists(sourcePath))
+                                        continue;
+
+                                    string fileName = Path.GetFileName(sourcePath);
+                                    int hashCode = sourcePath.GetHashCode();
+                                    uint absHash = hashCode == int.MinValue ? (uint)int.MaxValue + 1U : (uint)Math.Abs(hashCode);
+                                    string destName = $"file_{absHash:X8}_{fileName}";
+                                    string destPath = Path.Combine(imagesDir, destName);
+
+                                    if (!File.Exists(destPath))
+                                    {
+                                        Directory.CreateDirectory(imagesDir);
+                                        string tempPath = Path.Combine(imagesDir, $"file_{Guid.NewGuid():N}.tmp");
+                                        try
+                                        {
+                                            File.Copy(sourcePath, tempPath, overwrite: true);
+                                            if (!File.Exists(destPath))
+                                            {
+                                                File.Move(tempPath, destPath, overwrite: true);
+                                            }
+                                            else
+                                            {
+                                                TryDeleteFile(tempPath);
+                                            }
+                                        }
+                                        catch
+                                        {
+                                            TryDeleteFile(tempPath);
+                                            throw;
+                                        }
+                                    }
+
+                                    return (FileName: fileName, DestPath: destPath, FormatLabel: ext.TrimStart('.').ToUpperInvariant());
+                                }
+                                catch
+                                {
+                                    // Source file may have been deleted or locked before copy; degrade safely
+                                }
+                            }
+                            return (FileName: (string)null, DestPath: (string)null, FormatLabel: (string)null);
+                        });
+
+                        if (!string.IsNullOrEmpty(fileResult.DestPath))
+                        {
+                            string sourceApp = await sourceAppTask;
+                            var imgItem = CreateClipboardItem(
+                                fileResult.FileName,
+                                sourceApp,
+                                DateTime.Now.ToString("HH:mm"),
+                                isImage: true,
+                                imagePath: fileResult.DestPath,
+                                imageDimensions: fileResult.FormatLabel);
+                            UpsertClipboardItemOnUI(imgItem, sourceApp);
+                            return;
                         }
                     }
                 }
@@ -3894,12 +4015,38 @@ namespace IslandOS.UI
                     string text = (await dataPackageView.GetTextAsync())?.Trim();
                     if (!string.IsNullOrWhiteSpace(text))
                     {
+                        string sourceApp = await sourceAppTask;
                         var textItem = CreateClipboardItem(text, sourceApp, DateTime.Now.ToString("HH:mm"));
                         UpsertClipboardItemOnUI(textItem, sourceApp);
                     }
                 }
             }
             catch { }
+            finally
+            {
+                bool shouldRescan = false;
+                try
+                {
+                    uint currentSeq = GetClipboardSequenceNumber();
+                    if (_clipboardCapturePending || currentSeq != capturedSeq)
+                    {
+                        _lastClipboardSequenceNumber = currentSeq;
+                        shouldRescan = true;
+                    }
+                }
+                catch
+                {
+                    shouldRescan = _clipboardCapturePending;
+                }
+
+                _clipboardCapturePending = false;
+                _clipboardCaptureInFlight = false;
+
+                if (shouldRescan && !_isSettingClipboardInternally)
+                {
+                    DispatcherQueue?.TryEnqueue(() => _ = CaptureCurrentClipboardAsync());
+                }
+            }
         }
 
         private void RefreshClipboardFilter()
