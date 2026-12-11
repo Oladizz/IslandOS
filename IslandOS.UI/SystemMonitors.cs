@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Threading;
+using Windows.Devices.Enumeration;
 
 namespace IslandOS.UI
 {
@@ -20,6 +22,13 @@ namespace IslandOS.UI
         public bool IsWifiConnected { get; set; }
         public string WifiName { get; set; } = "";
         public TimeSpan Uptime { get; set; }
+    }
+
+    public readonly struct RamMetricsSnapshot
+    {
+        public int RamPercent { get; init; }
+        public double RamUsedGb { get; init; }
+        public double RamTotalGb { get; init; }
     }
 
     public sealed class SystemMetricsCollector
@@ -64,25 +73,58 @@ namespace IslandOS.UI
         private long _prevNetTick;
         private bool _hasNetSample;
 
-        public SystemMetricsSnapshot Collect()
-        {
-            var snap = new SystemMetricsSnapshot
-            {
-                Uptime = TimeSpan.FromMilliseconds(Environment.TickCount64)
-            };
+        public long FullCollectCount { get; private set; }
+        public long RamOnlyCollectCount { get; private set; }
 
-            // 1. RAM
+        public void ResetSamples()
+        {
+            _hasCpuSample = false;
+            _hasNetSample = false;
+        }
+
+        /// <summary>
+        /// Lightweight RAM-only probe using GlobalMemoryStatusEx (no CPU delta, no NIC scan).
+        /// Safe for low-frequency collapsed idle checks.
+        /// </summary>
+        public RamMetricsSnapshot CollectRamOnly()
+        {
+            RamOnlyCollectCount++;
             try
             {
                 var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
                 if (GlobalMemoryStatusEx(ref mem))
                 {
-                    snap.RamPercent = (int)Math.Clamp(mem.dwMemoryLoad, 0u, 100u);
-                    snap.RamTotalGb = mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
-                    snap.RamUsedGb = (mem.ullTotalPhys - mem.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
+                    return new RamMetricsSnapshot
+                    {
+                        RamPercent = (int)Math.Clamp(mem.dwMemoryLoad, 0u, 100u),
+                        RamTotalGb = mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0),
+                        RamUsedGb = (mem.ullTotalPhys - mem.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0)
+                    };
                 }
             }
             catch { }
+
+            return default;
+        }
+
+        /// <summary>
+        /// Full system telemetry (RAM, CPU, uptime, NIC throughput & status).
+        /// Should only be invoked while the expanded System tab is actively visible.
+        /// </summary>
+        public SystemMetricsSnapshot Collect()
+        {
+            FullCollectCount++;
+            var ram = CollectRamOnly();
+            // Do not double-count Collect() as a separate idle RAM probe
+            RamOnlyCollectCount--;
+
+            var snap = new SystemMetricsSnapshot
+            {
+                Uptime = TimeSpan.FromMilliseconds(Environment.TickCount64),
+                RamPercent = ram.RamPercent,
+                RamTotalGb = ram.RamTotalGb,
+                RamUsedGb = ram.RamUsedGb
+            };
 
             // 2. CPU
             try
@@ -169,7 +211,7 @@ namespace IslandOS.UI
                 if (_hasNetSample && nowTick > _prevNetTick)
                 {
                     double dtSec = (nowTick - _prevNetTick) / 1000.0;
-                    if (dtSec > 0.05)
+                    if (dtSec > 0.05 && dtSec < 10.0)
                     {
                         snap.NetDownBytesPerSec = Math.Max(0, (totalRecv - _prevBytesRecv) / dtSec);
                         snap.NetUpBytesPerSec = Math.Max(0, (totalSent - _prevBytesSent) / dtSec);
@@ -201,6 +243,13 @@ namespace IslandOS.UI
         private static readonly Guid CLSID_MMDeviceEnumerator = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
         private static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
 
+        private const int eRender = 0;
+        private const int eCapture = 1;
+        private const int eConsole = 0;
+        private const int eMultimedia = 1;
+        private const int eCommunications = 2;
+        private const int CLSCTX_ALL = 23;
+
         [ComImport]
         [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
         [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -211,6 +260,36 @@ namespace IslandOS.UI
 
             [PreserveSig]
             int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+
+            [PreserveSig]
+            int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice ppDevice);
+
+            [PreserveSig]
+            int RegisterEndpointNotificationCallback(IMMNotificationClient pClient);
+
+            [PreserveSig]
+            int UnregisterEndpointNotificationCallback(IMMNotificationClient pClient);
+        }
+
+        [ComImport]
+        [Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMNotificationClient
+        {
+            [PreserveSig]
+            int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, uint dwNewState);
+
+            [PreserveSig]
+            int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
+
+            [PreserveSig]
+            int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
+
+            [PreserveSig]
+            int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string pwstrDefaultDeviceId);
+
+            [PreserveSig]
+            int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, PROPERTYKEY key);
         }
 
         [ComImport]
@@ -253,6 +332,102 @@ namespace IslandOS.UI
             [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AUDIO_VOLUME_NOTIFICATION_DATA
+        {
+            public Guid guidEventContext;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool bMuted;
+            public float fMasterVolume;
+            public uint nChannels;
+            public float afChannelVolumes;
+        }
+
+        [ComImport]
+        [Guid("657804FA-D6AD-4496-8A60-352752AF4F89")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioEndpointVolumeCallback
+        {
+            [PreserveSig]
+            int OnNotify(IntPtr pNotify);
+        }
+
+        [ComImport]
+        [Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioEndpointVolume
+        {
+            [PreserveSig] int RegisterControlChangeNotify(IAudioEndpointVolumeCallback pNotify);
+            [PreserveSig] int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback pNotify);
+            [PreserveSig] int GetChannelCount(out uint pnChannelCount);
+            [PreserveSig] int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+            [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+            [PreserveSig] int GetMasterVolumeLevel(out float pfLevelDB);
+            [PreserveSig] int GetMasterVolumeLevelScalar(out float pfLevel);
+            [PreserveSig] int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+            [PreserveSig] int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+            [PreserveSig] int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+            [PreserveSig] int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+            [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
+            [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+        }
+
+        [ComVisible(true)]
+        private sealed class EndpointVolumeCallbackSink : IAudioEndpointVolumeCallback
+        {
+            private readonly bool _isCapture;
+
+            public EndpointVolumeCallbackSink(bool isCapture)
+            {
+                _isCapture = isCapture;
+            }
+
+            public int OnNotify(IntPtr pNotify)
+            {
+                if (pNotify == IntPtr.Zero) return 0;
+                try
+                {
+                    var data = Marshal.PtrToStructure<AUDIO_VOLUME_NOTIFICATION_DATA>(pNotify);
+                    if (_isCapture)
+                    {
+                        MicMuteChanged?.Invoke(data.bMuted);
+                    }
+                    else
+                    {
+                        int percent = (int)Math.Clamp(Math.Round(data.fMasterVolume * 100.0f), 0, 100);
+                        VolumeChanged?.Invoke(percent, data.bMuted);
+                    }
+                }
+                catch { }
+                return 0;
+            }
+        }
+
+        [ComVisible(true)]
+        private sealed class DeviceNotificationClientSink : IMMNotificationClient
+        {
+            public int OnDeviceStateChanged(string pwstrDeviceId, uint dwNewState) => 0;
+            public int OnDeviceAdded(string pwstrDeviceId) => 0;
+            public int OnDeviceRemoved(string pwstrDeviceId) => 0;
+
+            public int OnDefaultDeviceChanged(int flow, int role, string pwstrDefaultDeviceId)
+            {
+                try
+                {
+                    if ((flow == eRender && (role == eMultimedia || role == eConsole)) ||
+                        (flow == eCapture && (role == eCommunications || role == eConsole)))
+                    {
+                        // Rebind off CoreAudio's notification thread to avoid COM reentrancy/deadlocks.
+                        ThreadPool.QueueUserWorkItem(_ => RebindEndpointsForFlow(flow));
+                    }
+                }
+                catch { }
+                return 0;
+            }
+
+            public int OnPropertyValueChanged(string pwstrDeviceId, PROPERTYKEY key) => 0;
+        }
+
         [DllImport("ole32.dll")]
         private static extern int PropVariantClear(ref PROPVARIANT pvar);
 
@@ -267,168 +442,260 @@ namespace IslandOS.UI
             pid = 14
         };
 
-        [ComImport]
-        [Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
-        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioEndpointVolume
+        private static readonly object _syncRoot = new object();
+        private static IMMDeviceEnumerator _enumerator;
+        private static IMMDevice _renderDevice;
+        private static IAudioEndpointVolume _renderVolume;
+        private static IMMDevice _captureDevice;
+        private static IAudioEndpointVolume _captureVolume;
+
+        private static EndpointVolumeCallbackSink _renderVolumeCallback;
+        private static EndpointVolumeCallbackSink _captureVolumeCallback;
+        private static DeviceNotificationClientSink _notificationClient;
+
+        private static bool _isMonitoring;
+        private static string _cachedOutputDeviceName = "";
+        private static long _comActivationCount;
+
+        public static long ComActivationCount => Interlocked.Read(ref _comActivationCount);
+
+        public static event Action<int, bool> VolumeChanged;
+        public static event Action<bool> MicMuteChanged;
+        public static event Action<string> DefaultOutputDeviceChanged;
+
+        public static void StartMonitoring()
         {
-            [PreserveSig] int RegisterControlChangeNotify(IntPtr pNotify);
-            [PreserveSig] int UnregisterControlChangeNotify(IntPtr pNotify);
-            [PreserveSig] int GetChannelCount(out uint pnChannelCount);
-            [PreserveSig] int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
-            [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
-            [PreserveSig] int GetMasterVolumeLevel(out float pfLevelDB);
-            [PreserveSig] int GetMasterVolumeLevelScalar(out float pfLevel);
-            [PreserveSig] int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
-            [PreserveSig] int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
-            [PreserveSig] int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
-            [PreserveSig] int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
-            [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
-            [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+            lock (_syncRoot)
+            {
+                if (_isMonitoring) return;
+                _isMonitoring = true;
+
+                try
+                {
+                    EnsureEnumeratorLocked();
+                    if (_enumerator != null)
+                    {
+                        _notificationClient = new DeviceNotificationClientSink();
+                        _enumerator.RegisterEndpointNotificationCallback(_notificationClient);
+                    }
+
+                    BindRenderEndpointLocked(registerCallback: true);
+                    BindCaptureEndpointLocked(registerCallback: true);
+                }
+                catch
+                {
+                    // Safe fallback: future device changes or on-demand System tab opens will re-initialize.
+                }
+            }
         }
 
-        private static IAudioEndpointVolume GetEndpointVolume(out IMMDeviceEnumerator enumerator, out IMMDevice device, int dataFlow = 0, int role = 1)
+        public static void StopMonitoring()
         {
-            enumerator = null;
-            device = null;
+            lock (_syncRoot)
+            {
+                _isMonitoring = false;
+                ReleaseRenderEndpointLocked();
+                ReleaseCaptureEndpointLocked();
+
+                if (_enumerator != null && _notificationClient != null)
+                {
+                    try { _enumerator.UnregisterEndpointNotificationCallback(_notificationClient); } catch { }
+                }
+                _notificationClient = null;
+
+                SafeRelease(_enumerator);
+                _enumerator = null;
+                _cachedOutputDeviceName = "";
+            }
+        }
+
+        private static void EnsureEnumeratorLocked()
+        {
+            if (_enumerator != null) return;
             try
             {
                 Type enumType = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
-                if (enumType == null) return null;
+                if (enumType == null) return;
 
-                enumerator = Activator.CreateInstance(enumType) as IMMDeviceEnumerator;
-                if (enumerator == null) return null;
+                _enumerator = Activator.CreateInstance(enumType) as IMMDeviceEnumerator;
+                if (_enumerator != null)
+                {
+                    Interlocked.Increment(ref _comActivationCount);
+                }
+            }
+            catch
+            {
+                _enumerator = null;
+            }
+        }
 
-                // dataFlow: eRender = 0, eCapture = 1; role: eConsole = 0, eMultimedia = 1, eCommunications = 2
-                int hr = enumerator.GetDefaultAudioEndpoint(dataFlow, role, out device);
-                if (hr != 0 || device == null) return null;
+        private static void BindRenderEndpointLocked(bool registerCallback)
+        {
+            ReleaseRenderEndpointLocked();
+            EnsureEnumeratorLocked();
+            if (_enumerator == null) return;
+
+            try
+            {
+                int hr = _enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia, out IMMDevice device);
+                if (hr != 0 || device == null)
+                {
+                    hr = _enumerator.GetDefaultAudioEndpoint(eRender, eConsole, out device);
+                }
+                if (hr != 0 || device == null) return;
+
+                _renderDevice = device;
+                _cachedOutputDeviceName = ReadFriendlyNameLocked(device);
 
                 Guid iid = IID_IAudioEndpointVolume;
-                hr = device.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object volObj);
-                if (hr != 0 || volObj == null) return null;
+                hr = device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out object volObj);
+                if (hr != 0 || volObj is not IAudioEndpointVolume vol) return;
 
-                return volObj as IAudioEndpointVolume;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static void SafeRelease(object comObj)
-        {
-            try
-            {
-                if (comObj != null && Marshal.IsComObject(comObj))
-                    Marshal.ReleaseComObject(comObj);
-            }
-            catch { }
-        }
-
-        public static bool TryGetVolume(out int percent, out bool isMuted)
-        {
-            percent = 0;
-            isMuted = false;
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
-            IAudioEndpointVolume vol = null;
-            try
-            {
-                vol = GetEndpointVolume(out enumerator, out device);
-                if (vol == null) return false;
-
-                if (vol.GetMasterVolumeLevelScalar(out float scalar) != 0) return false;
-                vol.GetMute(out bool muted);
-
-                percent = (int)Math.Clamp(Math.Round(scalar * 100.0f), 0, 100);
-                isMuted = muted;
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-            finally
-            {
-                SafeRelease(vol);
-                SafeRelease(device);
-                SafeRelease(enumerator);
-            }
-        }
-
-        public static bool TrySetVolume(int percent)
-        {
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
-            IAudioEndpointVolume vol = null;
-            try
-            {
-                vol = GetEndpointVolume(out enumerator, out device);
-                if (vol == null) return false;
-
-                float scalar = Math.Clamp(percent, 0, 100) / 100.0f;
-                Guid ctx = Guid.Empty;
-                int hr = vol.SetMasterVolumeLevelScalar(scalar, ref ctx);
-                if (percent > 0)
+                _renderVolume = vol;
+                if (registerCallback && _isMonitoring)
                 {
-                    vol.SetMute(false, ref ctx);
+                    _renderVolumeCallback = new EndpointVolumeCallbackSink(isCapture: false);
+                    _renderVolume.RegisterControlChangeNotify(_renderVolumeCallback);
                 }
-                return hr == 0;
             }
             catch
             {
-                return false;
-            }
-            finally
-            {
-                SafeRelease(vol);
-                SafeRelease(device);
-                SafeRelease(enumerator);
+                ReleaseRenderEndpointLocked();
             }
         }
 
-        public static bool TrySetMute(bool mute)
+        private static void BindCaptureEndpointLocked(bool registerCallback)
         {
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
-            IAudioEndpointVolume vol = null;
+            ReleaseCaptureEndpointLocked();
+            EnsureEnumeratorLocked();
+            if (_enumerator == null) return;
+
             try
             {
-                vol = GetEndpointVolume(out enumerator, out device);
-                if (vol == null) return false;
+                int hr = _enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications, out IMMDevice device);
+                if (hr != 0 || device == null)
+                {
+                    hr = _enumerator.GetDefaultAudioEndpoint(eCapture, eConsole, out device);
+                }
+                if (hr != 0 || device == null) return;
 
-                Guid ctx = Guid.Empty;
-                return vol.SetMute(mute, ref ctx) == 0;
+                _captureDevice = device;
+
+                Guid iid = IID_IAudioEndpointVolume;
+                hr = device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out object volObj);
+                if (hr != 0 || volObj is not IAudioEndpointVolume vol) return;
+
+                _captureVolume = vol;
+                if (registerCallback && _isMonitoring)
+                {
+                    _captureVolumeCallback = new EndpointVolumeCallbackSink(isCapture: true);
+                    _captureVolume.RegisterControlChangeNotify(_captureVolumeCallback);
+                }
             }
             catch
             {
-                return false;
-            }
-            finally
-            {
-                SafeRelease(vol);
-                SafeRelease(device);
-                SafeRelease(enumerator);
+                ReleaseCaptureEndpointLocked();
             }
         }
 
-        public static string GetDefaultOutputDeviceName()
+        private static void ReleaseRenderEndpointLocked()
         {
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
+            if (_renderVolume != null && _renderVolumeCallback != null)
+            {
+                try { _renderVolume.UnregisterControlChangeNotify(_renderVolumeCallback); } catch { }
+            }
+            _renderVolumeCallback = null;
+            SafeRelease(_renderVolume);
+            _renderVolume = null;
+            SafeRelease(_renderDevice);
+            _renderDevice = null;
+        }
+
+        private static void ReleaseCaptureEndpointLocked()
+        {
+            if (_captureVolume != null && _captureVolumeCallback != null)
+            {
+                try { _captureVolume.UnregisterControlChangeNotify(_captureVolumeCallback); } catch { }
+            }
+            _captureVolumeCallback = null;
+            SafeRelease(_captureVolume);
+            _captureVolume = null;
+            SafeRelease(_captureDevice);
+            _captureDevice = null;
+        }
+
+        private static void RebindEndpointsForFlow(int flow)
+        {
+            string newDeviceName = null;
+            bool hasVolume = false;
+            int volPercent = 0;
+            bool volMuted = false;
+            bool hasMic = false;
+            bool micMuted = false;
+
+            lock (_syncRoot)
+            {
+                if (!_isMonitoring) return;
+
+                if (flow == eRender)
+                {
+                    BindRenderEndpointLocked(registerCallback: true);
+                    newDeviceName = _cachedOutputDeviceName;
+                    if (_renderVolume != null)
+                    {
+                        try
+                        {
+                            if (_renderVolume.GetMasterVolumeLevelScalar(out float scalar) == 0)
+                            {
+                                _renderVolume.GetMute(out volMuted);
+                                volPercent = (int)Math.Clamp(Math.Round(scalar * 100.0f), 0, 100);
+                                hasVolume = true;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                else if (flow == eCapture)
+                {
+                    BindCaptureEndpointLocked(registerCallback: true);
+                    if (_captureVolume != null)
+                    {
+                        try
+                        {
+                            if (_captureVolume.GetMute(out micMuted) == 0)
+                            {
+                                hasMic = true;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            if (flow == eRender)
+            {
+                if (!string.IsNullOrWhiteSpace(newDeviceName))
+                {
+                    DefaultOutputDeviceChanged?.Invoke(newDeviceName);
+                }
+                if (hasVolume)
+                {
+                    VolumeChanged?.Invoke(volPercent, volMuted);
+                }
+            }
+            else if (flow == eCapture && hasMic)
+            {
+                MicMuteChanged?.Invoke(micMuted);
+            }
+        }
+
+        private static string ReadFriendlyNameLocked(IMMDevice device)
+        {
+            if (device == null) return "";
             IPropertyStore store = null;
             PROPVARIANT pv = default;
             try
             {
-                Type enumType = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
-                if (enumType == null) return "";
-
-                enumerator = Activator.CreateInstance(enumType) as IMMDeviceEnumerator;
-                if (enumerator == null) return "";
-
-                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null)
-                    return "";
-
                 if (device.OpenPropertyStore(0 /* STGM_READ */, out store) != 0 || store == null)
                     return "";
 
@@ -447,58 +714,175 @@ namespace IslandOS.UI
             {
                 try { PropVariantClear(ref pv); } catch { }
                 SafeRelease(store);
-                SafeRelease(device);
-                SafeRelease(enumerator);
+            }
+        }
+
+        private static void SafeRelease(object comObj)
+        {
+            try
+            {
+                if (comObj != null && Marshal.IsComObject(comObj))
+                    Marshal.ReleaseComObject(comObj);
+            }
+            catch { }
+        }
+
+        public static bool TryGetVolume(out int percent, out bool isMuted)
+        {
+            percent = 0;
+            isMuted = false;
+
+            lock (_syncRoot)
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        if (_renderVolume == null)
+                            BindRenderEndpointLocked(registerCallback: _isMonitoring);
+                        if (_renderVolume == null) return false;
+
+                        if (_renderVolume.GetMasterVolumeLevelScalar(out float scalar) == 0)
+                        {
+                            _renderVolume.GetMute(out bool muted);
+                            percent = (int)Math.Clamp(Math.Round(scalar * 100.0f), 0, 100);
+                            isMuted = muted;
+                            return true;
+                        }
+                    }
+                    catch { }
+
+                    // Endpoint invalidated or driver reset: drop cached render endpoint and retry once.
+                    ReleaseRenderEndpointLocked();
+                }
+                return false;
+            }
+        }
+
+        public static bool TrySetVolume(int percent)
+        {
+            lock (_syncRoot)
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        if (_renderVolume == null)
+                            BindRenderEndpointLocked(registerCallback: _isMonitoring);
+                        if (_renderVolume == null) return false;
+
+                        float scalar = Math.Clamp(percent, 0, 100) / 100.0f;
+                        Guid ctx = Guid.Empty;
+                        int hr = _renderVolume.SetMasterVolumeLevelScalar(scalar, ref ctx);
+                        if (hr == 0)
+                        {
+                            if (percent > 0)
+                            {
+                                _renderVolume.SetMute(false, ref ctx);
+                            }
+                            return true;
+                        }
+                    }
+                    catch { }
+
+                    ReleaseRenderEndpointLocked();
+                }
+                return false;
+            }
+        }
+
+        public static bool TrySetMute(bool mute)
+        {
+            lock (_syncRoot)
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        if (_renderVolume == null)
+                            BindRenderEndpointLocked(registerCallback: _isMonitoring);
+                        if (_renderVolume == null) return false;
+
+                        Guid ctx = Guid.Empty;
+                        if (_renderVolume.SetMute(mute, ref ctx) == 0)
+                            return true;
+                    }
+                    catch { }
+
+                    ReleaseRenderEndpointLocked();
+                }
+                return false;
+            }
+        }
+
+        public static string GetDefaultOutputDeviceName()
+        {
+            lock (_syncRoot)
+            {
+                if (_renderDevice == null)
+                {
+                    BindRenderEndpointLocked(registerCallback: _isMonitoring);
+                }
+
+                if (!string.IsNullOrWhiteSpace(_cachedOutputDeviceName))
+                {
+                    return _cachedOutputDeviceName;
+                }
+
+                if (_renderDevice != null)
+                {
+                    _cachedOutputDeviceName = ReadFriendlyNameLocked(_renderDevice);
+                }
+                return _cachedOutputDeviceName ?? "";
             }
         }
 
         public static bool TryGetMicMute(out bool isMuted)
         {
             isMuted = false;
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
-            IAudioEndpointVolume vol = null;
-            try
+
+            lock (_syncRoot)
             {
-                vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 2);
-                if (vol == null) vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 0);
-                if (vol == null) return false;
-                return vol.GetMute(out isMuted) == 0;
-            }
-            catch
-            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        if (_captureVolume == null)
+                            BindCaptureEndpointLocked(registerCallback: _isMonitoring);
+                        if (_captureVolume == null) return false;
+
+                        if (_captureVolume.GetMute(out isMuted) == 0)
+                            return true;
+                    }
+                    catch { }
+
+                    ReleaseCaptureEndpointLocked();
+                }
                 return false;
-            }
-            finally
-            {
-                SafeRelease(vol);
-                SafeRelease(device);
-                SafeRelease(enumerator);
             }
         }
 
         public static bool TrySetMicMute(bool mute)
         {
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
-            IAudioEndpointVolume vol = null;
-            try
+            lock (_syncRoot)
             {
-                vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 2);
-                if (vol == null) vol = GetEndpointVolume(out enumerator, out device, dataFlow: 1, role: 0);
-                if (vol == null) return false;
-                Guid ctx = Guid.Empty;
-                return vol.SetMute(mute, ref ctx) == 0;
-            }
-            catch
-            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        if (_captureVolume == null)
+                            BindCaptureEndpointLocked(registerCallback: _isMonitoring);
+                        if (_captureVolume == null) return false;
+
+                        Guid ctx = Guid.Empty;
+                        if (_captureVolume.SetMute(mute, ref ctx) == 0)
+                            return true;
+                    }
+                    catch { }
+
+                    ReleaseCaptureEndpointLocked();
+                }
                 return false;
-            }
-            finally
-            {
-                SafeRelease(vol);
-                SafeRelease(device);
-                SafeRelease(enumerator);
             }
         }
 
@@ -522,6 +906,18 @@ namespace IslandOS.UI
         private const uint OPEN_EXISTING = 3;
         private const uint IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS = 0x00230498;
         private const uint IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS = 0x0023049C;
+        private const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+
+        // GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS
+        public static readonly Guid GUID_VIDEO_BRIGHTNESS = new Guid("aded5e82-b909-4619-9949-f5d71dac0bcb");
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POWERBROADCAST_SETTING
+        {
+            public Guid PowerSetting;
+            public uint DataLength;
+            public byte Data;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct DISPLAY_BRIGHTNESS
@@ -538,6 +934,13 @@ namespace IslandOS.UI
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
             public string szPhysicalMonitorDescription;
         }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid PowerSettingGuid, uint Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnregisterPowerSettingNotification(IntPtr Handle);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateFile(
@@ -602,6 +1005,52 @@ namespace IslandOS.UI
 
         private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
         private static bool _lcdSupported = true;
+        private static long _lcdQueryCount;
+
+        public static long LcdQueryCount => Interlocked.Read(ref _lcdQueryCount);
+
+        public static IntPtr RegisterBrightnessNotification(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+            try
+            {
+                Guid guid = GUID_VIDEO_BRIGHTNESS;
+                return RegisterPowerSettingNotification(hwnd, ref guid, DEVICE_NOTIFY_WINDOW_HANDLE);
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        public static void UnregisterBrightnessNotification(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return;
+            try
+            {
+                UnregisterPowerSettingNotification(handle);
+            }
+            catch { }
+        }
+
+        public static bool TryParsePowerBroadcastBrightness(IntPtr lParam, out int percent)
+        {
+            percent = -1;
+            if (lParam == IntPtr.Zero) return false;
+            try
+            {
+                var setting = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(lParam);
+                if (setting.PowerSetting == GUID_VIDEO_BRIGHTNESS && setting.DataLength >= 4)
+                {
+                    int dataOffset = (int)Marshal.OffsetOf<POWERBROADCAST_SETTING>(nameof(POWERBROADCAST_SETTING.Data));
+                    int rawValue = Marshal.ReadInt32(lParam, dataOffset);
+                    percent = Math.Clamp(rawValue, 0, 100);
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
 
         public static bool TryGetBrightness(IntPtr hwnd, out int percent, bool allowDdcFallback = false)
         {
@@ -610,6 +1059,7 @@ namespace IslandOS.UI
             // 1. Fast path: \\.\LCD (works on all Windows laptops & tablets in < 1ms)
             if (_lcdSupported)
             {
+                Interlocked.Increment(ref _lcdQueryCount);
                 IntPtr hLcd = CreateFile(@"\\.\LCD", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
                 if (hLcd != IntPtr.Zero && hLcd != INVALID_HANDLE_VALUE)
                 {
@@ -733,95 +1183,204 @@ namespace IslandOS.UI
 
     public static class BluetoothMonitor
     {
-        [StructLayout(LayoutKind.Sequential)]
-        private struct BLUETOOTH_DEVICE_SEARCH_PARAMS
+        private const string IsConnectedProperty = "System.Devices.Aep.IsConnected";
+        // Classic Bluetooth + Bluetooth LE Association Endpoints
+        private const string BluetoothAepFilter =
+            "System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR " +
+            "System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\"";
+
+        private static readonly object _syncRoot = new object();
+        private static readonly Dictionary<string, (string Name, bool IsConnected)> _devices =
+            new Dictionary<string, (string Name, bool IsConnected)>(StringComparer.OrdinalIgnoreCase);
+
+        private static DeviceWatcher _watcher;
+        private static bool _enumerationCompleted;
+
+        /// <summary>
+        /// Raised whenever connected Bluetooth devices change (or initial enumeration completes).
+        /// Arguments: (allConnectedDeviceNames, newlyConnectedDeviceNameOrNull, newlyDisconnectedDeviceNameOrNull).
+        /// </summary>
+        public static event Action<IReadOnlyList<string>, string, string> ConnectedDevicesChanged;
+
+        public static void StartWatching()
         {
-            public uint dwSize;
-            [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
-            [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
-            [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
-            [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
-            [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
-            public byte cTimeoutMultiplier;
-            public IntPtr hRadio;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct SYSTEMTIME
-        {
-            public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
-        }
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct BLUETOOTH_DEVICE_INFO
-        {
-            public uint dwSize;
-            public ulong Address;
-            public uint ulClassofDevice;
-            [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
-            [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
-            [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
-            public SYSTEMTIME stLastSeen;
-            public SYSTEMTIME stLastUsed;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)]
-            public string szName;
-        }
-
-        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
-        private static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS pbtsp, ref BLUETOOTH_DEVICE_INFO pbtdi);
-
-        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool BluetoothFindNextDevice(IntPtr hFind, ref BLUETOOTH_DEVICE_INFO pbtdi);
-
-        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool BluetoothFindDeviceClose(IntPtr hFind);
-
-        public static List<string> GetConnectedDeviceNames()
-        {
-            var connected = new List<string>();
-            try
+            lock (_syncRoot)
             {
-                var search = new BLUETOOTH_DEVICE_SEARCH_PARAMS
-                {
-                    dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_SEARCH_PARAMS>(),
-                    fReturnAuthenticated = true,
-                    fReturnRemembered = true,
-                    fReturnUnknown = false,
-                    fReturnConnected = true,
-                    fIssueInquiry = false,
-                    cTimeoutMultiplier = 0,
-                    hRadio = IntPtr.Zero
-                };
+                if (_watcher != null) return;
+                _devices.Clear();
+                _enumerationCompleted = false;
 
-                var info = new BLUETOOTH_DEVICE_INFO
+                try
                 {
-                    dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>()
-                };
+                    string[] requestedProperties = { IsConnectedProperty };
+                    _watcher = DeviceInformation.CreateWatcher(
+                        BluetoothAepFilter,
+                        requestedProperties,
+                        DeviceInformationKind.AssociationEndpoint);
 
-                IntPtr hFind = BluetoothFindFirstDevice(ref search, ref info);
-                if (hFind != IntPtr.Zero)
+                    _watcher.Added += Watcher_Added;
+                    _watcher.Updated += Watcher_Updated;
+                    _watcher.Removed += Watcher_Removed;
+                    _watcher.EnumerationCompleted += Watcher_EnumerationCompleted;
+                    _watcher.Start();
+                }
+                catch
                 {
-                    try
-                    {
-                        do
-                        {
-                            if (info.fConnected && !string.IsNullOrWhiteSpace(info.szName))
-                            {
-                                connected.Add(info.szName.Trim());
-                            }
-                        } while (BluetoothFindNextDevice(hFind, ref info));
-                    }
-                    finally
-                    {
-                        BluetoothFindDeviceClose(hFind);
-                    }
+                    _watcher = null;
                 }
             }
-            catch { }
+        }
 
-            return connected.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        public static void StopWatching()
+        {
+            DeviceWatcher watcher;
+            lock (_syncRoot)
+            {
+                watcher = _watcher;
+                _watcher = null;
+                _enumerationCompleted = false;
+                _devices.Clear();
+            }
+
+            if (watcher != null)
+            {
+                try
+                {
+                    watcher.Added -= Watcher_Added;
+                    watcher.Updated -= Watcher_Updated;
+                    watcher.Removed -= Watcher_Removed;
+                    watcher.EnumerationCompleted -= Watcher_EnumerationCompleted;
+
+                    if (watcher.Status == DeviceWatcherStatus.Started ||
+                        watcher.Status == DeviceWatcherStatus.EnumerationCompleted)
+                    {
+                        watcher.Stop();
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public static IReadOnlyList<string> GetCachedConnectedDeviceNames()
+        {
+            lock (_syncRoot)
+            {
+                return BuildConnectedListLocked();
+            }
+        }
+
+        private static IReadOnlyList<string> BuildConnectedListLocked()
+        {
+            return _devices.Values
+                .Where(d => d.IsConnected && !string.IsNullOrWhiteSpace(d.Name))
+                .Select(d => d.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static bool TryGetIsConnected(IReadOnlyDictionary<string, object> properties, out bool isConnected)
+        {
+            isConnected = false;
+            if (properties != null && properties.TryGetValue(IsConnectedProperty, out object val) && val is bool b)
+            {
+                isConnected = b;
+                return true;
+            }
+            return false;
+        }
+
+        private static void Watcher_Added(DeviceWatcher sender, DeviceInformation info)
+        {
+            IReadOnlyList<string> snapshot = null;
+            string addedName = null;
+
+            lock (_syncRoot)
+            {
+                if (sender != _watcher || info == null) return;
+                string name = (info.Name ?? "").Trim();
+                bool connected = TryGetIsConnected(info.Properties, out bool c) && c;
+                _devices[info.Id] = (name, connected);
+
+                if (_enumerationCompleted && connected && !string.IsNullOrWhiteSpace(name))
+                {
+                    addedName = name;
+                    snapshot = BuildConnectedListLocked();
+                }
+            }
+
+            if (snapshot != null)
+            {
+                ConnectedDevicesChanged?.Invoke(snapshot, addedName, null);
+            }
+        }
+
+        private static void Watcher_Updated(DeviceWatcher sender, DeviceInformationUpdate update)
+        {
+            IReadOnlyList<string> snapshot = null;
+            string addedName = null;
+            string removedName = null;
+
+            lock (_syncRoot)
+            {
+                if (sender != _watcher || update == null) return;
+                if (!_devices.TryGetValue(update.Id, out var existing)) return;
+                if (!TryGetIsConnected(update.Properties, out bool nowConnected)) return;
+                if (nowConnected == existing.IsConnected) return;
+
+                _devices[update.Id] = (existing.Name, nowConnected);
+
+                if (_enumerationCompleted && !string.IsNullOrWhiteSpace(existing.Name))
+                {
+                    if (nowConnected) addedName = existing.Name;
+                    else removedName = existing.Name;
+                    snapshot = BuildConnectedListLocked();
+                }
+            }
+
+            if (snapshot != null)
+            {
+                ConnectedDevicesChanged?.Invoke(snapshot, addedName, removedName);
+            }
+        }
+
+        private static void Watcher_Removed(DeviceWatcher sender, DeviceInformationUpdate update)
+        {
+            IReadOnlyList<string> snapshot = null;
+            string removedName = null;
+
+            lock (_syncRoot)
+            {
+                if (sender != _watcher || update == null) return;
+                if (!_devices.Remove(update.Id, out var existing)) return;
+
+                if (_enumerationCompleted && existing.IsConnected && !string.IsNullOrWhiteSpace(existing.Name))
+                {
+                    removedName = existing.Name;
+                    snapshot = BuildConnectedListLocked();
+                }
+            }
+
+            if (snapshot != null)
+            {
+                ConnectedDevicesChanged?.Invoke(snapshot, null, removedName);
+            }
+        }
+
+        private static void Watcher_EnumerationCompleted(DeviceWatcher sender, object args)
+        {
+            IReadOnlyList<string> snapshot = null;
+
+            lock (_syncRoot)
+            {
+                if (sender != _watcher) return;
+                _enumerationCompleted = true;
+                snapshot = BuildConnectedListLocked();
+            }
+
+            if (snapshot != null)
+            {
+                ConnectedDevicesChanged?.Invoke(snapshot, null, null);
+            }
         }
     }
 }
