@@ -128,7 +128,9 @@ namespace IslandOS.UI
         private bool _lastMicMuted = false;
         private bool _suppressVolumeSlider = false;
         private int _lastBrightnessPercent = -1;
+        private int _lastConfirmedBrightnessPercent = -1;
         private bool _suppressBrightnessSlider = false;
+        private BrightnessWriteCoalescer _brightnessCoalescer;
         private bool _lastCapsLockState = false;
         private bool _capsLockInitialized = false;
 
@@ -1402,12 +1404,10 @@ namespace IslandOS.UI
             if (_isOsdHudActive && _activeOsdMode == "Brightness")
             {
                 int next = Math.Clamp((_lastBrightnessPercent < 0 ? 50 : _lastBrightnessPercent) + step, 0, 100);
-                if (BrightnessController.TrySetBrightness(_hwnd, next))
-                {
-                    _lastBrightnessPercent = next;
-                    ShowOsdHud("Brightness", next, false);
-                    SyncBrightnessSliderUI(next);
-                }
+                _lastBrightnessPercent = next;
+                ShowOsdHud("Brightness", next, false);
+                SyncBrightnessSliderUI(next);
+                QueueBrightnessWrite(next);
                 e.Handled = true;
             }
             else if (_isOsdHudActive || _expandOnClick)
@@ -1445,12 +1445,10 @@ namespace IslandOS.UI
             }
             else if (_activeOsdMode == "Brightness")
             {
-                if (BrightnessController.TrySetBrightness(_hwnd, pct))
-                {
-                    _lastBrightnessPercent = pct;
-                    ShowOsdHud("Brightness", pct, false);
-                    SyncBrightnessSliderUI(pct);
-                }
+                _lastBrightnessPercent = pct;
+                ShowOsdHud("Brightness", pct, false);
+                SyncBrightnessSliderUI(pct);
+                QueueBrightnessWrite(pct);
             }
         }
 
@@ -2067,6 +2065,7 @@ namespace IslandOS.UI
                 if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
                 {
                     _lastBrightnessPercent = br;
+                    System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
                     SyncBrightnessSliderUI(br);
                 }
 
@@ -2091,9 +2090,10 @@ namespace IslandOS.UI
                 _lastVolumeMuted = muted;
                 SyncVolumeSliderUI(vol, muted);
             }
-            if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+            if (!IsBrightnessWriteInFlight() && BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
             {
                 _lastBrightnessPercent = br;
+                System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
                 SyncBrightnessSliderUI(br);
             }
         }
@@ -2152,11 +2152,12 @@ namespace IslandOS.UI
             // 2. Poll Built-in LCD Brightness (< 1ms IOCTL)
             try
             {
-                if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+                if (!IsBrightnessWriteInFlight() && BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
                 {
                     if (_lastBrightnessPercent >= 0 && br != _lastBrightnessPercent)
                     {
                         _lastBrightnessPercent = br;
+                        System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
                         SyncBrightnessSliderUI(br);
                         if (!_isExpanded)
                         {
@@ -2166,6 +2167,7 @@ namespace IslandOS.UI
                     else if (_lastBrightnessPercent < 0)
                     {
                         _lastBrightnessPercent = br;
+                        System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
                         SyncBrightnessSliderUI(br);
                     }
                 }
@@ -2520,17 +2522,56 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private bool IsBrightnessWriteInFlight()
+        {
+            return _brightnessCoalescer != null && _brightnessCoalescer.IsWriteInFlight;
+        }
+
+        private void QueueBrightnessWrite(int percent)
+        {
+            if (_brightnessCoalescer == null)
+            {
+                _brightnessCoalescer = new BrightnessWriteCoalescer(
+                    target => BrightnessController.TrySetBrightness(_hwnd, target),
+                    onWriteSucceeded: confirmed =>
+                    {
+                        System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, confirmed);
+                    },
+                    onWriteFailedNoPending: (_, version) =>
+                    {
+                        DispatcherQueue?.TryEnqueue(() =>
+                        {
+                            if (_brightnessCoalescer == null || _brightnessCoalescer.IsWriteInFlight || _brightnessCoalescer.LatestVersion != version)
+                            {
+                                return;
+                            }
+
+                            int confirmed = System.Threading.Volatile.Read(ref _lastConfirmedBrightnessPercent);
+                            _lastBrightnessPercent = confirmed;
+                            if (confirmed >= 0)
+                            {
+                                SyncBrightnessSliderUI(confirmed);
+                                if (_isOsdHudActive && _activeOsdMode == "Brightness")
+                                {
+                                    ShowOsdHud("Brightness", confirmed, false);
+                                }
+                            }
+                        });
+                    });
+            }
+
+            _brightnessCoalescer.Enqueue(percent);
+        }
+
         private void SysBrightnessSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
         {
             if (!_isUiInitialized || _suppressBrightnessSlider) return;
             try
             {
-                int val = (int)Math.Round(e.NewValue);
-                if (BrightnessController.TrySetBrightness(_hwnd, val))
-                {
-                    _lastBrightnessPercent = val;
-                    if (SysBrightnessText != null) SysBrightnessText.Text = $"{val}%";
-                }
+                int val = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
+                _lastBrightnessPercent = val;
+                if (SysBrightnessText != null) SysBrightnessText.Text = $"{val}%";
+                QueueBrightnessWrite(val);
             }
             catch (Exception ex)
             {

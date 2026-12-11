@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
@@ -601,25 +603,142 @@ namespace IslandOS.UI
         private static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, [In] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
 
         private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
-        private static bool _lcdSupported = true;
+        private static volatile bool _lcdSupported = true;
+        private static readonly ConcurrentDictionary<IntPtr, (uint Min, uint Max)> _ddcBoundsCache = new ConcurrentDictionary<IntPtr, (uint Min, uint Max)>();
+
+        internal interface IBrightnessPlatform
+        {
+            IntPtr CreateLcdHandle(uint desiredAccess);
+            bool QueryLcdBrightness(IntPtr hLcd, out byte displayPolicy, out byte acBrightness, out byte dcBrightness);
+            bool SetLcdBrightness(IntPtr hLcd, byte displayPolicy, byte acBrightness, byte dcBrightness);
+            void CloseLcdHandle(IntPtr hLcd);
+            IntPtr GetMonitorFromWindow(IntPtr hwnd);
+            bool TryOpenPhysicalMonitor(IntPtr hMonitor, out IntPtr[] physicalMonitors);
+            bool GetDdcBrightness(IntPtr hPhysicalMonitor, out uint min, out uint current, out uint max);
+            bool SetDdcBrightness(IntPtr hPhysicalMonitor, uint newBrightness);
+            void ClosePhysicalMonitors(IntPtr[] physicalMonitors);
+        }
+
+        private sealed class Win32BrightnessPlatform : IBrightnessPlatform
+        {
+            public IntPtr CreateLcdHandle(uint desiredAccess)
+            {
+                return CreateFile(@"\\.\LCD", desiredAccess, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            }
+
+            public bool QueryLcdBrightness(IntPtr hLcd, out byte displayPolicy, out byte acBrightness, out byte dcBrightness)
+            {
+                if (DeviceIoControl(hLcd, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, IntPtr.Zero, 0,
+                    out DISPLAY_BRIGHTNESS db, (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(), out _, IntPtr.Zero))
+                {
+                    displayPolicy = db.ucDisplayPolicy;
+                    acBrightness = db.ucACBrightness;
+                    dcBrightness = db.ucDCBrightness;
+                    return true;
+                }
+
+                displayPolicy = 0;
+                acBrightness = 0;
+                dcBrightness = 0;
+                return false;
+            }
+
+            public bool SetLcdBrightness(IntPtr hLcd, byte displayPolicy, byte acBrightness, byte dcBrightness)
+            {
+                var db = new DISPLAY_BRIGHTNESS
+                {
+                    ucDisplayPolicy = displayPolicy,
+                    ucACBrightness = acBrightness,
+                    ucDCBrightness = dcBrightness
+                };
+                return DeviceIoControl(hLcd, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, ref db, (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(),
+                    IntPtr.Zero, 0, out _, IntPtr.Zero);
+            }
+
+            public void CloseLcdHandle(IntPtr hLcd)
+            {
+                CloseHandle(hLcd);
+            }
+
+            public IntPtr GetMonitorFromWindow(IntPtr hwnd)
+            {
+                return MonitorFromWindow(hwnd, 1 /* MONITOR_DEFAULTTOPRIMARY */);
+            }
+
+            public bool TryOpenPhysicalMonitor(IntPtr hMonitor, out IntPtr[] physicalMonitors)
+            {
+                physicalMonitors = null;
+                if (hMonitor == IntPtr.Zero || !GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) || count == 0)
+                {
+                    return false;
+                }
+
+                var mons = new PHYSICAL_MONITOR[count];
+                if (!GetPhysicalMonitorsFromHMONITOR(hMonitor, count, mons))
+                {
+                    return false;
+                }
+
+                var handles = new IntPtr[count];
+                for (int i = 0; i < count; i++)
+                {
+                    handles[i] = mons[i].hPhysicalMonitor;
+                }
+                physicalMonitors = handles;
+                return true;
+            }
+
+            public bool GetDdcBrightness(IntPtr hPhysicalMonitor, out uint min, out uint current, out uint max)
+            {
+                return GetMonitorBrightness(hPhysicalMonitor, out min, out current, out max);
+            }
+
+            public bool SetDdcBrightness(IntPtr hPhysicalMonitor, uint newBrightness)
+            {
+                return SetMonitorBrightness(hPhysicalMonitor, newBrightness);
+            }
+
+            public void ClosePhysicalMonitors(IntPtr[] physicalMonitors)
+            {
+                if (physicalMonitors == null || physicalMonitors.Length == 0) return;
+                var mons = new PHYSICAL_MONITOR[physicalMonitors.Length];
+                for (int i = 0; i < physicalMonitors.Length; i++)
+                {
+                    mons[i].hPhysicalMonitor = physicalMonitors[i];
+                }
+                DestroyPhysicalMonitors((uint)mons.Length, mons);
+            }
+        }
+
+        private static readonly IBrightnessPlatform _defaultPlatform = new Win32BrightnessPlatform();
+        private static IBrightnessPlatform _platform = _defaultPlatform;
+
+        internal static bool IsLcdSupported => _lcdSupported;
+
+        internal static void ResetStateForTests(IBrightnessPlatform platform = null)
+        {
+            _platform = platform ?? _defaultPlatform;
+            _lcdSupported = true;
+            _ddcBoundsCache.Clear();
+        }
 
         public static bool TryGetBrightness(IntPtr hwnd, out int percent, bool allowDdcFallback = false)
         {
             percent = -1;
+            var platform = _platform;
 
             // 1. Fast path: \\.\LCD (works on all Windows laptops & tablets in < 1ms)
             if (_lcdSupported)
             {
-                IntPtr hLcd = CreateFile(@"\\.\LCD", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                IntPtr hLcd = platform.CreateLcdHandle(GENERIC_READ);
                 if (hLcd != IntPtr.Zero && hLcd != INVALID_HANDLE_VALUE)
                 {
                     try
                     {
-                        if (DeviceIoControl(hLcd, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, IntPtr.Zero, 0,
-                            out DISPLAY_BRIGHTNESS db, (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(), out _, IntPtr.Zero))
+                        if (platform.QueryLcdBrightness(hLcd, out byte policy, out byte ac, out byte dc))
                         {
                             // ucDisplayPolicy: 1 = AC, 2 = DC, 3 = Both
-                            byte val = (db.ucDisplayPolicy == 2) ? db.ucDCBrightness : db.ucACBrightness;
+                            byte val = (policy == 2) ? dc : ac;
                             percent = Math.Clamp((int)val, 0, 100);
                             return true;
                         }
@@ -627,7 +746,7 @@ namespace IslandOS.UI
                     catch { }
                     finally
                     {
-                        CloseHandle(hLcd);
+                        platform.CloseLcdHandle(hLcd);
                     }
                 }
                 else
@@ -641,24 +760,21 @@ namespace IslandOS.UI
             {
                 try
                 {
-                    IntPtr hMon = MonitorFromWindow(hwnd, 1 /* MONITOR_DEFAULTTOPRIMARY */);
-                    if (hMon != IntPtr.Zero && GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out uint count) && count > 0)
+                    IntPtr hMon = platform.GetMonitorFromWindow(hwnd);
+                    if (hMon != IntPtr.Zero && platform.TryOpenPhysicalMonitor(hMon, out IntPtr[] mons) && mons != null && mons.Length > 0)
                     {
-                        var mons = new PHYSICAL_MONITOR[count];
-                        if (GetPhysicalMonitorsFromHMONITOR(hMon, count, mons))
+                        try
                         {
-                            try
+                            if (platform.GetDdcBrightness(mons[0], out uint min, out uint cur, out uint max) && max > min)
                             {
-                                if (GetMonitorBrightness(mons[0].hPhysicalMonitor, out uint min, out uint cur, out uint max) && max > min)
-                                {
-                                    percent = (int)Math.Clamp(Math.Round((cur - min) * 100.0 / (max - min)), 0, 100);
-                                    return true;
-                                }
+                                _ddcBoundsCache[hMon] = (min, max);
+                                percent = (int)Math.Clamp(Math.Round((cur - min) * 100.0 / (max - min)), 0, 100);
+                                return true;
                             }
-                            finally
-                            {
-                                DestroyPhysicalMonitors(count, mons);
-                            }
+                        }
+                        finally
+                        {
+                            platform.ClosePhysicalMonitors(mons);
                         }
                     }
                 }
@@ -671,63 +787,231 @@ namespace IslandOS.UI
         public static bool TrySetBrightness(IntPtr hwnd, int percent)
         {
             byte clamped = (byte)Math.Clamp(percent, 0, 100);
+            var platform = _platform;
 
-            // 1. Try \\.\LCD first
-            IntPtr hLcd = CreateFile(@"\\.\LCD", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-            if (hLcd != IntPtr.Zero && hLcd != INVALID_HANDLE_VALUE)
+            // 1. Try \\.\LCD first (skip when already known unsupported on desktop/external-only displays)
+            if (_lcdSupported)
             {
-                try
+                IntPtr hLcd = platform.CreateLcdHandle(GENERIC_READ | GENERIC_WRITE);
+                if (hLcd != IntPtr.Zero && hLcd != INVALID_HANDLE_VALUE)
                 {
-                    var db = new DISPLAY_BRIGHTNESS
+                    try
                     {
-                        ucDisplayPolicy = 3, // Both AC & DC
-                        ucACBrightness = clamped,
-                        ucDCBrightness = clamped
-                    };
-                    if (DeviceIoControl(hLcd, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, ref db, (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(),
-                        IntPtr.Zero, 0, out _, IntPtr.Zero))
+                        // ucDisplayPolicy: 3 = Both AC & DC
+                        if (platform.SetLcdBrightness(hLcd, 3, clamped, clamped))
+                        {
+                            _lcdSupported = true;
+                            return true;
+                        }
+                    }
+                    catch { }
+                    finally
                     {
-                        _lcdSupported = true;
-                        return true;
+                        platform.CloseLcdHandle(hLcd);
                     }
                 }
-                catch { }
-                finally
+                else
                 {
-                    CloseHandle(hLcd);
+                    _lcdSupported = false;
                 }
             }
 
             // 2. Fallback: External monitor DDC/CI
             if (hwnd != IntPtr.Zero)
             {
+                IntPtr hMon = IntPtr.Zero;
                 try
                 {
-                    IntPtr hMon = MonitorFromWindow(hwnd, 1);
-                    if (hMon != IntPtr.Zero && GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out uint count) && count > 0)
+                    hMon = platform.GetMonitorFromWindow(hwnd);
+                    if (hMon != IntPtr.Zero && platform.TryOpenPhysicalMonitor(hMon, out IntPtr[] mons) && mons != null && mons.Length > 0)
                     {
-                        var mons = new PHYSICAL_MONITOR[count];
-                        if (GetPhysicalMonitorsFromHMONITOR(hMon, count, mons))
+                        try
                         {
-                            try
+                            if (!_ddcBoundsCache.TryGetValue(hMon, out var bounds))
                             {
-                                if (GetMonitorBrightness(mons[0].hPhysicalMonitor, out uint min, out _, out uint max) && max > min)
+                                if (!platform.GetDdcBrightness(mons[0], out uint min, out _, out uint max) || max <= min)
                                 {
-                                    uint target = min + (uint)Math.Round(clamped / 100.0 * (max - min));
-                                    return SetMonitorBrightness(mons[0].hPhysicalMonitor, target);
+                                    return false;
                                 }
+                                bounds = (min, max);
+                                _ddcBoundsCache[hMon] = bounds;
                             }
-                            finally
+
+                            uint target = bounds.Min + (uint)Math.Round(clamped / 100.0 * (bounds.Max - bounds.Min));
+                            if (platform.SetDdcBrightness(mons[0], target))
                             {
-                                DestroyPhysicalMonitors(count, mons);
+                                return true;
                             }
+
+                            // Evict stale bounds (e.g. monitor disconnected or HMONITOR reassigned) so next write re-queries.
+                            _ddcBoundsCache.TryRemove(hMon, out _);
+                            return false;
+                        }
+                        finally
+                        {
+                            platform.ClosePhysicalMonitors(mons);
                         }
                     }
                 }
-                catch { }
+                catch
+                {
+                    if (hMon != IntPtr.Zero)
+                    {
+                        _ddcBoundsCache.TryRemove(hMon, out _);
+                    }
+                }
             }
 
             return false;
+        }
+    }
+
+    internal sealed class BrightnessWriteCoalescer
+    {
+        private readonly object _lock = new object();
+        private readonly Func<int, bool> _writeAction;
+        private readonly Action<int> _onWriteSucceeded;
+        private readonly Action<int, long> _onWriteFailedNoPending;
+
+        private bool _hasPending;
+        private int _pendingPercent;
+        private long _pendingVersion;
+        private long _latestVersion;
+        private bool _workerActive;
+        private TaskCompletionSource<bool> _idleTcs;
+
+        public BrightnessWriteCoalescer(
+            Func<int, bool> writeAction,
+            Action<int> onWriteSucceeded = null,
+            Action<int, long> onWriteFailedNoPending = null)
+        {
+            _writeAction = writeAction ?? throw new ArgumentNullException(nameof(writeAction));
+            _onWriteSucceeded = onWriteSucceeded;
+            _onWriteFailedNoPending = onWriteFailedNoPending;
+        }
+
+        public bool IsWriteInFlight
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _workerActive || _hasPending;
+                }
+            }
+        }
+
+        public long LatestVersion
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _latestVersion;
+                }
+            }
+        }
+
+        public long Enqueue(int percent)
+        {
+            int clamped = Math.Clamp(percent, 0, 100);
+            bool startWorker = false;
+            long version;
+
+            lock (_lock)
+            {
+                version = ++_latestVersion;
+                _pendingPercent = clamped;
+                _pendingVersion = version;
+                _hasPending = true;
+
+                if (!_workerActive)
+                {
+                    _workerActive = true;
+                    _idleTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    startWorker = true;
+                }
+            }
+
+            if (startWorker)
+            {
+                _ = Task.Run(DrainLoop);
+            }
+
+            return version;
+        }
+
+        public Task WaitForIdleAsync()
+        {
+            lock (_lock)
+            {
+                if (!_workerActive && !_hasPending)
+                {
+                    return Task.CompletedTask;
+                }
+                return _idleTcs != null ? _idleTcs.Task : Task.CompletedTask;
+            }
+        }
+
+        private void DrainLoop()
+        {
+            while (true)
+            {
+                int target;
+                long version;
+
+                lock (_lock)
+                {
+                    if (!_hasPending)
+                    {
+                        _workerActive = false;
+                        var tcs = _idleTcs;
+                        _idleTcs = null;
+                        tcs?.TrySetResult(true);
+                        return;
+                    }
+
+                    target = _pendingPercent;
+                    version = _pendingVersion;
+                    _hasPending = false;
+                }
+
+                bool ok;
+                try
+                {
+                    ok = _writeAction(target);
+                }
+                catch
+                {
+                    ok = false;
+                }
+
+                if (ok)
+                {
+                    try
+                    {
+                        _onWriteSucceeded?.Invoke(target);
+                    }
+                    catch { }
+                }
+                else
+                {
+                    bool hasNewer;
+                    lock (_lock)
+                    {
+                        hasNewer = _hasPending;
+                    }
+
+                    if (!hasNewer)
+                    {
+                        try
+                        {
+                            _onWriteFailedNoPending?.Invoke(target, version);
+                        }
+                        catch { }
+                    }
+                }
+            }
         }
     }
 
