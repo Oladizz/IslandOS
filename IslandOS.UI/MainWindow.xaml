@@ -488,7 +488,7 @@
                                                     <Rectangle Width="4" Height="18" Fill="{Binding ColorBrush}" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
                                                     <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <Button Loaded="DynamicButton_Loaded" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" Click="JoinMeeting_Click">
+                                                        <Button Loaded="DynamicButton_Loaded" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" ToolTipService.ToolTip="{Binding MeetingUrl}" Click="JoinMeeting_Click">
                                                             <StackPanel Orientation="Horizontal" Spacing="5">
                                                                 <FontIcon Glyph="&#xE714;" FontSize="11" Foreground="#38BDF8"/>
                                                                 <TextBlock Text="{Binding TagText}" Foreground="#38BDF8" FontSize="12" FontWeight="Bold"/>
