@@ -182,11 +182,13 @@ namespace IslandOS.UI
 
         // Data Persistence Paths
         private string _appDataDir;
+        private string _localAppDataDir;
         private string _clipboardImagesDir;
         private string _shelfDataPath;
         private string _settingsDataPath;
         private string _tasksDataPath;
         private string _clipboardDataPath;
+        private string _legacyClipboardDataPath;
         private string _calendarDataPath;
 
         // Clipboard & Button Depth/Noise State
@@ -318,14 +320,17 @@ namespace IslandOS.UI
                 RootGrid.Loaded += OnWindowLoaded;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
-                _clipboardImagesDir = Path.Combine(_appDataDir, "clipboard_images");
+                _localAppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslandOS");
+                _clipboardImagesDir = Path.Combine(_localAppDataDir, "clipboard_images");
                 Directory.CreateDirectory(_appDataDir);
+                Directory.CreateDirectory(_localAppDataDir);
                 Directory.CreateDirectory(_clipboardImagesDir);
 
                 _shelfDataPath = Path.Combine(_appDataDir, "shelf.json");
                 _settingsDataPath = Path.Combine(_appDataDir, "settings.json");
                 _tasksDataPath = Path.Combine(_appDataDir, "tasks.json");
-                _clipboardDataPath = Path.Combine(_appDataDir, "clipboard.json");
+                _clipboardDataPath = Path.Combine(_localAppDataDir, "clipboard.json");
+                _legacyClipboardDataPath = Path.Combine(_appDataDir, "clipboard.json");
                 _calendarDataPath = Path.Combine(_appDataDir, "calendar.json");
                 _mediaHistoryPath = Path.Combine(_appDataDir, "media_history.json");
                 _mediaArtDir = Path.Combine(_appDataDir, "media_art");
@@ -3638,29 +3643,26 @@ namespace IslandOS.UI
         {
             try
             {
-                if (File.Exists(_clipboardDataPath))
-                {
-                    var items = JsonSerializer.Deserialize<List<PersistedClipboardItem>>(File.ReadAllText(_clipboardDataPath));
-                    if (items != null)
-                    {
-                        _allClipboardItems.Clear();
-                        foreach (var i in items)
-                        {
-                            if (i.IsImage && (string.IsNullOrWhiteSpace(i.ImagePath) || !File.Exists(i.ImagePath)))
-                                continue;
+                var items = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<PersistedClipboardItem>(
+                    _clipboardDataPath,
+                    _legacyClipboardDataPath);
 
-                            _allClipboardItems.Add(CreateClipboardItem(
-                                i.Text,
-                                i.SourceApp,
-                                i.TimeString,
-                                i.IsPinned,
-                                i.IsMasked,
-                                i.Id,
-                                i.IsImage,
-                                i.ImagePath,
-                                i.ImageDimensions));
-                        }
-                    }
+                _allClipboardItems.Clear();
+                foreach (var i in items)
+                {
+                    if (i.IsImage && (string.IsNullOrWhiteSpace(i.ImagePath) || !File.Exists(i.ImagePath)))
+                        continue;
+
+                    _allClipboardItems.Add(CreateClipboardItem(
+                        i.Text,
+                        i.SourceApp,
+                        i.TimeString,
+                        i.IsPinned,
+                        i.IsMasked,
+                        i.Id,
+                        i.IsImage,
+                        i.ImagePath,
+                        i.ImageDimensions));
                 }
             }
             catch { }
@@ -3683,9 +3685,89 @@ namespace IslandOS.UI
                     ImagePath = c.ImagePath,
                     ImageDimensions = c.ImageDimensions
                 }).ToList();
-                File.WriteAllText(_clipboardDataPath, JsonSerializer.Serialize(list));
+                ClipboardSecurityHelper.SaveEncryptedJson(_clipboardDataPath, list);
             }
             catch { }
+        }
+
+        private void DeleteOrphanedClipboardImage(string imagePath)
+        {
+            ClipboardSecurityHelper.TryDeleteOrphanedClipboardImage(
+                imagePath,
+                _clipboardImagesDir,
+                _allClipboardItems.Where(c => c.IsImage).Select(c => c.ImagePath));
+        }
+
+        private static async Task<object> ReadClipboardFormatDataAsync(DataPackageView dataPackageView, string format)
+        {
+            object data = await dataPackageView.GetDataAsync(format);
+            if (data is Windows.Storage.Streams.IRandomAccessStream ras)
+            {
+                using (ras)
+                {
+                    return ReadUpToFourBytes(ras);
+                }
+            }
+
+            if (data is Windows.Storage.Streams.IRandomAccessStreamReference rasRef)
+            {
+                using var opened = await rasRef.OpenReadAsync();
+                return ReadUpToFourBytes(opened);
+            }
+
+            if (data is Windows.Storage.Streams.IBuffer buffer)
+            {
+                return buffer.ToArray();
+            }
+
+            return data;
+        }
+
+        private static byte[] ReadUpToFourBytes(Windows.Storage.Streams.IRandomAccessStream ras)
+        {
+            ras.Seek(0);
+            using var stream = ras.AsStreamForRead();
+            byte[] buf = new byte[4];
+            int totalRead = 0;
+            while (totalRead < 4)
+            {
+                int read = stream.Read(buf, totalRead, 4 - totalRead);
+                if (read <= 0) break;
+                totalRead += read;
+            }
+            if (totalRead < 4)
+            {
+                Array.Resize(ref buf, totalRead);
+            }
+            return buf;
+        }
+
+        private static async Task<bool> ShouldExcludeClipboardContentAsync(DataPackageView dataPackageView)
+        {
+            if (dataPackageView == null) return false;
+            try
+            {
+                foreach (string excludedFormat in ClipboardSecurityHelper.AlwaysExcludedFormats)
+                {
+                    if (dataPackageView.Contains(excludedFormat))
+                        return true;
+                }
+
+                var formats = dataPackageView.AvailableFormats?.ToList() ?? new List<string>();
+                if (dataPackageView.Contains(ClipboardSecurityHelper.CanIncludeInClipboardHistoryFormat) &&
+                    !formats.Any(f => string.Equals(f, ClipboardSecurityHelper.CanIncludeInClipboardHistoryFormat, StringComparison.OrdinalIgnoreCase)))
+                {
+                    formats.Add(ClipboardSecurityHelper.CanIncludeInClipboardHistoryFormat);
+                }
+
+                return await ClipboardSecurityHelper.ShouldExcludeClipboardContentAsync(
+                    formats,
+                    format => ReadClipboardFormatDataAsync(dataPackageView, format));
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private string GetActiveForegroundAppName()
@@ -3785,7 +3867,11 @@ namespace IslandOS.UI
                     while (_allClipboardItems.Count > 25)
                     {
                         var lastUnpinned = _allClipboardItems.LastOrDefault(x => !x.IsPinned);
-                        if (lastUnpinned != null) _allClipboardItems.Remove(lastUnpinned);
+                        if (lastUnpinned != null)
+                        {
+                            _allClipboardItems.Remove(lastUnpinned);
+                            DeleteOrphanedClipboardImage(lastUnpinned.ImagePath);
+                        }
                         else break;
                     }
                 }
@@ -3805,6 +3891,7 @@ namespace IslandOS.UI
                 string sourceApp = GetActiveForegroundAppName();
                 var dataPackageView = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
                 if (dataPackageView == null) return;
+                if (await ShouldExcludeClipboardContentAsync(dataPackageView)) return;
 
                 // 1. Capture Copied Image / Screenshot (Bitmap)
                 if (dataPackageView.Contains(StandardDataFormats.Bitmap))
@@ -3913,9 +4000,7 @@ namespace IslandOS.UI
             if (!string.IsNullOrWhiteSpace(query))
             {
                 source = source.Where(c =>
-                    (c.Text != null && c.Text.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                    (c.SourceApp != null && c.SourceApp.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                    (c.IsImage && "image screenshot photo picture".Contains(query, StringComparison.OrdinalIgnoreCase)));
+                    ClipboardSecurityHelper.MatchesSearchQuery(c.Text, c.SourceApp, c.IsImage, c.IsMasked, query));
             }
 
             foreach (var item in source)
@@ -3939,7 +4024,12 @@ namespace IslandOS.UI
 
         private void ClearClipboard_Click(object sender, RoutedEventArgs e)
         {
+            var removed = _allClipboardItems.Where(c => !c.IsPinned).ToList();
             _allClipboardItems.RemoveAll(c => !c.IsPinned);
+            foreach (var item in removed)
+            {
+                DeleteOrphanedClipboardImage(item.ImagePath);
+            }
             SaveClipboardHistory();
             RefreshClipboardFilter();
             RecalculateTargetSize();
@@ -4037,6 +4127,7 @@ namespace IslandOS.UI
                 {
                     item.IsMasked = !item.IsMasked;
                     SaveClipboardHistory();
+                    RefreshClipboardFilter();
                 }
             }
         }
@@ -4063,6 +4154,7 @@ namespace IslandOS.UI
                 if (item != null)
                 {
                     _allClipboardItems.Remove(item);
+                    DeleteOrphanedClipboardImage(item.ImagePath);
                     SaveClipboardHistory();
                     RefreshClipboardFilter();
                     RecalculateTargetSize();
