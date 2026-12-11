@@ -72,6 +72,13 @@ namespace IslandOS.UI
         private int _canvasX, _canvasY, _canvasW, _canvasH;
         private int _screenX = 0, _screenY = 0;
 
+        // Cached physical GDI clip region geometry to skip redundant CreateRoundRectRgn / SetWindowRgn calls
+        private int _lastRegionLeft = -1;
+        private int _lastRegionTop = -1;
+        private int _lastRegionW = -1;
+        private int _lastRegionH = -1;
+        private int _lastRegionR = -1;
+
         // Position Drag & Lock State
         private bool _isPositionLocked = true;
         private double _customOffsetX = 0; // Logical DIP offset from horizontal center
@@ -316,6 +323,7 @@ namespace IslandOS.UI
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 RootGrid.Loaded += OnWindowLoaded;
+                ExpandedContent.SizeChanged += ExpandedContent_SizeChanged;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _clipboardImagesDir = Path.Combine(_appDataDir, "clipboard_images");
@@ -639,6 +647,7 @@ namespace IslandOS.UI
 
                 if (_isExpanded) return;
 
+                _contentTransitionVersion++;
                 _isNotificationShowing = true;
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
@@ -850,7 +859,72 @@ namespace IslandOS.UI
         private double MeasureExpandedHeight(double logicalWidth)
         {
             ExpandedContent.Measure(new Windows.Foundation.Size(logicalWidth - 4, double.PositiveInfinity));
-            return Math.Clamp(ExpandedContent.DesiredSize.Height + 4, 120, 455);
+            return IslandLayoutMath.ClampExpandedHeight(ExpandedContent.DesiredSize.Height);
+        }
+
+        private void ExpandedContent_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            double verticalMargin = ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom;
+            if (IslandLayoutMath.ShouldApplyExpandedSizeChanged(
+                    _isExpanded,
+                    ExpandedContent.Visibility == Visibility.Visible,
+                    e.NewSize.Height,
+                    verticalMargin,
+                    _targetHeight,
+                    out double newTargetHeight))
+            {
+                _targetHeight = newTargetHeight;
+                ApplyTargetContainerLayout();
+                StartSpringAnimation();
+            }
+        }
+
+        private void InvalidateGdiRegionCache()
+        {
+            _lastRegionLeft = -1;
+            _lastRegionTop = -1;
+            _lastRegionW = -1;
+            _lastRegionH = -1;
+            _lastRegionR = -1;
+        }
+
+        private void ApplyTargetContainerLayout(bool forceCollapsedSync = false)
+        {
+            double targetW = Math.Clamp(_targetWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW);
+            double targetH = Math.Clamp(_targetHeight, IslandLayoutMath.MinPillHeightDip, CanvasLogicalH);
+            double targetR = Math.Clamp(_targetRadius, IslandLayoutMath.MinPillRadiusDip, Math.Min(targetW, targetH) / 2.0);
+            var corner = new CornerRadius(targetR);
+
+            if (RootBorder.Width != targetW) RootBorder.Width = targetW;
+            if (RootBorder.Height != targetH) RootBorder.Height = targetH;
+            if (RootBorder.CornerRadius != corner) RootBorder.CornerRadius = corner;
+
+            if (_isExpanded)
+            {
+                if (RootGrid.Width != targetW) RootGrid.Width = targetW;
+                if (!double.IsNaN(RootGrid.Height)) RootGrid.Height = double.NaN;
+                if (RootGrid.MaxHeight != CanvasLogicalH) RootGrid.MaxHeight = CanvasLogicalH;
+                if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
+            }
+            else if (_isNotificationShowing)
+            {
+                if (RootGrid.Width != targetW) RootGrid.Width = targetW;
+                if (RootGrid.Height != targetH) RootGrid.Height = targetH;
+                if (RootGrid.MaxHeight != CanvasLogicalH) RootGrid.MaxHeight = CanvasLogicalH;
+                if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
+            }
+            else
+            {
+                // Defer shrinking RootGrid while ExpandedContent is fading out during collapse to avoid text reflow.
+                bool deferGridShrink = !forceCollapsedSync && ExpandedContent.Visibility == Visibility.Visible;
+                if (!deferGridShrink)
+                {
+                    if (RootGrid.Width != targetW) RootGrid.Width = targetW;
+                    if (RootGrid.Height != targetH) RootGrid.Height = targetH;
+                    if (RootGrid.MaxHeight != CanvasLogicalH) RootGrid.MaxHeight = CanvasLogicalH;
+                    if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
+                }
+            }
         }
 
         private bool HasOpenPopups()
@@ -883,19 +957,6 @@ namespace IslandOS.UI
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
                 _targetRadius = 24;
-
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-                {
-                    if (_isExpanded)
-                    {
-                        double h = MeasureExpandedHeight(_targetWidth);
-                        if (Math.Abs(h - _targetHeight) > 0.5)
-                        {
-                            _targetHeight = h;
-                            StartSpringAnimation();
-                        }
-                    }
-                });
             }
             else if (_isNotificationShowing)
             {
@@ -936,6 +997,8 @@ namespace IslandOS.UI
                 _targetRadius = 21;
             }
 
+            ApplyTargetContainerLayout(forceCollapsedSync: immediate);
+
             if (immediate)
             {
                 _currentWidth = _targetWidth;
@@ -972,6 +1035,7 @@ namespace IslandOS.UI
 
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
             StripDwmOuterFrame();
+            InvalidateGdiRegionCache();
             ApplyPillRegionAndVisuals();
             UpdatePositionCoordsLabel();
         }
@@ -1059,52 +1123,71 @@ namespace IslandOS.UI
                 _currentRadius = _targetRadius;
                 _velW = _velH = _velR = 0;
                 StopSpringAnimation();
+                ApplyTargetContainerLayout();
             }
 
             ApplyPillRegionAndVisuals();
         }
 
         /// <summary>
-        /// Zero-MoveAndResize pill update: updates only XAML element Width/Height and the GDI window clip region
-        /// inside the fixed canvas window. Eliminates DXGI swapchain reallocation lag completely!
+        /// Zero-MoveAndResize, zero-XAML-layout pill update: updates only cursor hit-testing bounds and
+        /// the cached GDI window clip region inside the fixed canvas window.
         /// </summary>
         private void ApplyPillRegionAndVisuals()
         {
-            double wDip = Math.Clamp(_currentWidth, 96, CanvasLogicalW);
-            double hDip = Math.Clamp(_currentHeight, 32, CanvasLogicalH);
-            double rDip = Math.Clamp(_currentRadius, 14, Math.Min(wDip, hDip) / 2.0);
-
-            var corner = new CornerRadius(rDip);
-            RootBorder.Width = wDip;
-            RootBorder.Height = hDip;
-            RootBorder.CornerRadius = corner;
-
-            RootGrid.Width = wDip;
-            RootGrid.Height = hDip;
-            RootGrid.CornerRadius = corner;
-
             if (_hwnd == IntPtr.Zero) return;
 
             double scale = _dpiScale > 0 ? _dpiScale : GetDpiScale();
-            int pillW = Math.Max(80, (int)Math.Round(wDip * scale));
-            int pillH = Math.Max(32, (int)Math.Round(hDip * scale));
-            int rPx = Math.Max(16, (int)Math.Round(rDip * 2 * scale));
+            PillRegionBounds region = IslandLayoutMath.ComputePillRegionBounds(
+                _currentWidth,
+                _currentHeight,
+                _currentRadius,
+                scale,
+                _canvasW,
+                CanvasLogicalW,
+                CanvasLogicalH);
 
-            int leftInCanvas = (_canvasW - pillW) / 2;
-            int topInCanvas = 0;
+            _windowX = _canvasX + region.Left;
+            _windowY = _canvasY + region.Top;
+            _windowW = region.Width;
+            _windowH = region.Height;
 
-            _windowX = _canvasX + leftInCanvas;
-            _windowY = _canvasY + topInCanvas;
-            _windowW = pillW;
-            _windowH = pillH;
+            if (!IslandLayoutMath.ShouldUpdateGdiRegion(
+                    region.Left,
+                    region.Top,
+                    region.Width,
+                    region.Height,
+                    region.CornerDiameterPx,
+                    _lastRegionLeft,
+                    _lastRegionTop,
+                    _lastRegionW,
+                    _lastRegionH,
+                    _lastRegionR))
+            {
+                return;
+            }
 
             // NOTE: On success, Windows owns hRgn — never call DeleteObject on a region passed to SetWindowRgn!
-            IntPtr hRgn = CreateRoundRectRgn(leftInCanvas, topInCanvas, leftInCanvas + pillW + 1, topInCanvas + pillH + 1, rPx, rPx);
+            IntPtr hRgn = CreateRoundRectRgn(
+                region.Left,
+                region.Top,
+                region.Left + region.Width + 1,
+                region.Top + region.Height + 1,
+                region.CornerDiameterPx,
+                region.CornerDiameterPx);
             if (hRgn != IntPtr.Zero)
             {
                 if (SetWindowRgn(_hwnd, hRgn, false) == 0)
                 {
                     DeleteObject(hRgn);
+                }
+                else
+                {
+                    _lastRegionLeft = region.Left;
+                    _lastRegionTop = region.Top;
+                    _lastRegionW = region.Width;
+                    _lastRegionH = region.Height;
+                    _lastRegionR = region.CornerDiameterPx;
                 }
             }
         }
@@ -1249,6 +1332,7 @@ namespace IslandOS.UI
                 if (_contentTransitionVersion == ver && !_isExpanded)
                 {
                     ExpandedContent.Visibility = Visibility.Collapsed;
+                    ApplyTargetContainerLayout(forceCollapsedSync: true);
                 }
             });
 
@@ -2593,16 +2677,6 @@ namespace IslandOS.UI
                 }
             }
             catch { }
-
-            if (_isExpanded)
-            {
-                double h = MeasureExpandedHeight(_targetWidth);
-                if (Math.Abs(h - _targetHeight) > 0.5)
-                {
-                    _targetHeight = h;
-                    StartSpringAnimation();
-                }
-            }
 
             if (_currentSession != null && _isMediaPlaying)
             {
