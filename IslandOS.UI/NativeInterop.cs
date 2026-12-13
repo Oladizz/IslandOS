@@ -8,12 +8,15 @@ namespace IslandOS.UI
         private const string DllName = "islandos_core.dll";
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern int islandos_init();
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern IntPtr islandos_get_clipboard_history();
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern int islandos_get_audio_fft(float[] outBuffer, int maxLen);
         
         // Helper to convert the CString to a C# string
