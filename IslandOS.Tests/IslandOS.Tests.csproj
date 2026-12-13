@@ -14,5 +14,6 @@
 
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
+    <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
   </ItemGroup>
 </Project>
