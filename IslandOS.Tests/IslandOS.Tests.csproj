@@ -3,10 +3,12 @@
     <TargetFramework>net8.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <Nullable>disable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
+    <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
   </ItemGroup>
 
   <ItemGroup>
