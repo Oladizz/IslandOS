@@ -1,0 +1,96 @@
+using System;
+
+namespace IslandOS.UI
+{
+    /// <summary>
+    /// Pure scheduling policy for IslandOS UI timers.
+    /// Ensures full telemetry and hidden panel work only run when visible,
+    /// and all non-essential UI timers pause while the island is hidden.
+    /// </summary>
+    public static class IdleTimerPolicy
+    {
+        public static readonly TimeSpan SystemMetricsInterval = TimeSpan.FromSeconds(1);
+        public static readonly TimeSpan MediaTimelineInterval = TimeSpan.FromSeconds(1);
+        public static readonly TimeSpan IdleCarouselInterval = TimeSpan.FromSeconds(3);
+        public static readonly TimeSpan IdleMaintenanceInterval = TimeSpan.FromSeconds(10);
+
+        public static bool IsSystemPanelVisible(bool isHidden, bool isExpanded, string activeTab)
+        {
+            return !isHidden && isExpanded && string.Equals(activeTab, "System", StringComparison.Ordinal);
+        }
+
+        public static bool ShouldRunSystemMetricsTimer(bool isHidden, bool isExpanded, string activeTab)
+        {
+            return IsSystemPanelVisible(isHidden, isExpanded, activeTab);
+        }
+
+        public static bool ShouldRunMediaTimelineTimer(
+            bool isHidden,
+            bool isExpanded,
+            string activeTab,
+            bool hasSession,
+            bool isMediaPlaying)
+        {
+            return !isHidden
+                && isExpanded
+                && string.Equals(activeTab, "Media", StringComparison.Ordinal)
+                && hasSession
+                && isMediaPlaying;
+        }
+
+        public static bool ShouldRunIdleCarouselTimer(
+            bool isHidden,
+            bool isExpanded,
+            bool isNotificationShowing,
+            bool isOsdHudActive,
+            bool isDeviceAlertActive,
+            bool isBatteryAlertActive,
+            bool isMediaActive)
+        {
+            return !isHidden
+                && !isExpanded
+                && !isNotificationShowing
+                && !isOsdHudActive
+                && !isDeviceAlertActive
+                && !isBatteryAlertActive
+                && !isMediaActive;
+        }
+
+        public static bool ShouldRunIdleRamSampling(
+            bool isHidden,
+            bool isExpanded,
+            string activeTab,
+            bool showIdleMetrics,
+            bool ramAlertEnabled)
+        {
+            if (isHidden) return false;
+            if (IsSystemPanelVisible(isHidden, isExpanded, activeTab)) return false;
+            return showIdleMetrics || ramAlertEnabled;
+        }
+
+        public static bool ShouldRunMinuteClockTimer(bool isHidden)
+        {
+            return !isHidden;
+        }
+
+        public static bool ShouldRunIdleMaintenanceTimer(bool isHidden)
+        {
+            return !isHidden;
+        }
+
+        /// <summary>
+        /// Computes the delay until the next wall-clock minute boundary (with a 50ms cushion
+        /// so DateTime.Now reliably reflects the new minute when the timer fires).
+        /// </summary>
+        public static TimeSpan ComputeNextMinuteDelay(DateTime now)
+        {
+            int elapsedMsInMinute = now.Second * 1000 + now.Millisecond;
+            int remainingMs = 60_000 - elapsedMsInMinute + 50;
+            if (remainingMs < 250)
+            {
+                remainingMs = 60_050;
+            }
+            return TimeSpan.FromMilliseconds(remainingMs);
+        }
+    }
+}
