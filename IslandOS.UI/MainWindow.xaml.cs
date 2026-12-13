@@ -40,10 +40,14 @@ namespace IslandOS.UI
         private IntPtr _hwnd;
         private static MainWindow _instance;
 
-        // Timers
+        // Timers (active-only & low-frequency idle scheduling)
         private DispatcherTimer _pomodoroTimer;
         private DispatcherTimer _animTimer;
-        private DispatcherTimer _systemTickTimer;
+        private DispatcherTimer _systemMetricsTimer;
+        private DispatcherTimer _mediaTimelineTimer;
+        private DispatcherTimer _idleCarouselTimer;
+        private DispatcherTimer _minuteClockTimer;
+        private DispatcherTimer _idleMaintenanceTimer;
 
         // Pomodoro / Focus State (User Customizable!)
         private int _customFocusMinutes = 25;
@@ -101,17 +105,16 @@ namespace IslandOS.UI
         // Collapsed layers + idle carousel (Time -> Oladizz -> Metrics -> Battery) + live HUDs
         private readonly Dictionary<FrameworkElement, bool> _layerShown = new Dictionary<FrameworkElement, bool>();
         private int _idleSlideIndex = 0;
-        private int _idleTickCounter = 0;
         private FrameworkElement _currentIdleSlide;
         private bool _wasWifiConnected = false;
         private string _lastWifiSsid = null;
         private bool _wasEthernetConnected = false;
         private string _lastEthernetName = "";
+        private long _lastEthernetSpeedMbps = 0;
         private bool _waveRunning = false;
 
         // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
         private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
-        private DispatcherTimer _hudPollTimer;
         private bool _showSystemHuds = true;
         private bool _ramAlertEnabled = true;
         private int _ramAlertThreshold = 80;
@@ -130,11 +133,23 @@ namespace IslandOS.UI
         private int _lastVolumePercent = -1;
         private bool _lastVolumeMuted = false;
         private bool _lastMicMuted = false;
+        private string _cachedAudioDeviceName = "";
         private bool _suppressVolumeSlider = false;
         private int _lastBrightnessPercent = -1;
         private bool _suppressBrightnessSlider = false;
         private bool _lastCapsLockState = false;
         private bool _capsLockInitialized = false;
+
+        // OS Callback Handles & Subscription State
+        private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
+        private bool _rawInputRegistered = false;
+        private bool _hardwareMonitorsDisposed = false;
+        private EventHandler<object> _batteryStatusChangedHandler;
+        private EventHandler<object> _batteryChargeChangedHandler;
+        private Windows.Networking.Connectivity.NetworkStatusChangedEventHandler _networkStatusChangedHandler;
+
+        // Reusable Status Brushes (avoid per-tick SolidColorBrush allocations)
+        private readonly Dictionary<uint, SolidColorBrush> _brushCache = new Dictionary<uint, SolidColorBrush>();
 
         private string _preferredMusicApp = "Spotify";
         private bool _isLaunchingMusicApp = false;
@@ -142,9 +157,7 @@ namespace IslandOS.UI
         private string _mediaArtDir = "";
         private readonly List<MediaHistoryItem> _mediaHistory = new List<MediaHistoryItem>();
 
-        private HashSet<string> _connectedBluetoothDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private bool _bluetoothInitialized = false;
-        private bool _bluetoothPollInFlight = false;
+        private IReadOnlyList<string> _cachedBluetoothDevices = Array.Empty<string>();
 
         private bool _isRamHigh = false;
         private int _latestRamPercent = 0;
@@ -287,7 +300,70 @@ namespace IslandOS.UI
         public static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass, IntPtr dwRefData);
 
         [DllImport("comctl32.dll")]
+        public static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass);
+
+        [DllImport("comctl32.dll")]
         public static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTDEVICE
+        {
+            public ushort usUsagePage;
+            public ushort usUsage;
+            public uint dwFlags;
+            public IntPtr hwndTarget;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTHEADER
+        {
+            public uint dwType;
+            public uint dwSize;
+            public IntPtr hDevice;
+            public IntPtr wParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWKEYBOARD
+        {
+            public ushort MakeCode;
+            public ushort Flags;
+            public ushort Reserved;
+            public ushort VKey;
+            public uint Message;
+            public uint ExtraInformation;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUT_KEYBOARD
+        {
+            public RAWINPUTHEADER Header;
+            public RAWKEYBOARD Keyboard;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RegisterRawInputDevices(
+            [In] RAWINPUTDEVICE[] pRawInputDevices,
+            uint uiNumDevices,
+            uint cbSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetRawInputData(
+            IntPtr hRawInput,
+            uint uiCommand,
+            ref RAWINPUT_KEYBOARD pData,
+            ref uint pcbSize,
+            uint cbSizeHeader);
+
+        private const uint WM_INPUT = 0x00FF;
+        private const uint WM_POWERBROADCAST = 0x0218;
+        private const int PBT_POWERSETTINGCHANGE = 0x8013;
+        private const uint RID_INPUT = 0x10000003;
+        private const uint RIM_TYPEKEYBOARD = 1;
+        private const uint RIDEV_REMOVE = 0x00000001;
+        private const uint RIDEV_INPUTSINK = 0x00000100;
+        private const ushort VK_CAPITAL = 0x14;
 
         [DllImport("user32.dll")]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -330,6 +406,7 @@ namespace IslandOS.UI
                 this.InitializeComponent();
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
+                this.Closed += MainWindow_Closed;
                 RootGrid.Loaded += OnWindowLoaded;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
@@ -356,11 +433,20 @@ namespace IslandOS.UI
                 _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
                 _animTimer.Tick += AnimTimer_Tick;
 
-                _systemTickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-                _systemTickTimer.Tick += SystemTickTimer_Tick;
+                _systemMetricsTimer = new DispatcherTimer { Interval = IdleTimerPolicy.SystemMetricsInterval };
+                _systemMetricsTimer.Tick += SystemMetricsTimer_Tick;
 
-                _hudPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
-                _hudPollTimer.Tick += HudPollTimer_Tick;
+                _mediaTimelineTimer = new DispatcherTimer { Interval = IdleTimerPolicy.MediaTimelineInterval };
+                _mediaTimelineTimer.Tick += MediaTimelineTimer_Tick;
+
+                _idleCarouselTimer = new DispatcherTimer { Interval = IdleTimerPolicy.IdleCarouselInterval };
+                _idleCarouselTimer.Tick += IdleCarouselTimer_Tick;
+
+                _minuteClockTimer = new DispatcherTimer();
+                _minuteClockTimer.Tick += MinuteClockTimer_Tick;
+
+                _idleMaintenanceTimer = new DispatcherTimer { Interval = IdleTimerPolicy.IdleMaintenanceInterval };
+                _idleMaintenanceTimer.Tick += IdleMaintenanceTimer_Tick;
 
                 _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
@@ -400,8 +486,7 @@ namespace IslandOS.UI
                 UpdateCollapsedState();
 
                 StartAudioWaveform();
-                _systemTickTimer.Start();
-                _hudPollTimer.Start();
+                SyncActiveTimers();
             }
             catch (Exception ex)
             {
@@ -438,15 +523,15 @@ namespace IslandOS.UI
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
                 bool critical = _latestRamPercent >= 90;
-                CollapsedRamIndicator.Background = new SolidColorBrush(critical
-                    ? Windows.UI.Color.FromArgb(70, 239, 68, 68)
-                    : Windows.UI.Color.FromArgb(60, 245, 158, 11));
-                CollapsedRamIcon.Foreground = new SolidColorBrush(critical
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : Windows.UI.Color.FromArgb(255, 251, 191, 36));
-                CollapsedRamText.Foreground = new SolidColorBrush(critical
-                    ? Windows.UI.Color.FromArgb(255, 254, 202, 202)
-                    : Windows.UI.Color.FromArgb(255, 253, 230, 138));
+                CollapsedRamIndicator.Background = critical
+                    ? GetCachedBrush(70, 239, 68, 68)
+                    : GetCachedBrush(60, 245, 158, 11);
+                CollapsedRamIcon.Foreground = critical
+                    ? GetCachedBrush(255, 248, 113, 113)
+                    : GetCachedBrush(255, 251, 191, 36);
+                CollapsedRamText.Foreground = critical
+                    ? GetCachedBrush(255, 254, 202, 202)
+                    : GetCachedBrush(255, 253, 230, 138);
             }
             else
             {
@@ -487,6 +572,8 @@ namespace IslandOS.UI
             {
                 RecalculateTargetSize();
             }
+
+            SyncActiveTimers();
         }
 
         /// <summary>
@@ -667,6 +754,7 @@ namespace IslandOS.UI
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
+                SyncActiveTimers();
 
                 _activeStiffness = OpenSpringStiffness;
                 _activeDamping = OpenSpringDamping;
@@ -961,6 +1049,10 @@ namespace IslandOS.UI
                 _subclassProc = new SubclassProc(WindowProc);
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
 
+                // Event-driven OS callbacks for display brightness & Caps Lock raw input
+                _brightnessNotifyHandle = BrightnessController.RegisterBrightnessNotification(_hwnd);
+                RegisterCapsLockRawInput();
+
                 // Hover/click-outside hit-testing timer only runs while expanded (saves CPU when idle)
                 _instance = this;
             }
@@ -970,11 +1062,73 @@ namespace IslandOS.UI
             }
         }
 
+        private void RegisterCapsLockRawInput()
+        {
+            if (_hwnd == IntPtr.Zero || _rawInputRegistered) return;
+            try
+            {
+                var rid = new RAWINPUTDEVICE[]
+                {
+                    new RAWINPUTDEVICE
+                    {
+                        usUsagePage = 0x01, // HID_USAGE_PAGE_GENERIC
+                        usUsage = 0x06,     // HID_USAGE_GENERIC_KEYBOARD
+                        dwFlags = RIDEV_INPUTSINK,
+                        hwndTarget = _hwnd
+                    }
+                };
+                _rawInputRegistered = RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+            }
+            catch { }
+        }
+
+        private void UnregisterCapsLockRawInput()
+        {
+            if (!_rawInputRegistered) return;
+            _rawInputRegistered = false;
+            try
+            {
+                var rid = new RAWINPUTDEVICE[]
+                {
+                    new RAWINPUTDEVICE
+                    {
+                        usUsagePage = 0x01,
+                        usUsage = 0x06,
+                        dwFlags = RIDEV_REMOVE,
+                        hwndTarget = IntPtr.Zero
+                    }
+                };
+                RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+            }
+            catch { }
+        }
+
         private IntPtr WindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData)
         {
             if (uMsg == 0x0312) // WM_HOTKEY
             {
                 ToggleIslandVisibility(IslandActivationSource.KeyboardHotkey);
+            }
+            else if (uMsg == WM_POWERBROADCAST && wParam == (IntPtr)PBT_POWERSETTINGCHANGE && lParam != IntPtr.Zero)
+            {
+                if (BrightnessController.TryParsePowerBroadcastBrightness(lParam, out int brightnessPercent))
+                {
+                    DispatcherQueue.TryEnqueue(() => OnBrightnessPowerSettingChanged(brightnessPercent));
+                }
+            }
+            else if (uMsg == WM_INPUT && lParam != IntPtr.Zero)
+            {
+                try
+                {
+                    var raw = default(RAWINPUT_KEYBOARD);
+                    uint size = (uint)Marshal.SizeOf<RAWINPUT_KEYBOARD>();
+                    uint read = GetRawInputData(lParam, RID_INPUT, ref raw, ref size, (uint)Marshal.SizeOf<RAWINPUTHEADER>());
+                    if (read != uint.MaxValue && raw.Header.dwType == RIM_TYPEKEYBOARD && raw.Keyboard.VKey == VK_CAPITAL)
+                    {
+                        DispatcherQueue.TryEnqueue(HandleCapsLockRawInput);
+                    }
+                }
+                catch { }
             }
             else if (uMsg == 0x02E0) // WM_DPICHANGED -> re-place the canvas at the new scale
             {
@@ -1493,6 +1647,7 @@ namespace IslandOS.UI
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
             _animTimer.Start();
+            SyncActiveTimers();
 
             if (shouldActivate)
             {
@@ -1517,6 +1672,7 @@ namespace IslandOS.UI
             _isKeyboardNavigatingTopNav = false;
             CancelPendingHoverTabSwitch();
             _animTimer.Stop();
+            SyncActiveTimers();
             int ver = ++_contentTransitionVersion;
 
             UpdateWindowSwitcherVisibility(isExpanded: false);
@@ -1779,7 +1935,7 @@ namespace IslandOS.UI
 
         private void ExitApp_Click(object sender, RoutedEventArgs e)
         {
-            if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+            CleanupHardwareMonitors();
             Application.Current.Exit();
         }
 
@@ -2293,11 +2449,20 @@ namespace IslandOS.UI
             {
                 RefreshCalendarUI();
             }
-            else if (tag == "System")
+            else if (tag == "Media" && _isExpanded && _currentSession != null)
             {
+                UpdateTimeline(_currentSession);
+            }
+            else if (tag == "System" && _isExpanded)
+            {
+                _metricsCollector.ResetSamples();
                 RefreshSystemMetricsUI();
                 SyncHardwareSlidersFromSystem();
+                RefreshAudioDeviceAndMicUI();
+                UpdateBluetoothStatusUI(_cachedBluetoothDevices);
             }
+
+            SyncActiveTimers();
         }
 
         private void SwitchTabsOnHoverToggle_Toggled(object sender, RoutedEventArgs e)
@@ -2361,6 +2526,7 @@ namespace IslandOS.UI
             _ramAlertEnabled = RamAlertToggle.IsOn;
             SaveSettings();
             UpdateCollapsedState();
+            SyncActiveTimers();
         }
 
         private void RamThreshold_Click(object sender, RoutedEventArgs e)
@@ -2408,6 +2574,7 @@ namespace IslandOS.UI
             if (!_isUiInitialized || _isLoadingSettings) return;
             _showIdleMetrics = IdleMetricsToggle.IsOn;
             SaveSettings();
+            SyncActiveTimers();
         }
 
         private void LoadSettings()
@@ -2495,140 +2662,134 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 5. SYSTEM TICK, LIVE HARDWARE HUDs (VOL, BRIGHTNESS, BT, ETH, RAM)
+        // 5. EVENT-DRIVEN HARDWARE CALLBACKS & ACTIVE-ONLY UI TIMERS
         // ====================================================================
+        private bool IsSystemPanelVisible => IdleTimerPolicy.IsSystemPanelVisible(_isHidden, _isExpanded, _activeTab);
+
+        private SolidColorBrush GetCachedBrush(byte a, byte r, byte g, byte b)
+        {
+            uint key = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
+            if (!_brushCache.TryGetValue(key, out var brush))
+            {
+                brush = new SolidColorBrush(Windows.UI.Color.FromArgb(a, r, g, b));
+                _brushCache[key] = brush;
+            }
+            return brush;
+        }
+
         private void InitializeHardwareBaselines()
         {
             try
             {
-                RefreshAudioDeviceAndMicUI();
+                AudioVolumeController.VolumeChanged += OnCoreAudioVolumeChanged;
+                AudioVolumeController.MicMuteChanged += OnCoreAudioMicMuteChanged;
+                AudioVolumeController.DefaultOutputDeviceChanged += OnCoreAudioOutputDeviceChanged;
+                AudioVolumeController.StartMonitoring();
+
+                _cachedAudioDeviceName = AudioVolumeController.GetDefaultOutputDeviceName();
                 if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
                 {
                     _lastVolumePercent = vol;
                     _lastVolumeMuted = muted;
+                }
+                if (AudioVolumeController.TryGetMicMute(out bool micMuted))
+                {
+                    _lastMicMuted = micMuted;
+                }
+
+                _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                _capsLockInitialized = true;
+
+                // Lightweight RAM-only baseline on startup (no NIC scan while collapsed)
+                var initialRam = _metricsCollector.CollectRamOnly();
+                ApplyRamOnlySnapshot(initialRam, allowAlerts: false);
+
+                BluetoothMonitor.ConnectedDevicesChanged += OnBluetoothDevicesChanged;
+                BluetoothMonitor.StartWatching();
+            }
+            catch { }
+        }
+
+        private void OnCoreAudioVolumeChanged(int vol, bool muted)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                bool changed = _lastVolumePercent >= 0 && (vol != _lastVolumePercent || muted != _lastVolumeMuted);
+                _lastVolumePercent = vol;
+                _lastVolumeMuted = muted;
+
+                if (IsSystemPanelVisible)
+                {
                     SyncVolumeSliderUI(vol, muted);
                 }
 
-                if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+                if (changed && _showSystemHuds && !_isExpanded && !_isHidden)
                 {
-                    _lastBrightnessPercent = br;
-                    SyncBrightnessSliderUI(br);
+                    ShowOsdHud("Volume", vol, muted);
                 }
-
-                _lastCapsLockState = (GetKeyState(0x14) & 0x0001) != 0;
-                _capsLockInitialized = true;
-
-                var initialSnap = _metricsCollector.Collect();
-                _wasEthernetConnected = initialSnap.IsEthernetConnected;
-                _lastEthernetName = initialSnap.EthernetName;
-                ApplySystemMetricsSnapshot(initialSnap, allowAlerts: false);
-
-                _ = PollBluetoothDevicesAsync(allowAlert: false);
-            }
-            catch { }
+            });
         }
 
-        private void SyncHardwareSlidersFromSystem()
+        private void OnCoreAudioMicMuteChanged(bool micMuted)
         {
-            if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
             {
-                _lastVolumePercent = vol;
-                _lastVolumeMuted = muted;
-                SyncVolumeSliderUI(vol, muted);
-            }
-            if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
-            {
-                _lastBrightnessPercent = br;
-                SyncBrightnessSliderUI(br);
-            }
-        }
-
-        private void SyncVolumeSliderUI(int percent, bool muted)
-        {
-            if (SysVolumeSlider == null) return;
-            _suppressVolumeSlider = true;
-            SysVolumeSlider.Value = Math.Clamp(percent, 0, 100);
-            SysVolumeText.Text = muted ? "Mute" : $"{percent}%";
-            if (SysMuteBtn != null)
-            {
-                SysMuteBtn.Glyph = muted || percent == 0 ? "\uE74F" : (percent < 35 ? "\uE993" : (percent < 70 ? "\uE994" : "\uE767"));
-                SysMuteBtn.GlyphForeground = new SolidColorBrush(muted
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : Windows.UI.Color.FromArgb(255, 56, 189, 248));
-                AutomationHelper.UpdateMuteButton(SysMuteBtn, percent, muted);
-            }
-            _suppressVolumeSlider = false;
-        }
-
-        private void SyncBrightnessSliderUI(int percent)
-        {
-            if (SysBrightnessSlider == null) return;
-            _suppressBrightnessSlider = true;
-            SysBrightnessSlider.Value = Math.Clamp(percent, 0, 100);
-            SysBrightnessText.Text = $"{percent}%";
-            _suppressBrightnessSlider = false;
-        }
-
-        private void HudPollTimer_Tick(object sender, object e)
-        {
-            if (!_showSystemHuds) return;
-
-            // 1. Poll Master Audio Volume & Mute
-            try
-            {
-                if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+                if (_hardwareMonitorsDisposed) return;
+                _lastMicMuted = micMuted;
+                if (IsSystemPanelVisible)
                 {
-                    if (_lastVolumePercent >= 0 && (vol != _lastVolumePercent || muted != _lastVolumeMuted))
+                    UpdateMicMuteVisuals(micMuted);
+                }
+            });
+        }
+
+        private void OnCoreAudioOutputDeviceChanged(string deviceName)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                if (!string.IsNullOrWhiteSpace(deviceName))
+                {
+                    _cachedAudioDeviceName = deviceName;
+                    if (IsSystemPanelVisible && SysAudioDeviceText != null)
                     {
-                        _lastVolumePercent = vol;
-                        _lastVolumeMuted = muted;
-                        SyncVolumeSliderUI(vol, muted);
-                        if (!_isExpanded)
-                        {
-                            ShowOsdHud("Volume", vol, muted);
-                        }
-                    }
-                    else if (_lastVolumePercent < 0)
-                    {
-                        _lastVolumePercent = vol;
-                        _lastVolumeMuted = muted;
-                        SyncVolumeSliderUI(vol, muted);
+                        SysAudioDeviceText.Text = deviceName;
                     }
                 }
-            }
-            catch { }
+            });
+        }
 
-            // 2. Poll Built-in LCD Brightness (< 1ms IOCTL)
+        private void OnBrightnessPowerSettingChanged(int brightnessPercent)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            bool changed = _lastBrightnessPercent >= 0 && brightnessPercent != _lastBrightnessPercent;
+            _lastBrightnessPercent = brightnessPercent;
+
+            if (IsSystemPanelVisible)
+            {
+                SyncBrightnessSliderUI(brightnessPercent);
+            }
+
+            if (changed && _showSystemHuds && !_isExpanded && !_isHidden)
+            {
+                ShowOsdHud("Brightness", brightnessPercent, false);
+            }
+        }
+
+        private void HandleCapsLockRawInput()
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds) return;
             try
             {
-                if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
-                {
-                    if (_lastBrightnessPercent >= 0 && br != _lastBrightnessPercent)
-                    {
-                        _lastBrightnessPercent = br;
-                        SyncBrightnessSliderUI(br);
-                        if (!_isExpanded)
-                        {
-                            ShowOsdHud("Brightness", br, false);
-                        }
-                    }
-                    else if (_lastBrightnessPercent < 0)
-                    {
-                        _lastBrightnessPercent = br;
-                        SyncBrightnessSliderUI(br);
-                    }
-                }
-            }
-            catch { }
-
-            // 3. Poll Caps Lock Toggle
-            try
-            {
-                bool caps = (GetKeyState(0x14) & 0x0001) != 0;
+                bool caps = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
                 if (_capsLockInitialized && caps != _lastCapsLockState)
                 {
                     _lastCapsLockState = caps;
-                    if (!_isExpanded)
+                    if (!_isExpanded && !_isHidden)
                     {
                         ShowDeviceAlert(
                             "Caps Lock",
@@ -2648,6 +2809,92 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void OnBluetoothDevicesChanged(IReadOnlyList<string> connectedDevices, string addedDevice, string removedDevice)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                _cachedBluetoothDevices = connectedDevices ?? Array.Empty<string>();
+
+                if (IsSystemPanelVisible)
+                {
+                    UpdateBluetoothStatusUI(_cachedBluetoothDevices);
+                }
+
+                if (_showSystemHuds && !_isExpanded && !_isHidden)
+                {
+                    if (!string.IsNullOrWhiteSpace(addedDevice))
+                    {
+                        ShowDeviceAlert("Bluetooth", addedDevice, "\uE702", Windows.UI.Color.FromArgb(255, 129, 140, 248), "System", 3800);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(removedDevice))
+                    {
+                        ShowDeviceAlert("BT Disconnected", removedDevice, "\uE702", Windows.UI.Color.FromArgb(255, 148, 163, 184), "System", 3200);
+                    }
+                }
+            });
+        }
+
+        private void UpdateBluetoothStatusUI(IReadOnlyList<string> connectedDevices)
+        {
+            if (!IsSystemPanelVisible || SysBluetoothStatusText == null) return;
+            int count = connectedDevices?.Count ?? 0;
+            SysBluetoothStatusText.Text = count == 0
+                ? "BT Idle"
+                : (count == 1 ? connectedDevices[0] : $"{count} BT Devices");
+            SysBtIcon.Foreground = count > 0
+                ? GetCachedBrush(255, 129, 140, 248)
+                : GetCachedBrush(255, 100, 116, 139);
+        }
+
+        private void SyncHardwareSlidersFromSystem()
+        {
+            if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+            {
+                _lastVolumePercent = vol;
+                _lastVolumeMuted = muted;
+                if (IsSystemPanelVisible)
+                {
+                    SyncVolumeSliderUI(vol, muted);
+                }
+            }
+            if (BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+            {
+                _lastBrightnessPercent = br;
+                if (IsSystemPanelVisible)
+                {
+                    SyncBrightnessSliderUI(br);
+                }
+            }
+        }
+
+        private void SyncVolumeSliderUI(int percent, bool muted)
+        {
+            if (!IsSystemPanelVisible || SysVolumeSlider == null) return;
+            _suppressVolumeSlider = true;
+            SysVolumeSlider.Value = Math.Clamp(percent, 0, 100);
+            SysVolumeText.Text = muted ? "Mute" : $"{percent}%";
+            if (SysMuteBtn != null)
+            {
+                SysMuteBtn.Glyph = muted || percent == 0 ? "\uE74F" : (percent < 35 ? "\uE993" : (percent < 70 ? "\uE994" : "\uE767"));
+                SysMuteBtn.GlyphForeground = muted
+                    ? GetCachedBrush(255, 248, 113, 113)
+                    : GetCachedBrush(255, 56, 189, 248);
+                AutomationHelper.UpdateMuteButton(SysMuteBtn, percent, muted);
+            }
+            _suppressVolumeSlider = false;
+        }
+
+        private void SyncBrightnessSliderUI(int percent)
+        {
+            if (!IsSystemPanelVisible || SysBrightnessSlider == null) return;
+            _suppressBrightnessSlider = true;
+            SysBrightnessSlider.Value = Math.Clamp(percent, 0, 100);
+            SysBrightnessText.Text = $"{percent}%";
+            _suppressBrightnessSlider = false;
+        }
+
         private void ShowOsdHud(string mode, int percent, bool isMuted)
         {
             _osdHudVersion++;
@@ -2660,9 +2907,9 @@ namespace IslandOS.UI
             {
                 OsdHudLabel.Text = isMuted ? "Muted" : "Vol";
                 OsdHudIcon.Glyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
-                var col = isMuted ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 56, 189, 248);
-                OsdHudIcon.Foreground = new SolidColorBrush(col);
-                OsdHudBarFill.Background = new SolidColorBrush(col);
+                var brush = isMuted ? GetCachedBrush(255, 248, 113, 113) : GetCachedBrush(255, 56, 189, 248);
+                OsdHudIcon.Foreground = brush;
+                OsdHudBarFill.Background = brush;
                 OsdHudBarFill.Width = isMuted ? 0 : Math.Round(88.0 * clamped / 100.0);
                 OsdHudValueText.Text = isMuted ? "0%" : $"{clamped}%";
             }
@@ -2670,9 +2917,9 @@ namespace IslandOS.UI
             {
                 OsdHudLabel.Text = "Bright";
                 OsdHudIcon.Glyph = "\uE706";
-                var col = Windows.UI.Color.FromArgb(255, 251, 191, 36);
-                OsdHudIcon.Foreground = new SolidColorBrush(col);
-                OsdHudBarFill.Background = new SolidColorBrush(col);
+                var brush = GetCachedBrush(255, 251, 191, 36);
+                OsdHudIcon.Foreground = brush;
+                OsdHudBarFill.Background = brush;
                 OsdHudBarFill.Width = Math.Round(88.0 * clamped / 100.0);
                 OsdHudValueText.Text = $"{clamped}%";
             }
@@ -2699,12 +2946,13 @@ namespace IslandOS.UI
             _isDeviceAlertActive = true;
             _deviceAlertTargetTab = targetTab;
 
-            DeviceAlertIconBg.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(48, accent.R, accent.G, accent.B));
+            DeviceAlertIconBg.Fill = GetCachedBrush(48, accent.R, accent.G, accent.B);
             DeviceAlertIcon.Glyph = glyph;
-            DeviceAlertIcon.Foreground = new SolidColorBrush(accent);
+            var accentBrush = GetCachedBrush(accent.A, accent.R, accent.G, accent.B);
+            DeviceAlertIcon.Foreground = accentBrush;
             DeviceAlertTitle.Text = title;
             DeviceAlertSubtitle.Text = subtitle ?? "";
-            DeviceAlertSubtitle.Foreground = new SolidColorBrush(accent);
+            DeviceAlertSubtitle.Foreground = accentBrush;
 
             UpdateCollapsedState();
 
@@ -2723,17 +2971,66 @@ namespace IslandOS.UI
 
         private void RefreshSystemMetricsUI()
         {
+            if (!IsSystemPanelVisible) return;
             var snap = _metricsCollector.Collect();
             ApplySystemMetricsSnapshot(snap, allowAlerts: true);
+        }
+
+        private void ApplyRamOnlySnapshot(RamMetricsSnapshot ram, bool allowAlerts)
+        {
+            _latestRamPercent = ram.RamPercent;
+
+            // Update Idle Carousel Metrics Slide
+            if (MetricsSlideText != null)
+            {
+                MetricsSlideText.Text = $"RAM {ram.RamPercent}%";
+                MetricsSlideIcon.Foreground = ram.RamPercent >= 90
+                    ? GetCachedBrush(255, 248, 113, 113)
+                    : (ram.RamPercent >= _ramAlertThreshold
+                        ? GetCachedBrush(255, 251, 191, 36)
+                        : GetCachedBrush(255, 34, 211, 238));
+            }
+
+            // High RAM Detection & Collapsed Alert
+            bool wasRamHigh = _isRamHigh;
+            _isRamHigh = ram.RamPercent >= _ramAlertThreshold;
+            if (_ramAlertEnabled && _isRamHigh && allowAlerts)
+            {
+                long now = Environment.TickCount64;
+                if (!wasRamHigh || (now - _lastHighRamAlertTick > 45000))
+                {
+                    _lastHighRamAlertTick = now;
+                    if (!_isExpanded && !_isHidden)
+                    {
+                        bool critical = ram.RamPercent >= 90;
+                        ShowDeviceAlert(
+                            critical ? "RAM Critical" : "High RAM",
+                            $"{ram.RamPercent}% ({ram.RamUsedGb:F1} GB)",
+                            "\uE7BA",
+                            critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
+                            "System",
+                            4200);
+                    }
+                }
+            }
+            if (wasRamHigh != _isRamHigh)
+            {
+                UpdateCollapsedState();
+            }
         }
 
         private void ApplySystemMetricsSnapshot(SystemMetricsSnapshot snap, bool allowAlerts)
         {
             _latestCpuPercent = snap.CpuPercent;
-            _latestRamPercent = snap.RamPercent;
+            ApplyRamOnlySnapshot(new RamMetricsSnapshot
+            {
+                RamPercent = snap.RamPercent,
+                RamUsedGb = snap.RamUsedGb,
+                RamTotalGb = snap.RamTotalGb
+            }, allowAlerts);
 
-            // Update System Panel Cards
-            if (SysCpuText != null)
+            // Skip hidden SystemPanel UI updates and brush allocations when SystemPanel is collapsed
+            if (IsSystemPanelVisible && SysCpuText != null)
             {
                 SysCpuText.Text = $"{snap.CpuPercent}%";
                 SysCpuBar.Value = snap.CpuPercent;
@@ -2747,12 +3044,13 @@ namespace IslandOS.UI
 
                 bool ramCrit = snap.RamPercent >= 90;
                 bool ramWarn = snap.RamPercent >= _ramAlertThreshold;
-                var ramColor = ramCrit
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : (ramWarn ? Windows.UI.Color.FromArgb(255, 251, 191, 36) : Windows.UI.Color.FromArgb(255, 168, 85, 247));
-                SysRamBar.Foreground = new SolidColorBrush(ramColor);
-                SysRamIcon.Foreground = new SolidColorBrush(ramColor);
-                SysRamCard.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(ramWarn ? (byte)110 : (byte)38, ramColor.R, ramColor.G, ramColor.B));
+                byte r = ramCrit ? (byte)248 : (ramWarn ? (byte)251 : (byte)168);
+                byte g = ramCrit ? (byte)113 : (ramWarn ? (byte)191 : (byte)85);
+                byte b = ramCrit ? (byte)113 : (ramWarn ? (byte)36 : (byte)247);
+                var ramBrush = GetCachedBrush(255, r, g, b);
+                SysRamBar.Foreground = ramBrush;
+                SysRamIcon.Foreground = ramBrush;
+                SysRamCard.BorderBrush = GetCachedBrush(ramWarn ? (byte)110 : (byte)38, r, g, b);
 
                 SysNetDownText.Text = $"↓ {SystemMetricsCollector.FormatSpeed(snap.NetDownBytesPerSec)}";
                 SysNetUpText.Text = $"↑ {SystemMetricsCollector.FormatSpeed(snap.NetUpBytesPerSec)}";
@@ -2761,126 +3059,21 @@ namespace IslandOS.UI
                 SysWifiStatusText.Text = snap.IsWifiConnected
                     ? (string.IsNullOrWhiteSpace(_lastWifiSsid) ? "Wi-Fi On" : _lastWifiSsid)
                     : "Wi-Fi Off";
-                SysWifiIcon.Foreground = new SolidColorBrush(snap.IsWifiConnected
-                    ? Windows.UI.Color.FromArgb(255, 52, 211, 153)
-                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                SysWifiIcon.Foreground = snap.IsWifiConnected
+                    ? GetCachedBrush(255, 52, 211, 153)
+                    : GetCachedBrush(255, 100, 116, 139);
 
                 SysEthernetStatusText.Text = snap.IsEthernetConnected
                     ? (snap.EthernetSpeedMbps > 0 ? $"Eth {snap.EthernetSpeedMbps}M" : "Ethernet On")
                     : "Ethernet Off";
-                SysEthIcon.Foreground = new SolidColorBrush(snap.IsEthernetConnected
-                    ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
-                    : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                SysEthIcon.Foreground = snap.IsEthernetConnected
+                    ? GetCachedBrush(255, 56, 189, 248)
+                    : GetCachedBrush(255, 100, 116, 139);
             }
 
-            // Update Idle Carousel Metrics Slide
-            if (MetricsSlideText != null)
-            {
-                MetricsSlideText.Text = $"RAM {snap.RamPercent}%";
-                MetricsSlideIcon.Foreground = new SolidColorBrush(snap.RamPercent >= 90
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : (snap.RamPercent >= _ramAlertThreshold
-                        ? Windows.UI.Color.FromArgb(255, 251, 191, 36)
-                        : Windows.UI.Color.FromArgb(255, 34, 211, 238)));
-            }
-
-            // High RAM Detection & Collapsed Alert
-            bool wasRamHigh = _isRamHigh;
-            _isRamHigh = snap.RamPercent >= _ramAlertThreshold;
-            if (_ramAlertEnabled && _isRamHigh && allowAlerts)
-            {
-                long now = Environment.TickCount64;
-                if (!wasRamHigh || (now - _lastHighRamAlertTick > 45000))
-                {
-                    _lastHighRamAlertTick = now;
-                    if (!_isExpanded)
-                    {
-                        bool critical = snap.RamPercent >= 90;
-                        ShowDeviceAlert(
-                            critical ? "RAM Critical" : "High RAM",
-                            $"{snap.RamPercent}% ({snap.RamUsedGb:F1} GB)",
-                            "\uE7BA",
-                            critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
-                            "System",
-                            4200);
-                    }
-                }
-            }
-            if (wasRamHigh != _isRamHigh)
-            {
-                UpdateCollapsedState();
-            }
-
-            // Ethernet Connect / Disconnect Detection
-            if (allowAlerts && _showSystemHuds && snap.IsEthernetConnected != _wasEthernetConnected)
-            {
-                string ethLabel = snap.IsEthernetConnected
-                    ? (snap.EthernetSpeedMbps > 0 ? $"{snap.EthernetSpeedMbps} Mbps" : "Connected")
-                    : "Disconnected";
-                if (!_isExpanded)
-                {
-                    ShowDeviceAlert(
-                        "Ethernet",
-                        ethLabel,
-                        "\uE839",
-                        snap.IsEthernetConnected
-                            ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
-                            : Windows.UI.Color.FromArgb(255, 248, 113, 113),
-                        "System",
-                        3600);
-                }
-            }
             _wasEthernetConnected = snap.IsEthernetConnected;
             _lastEthernetName = snap.EthernetName;
-        }
-
-        private async Task PollBluetoothDevicesAsync(bool allowAlert)
-        {
-            if (_bluetoothPollInFlight) return;
-            _bluetoothPollInFlight = true;
-            try
-            {
-                var currentList = await Task.Run(() => BluetoothMonitor.GetConnectedDeviceNames());
-                var currentSet = new HashSet<string>(currentList, StringComparer.OrdinalIgnoreCase);
-
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (SysBluetoothStatusText != null)
-                    {
-                        SysBluetoothStatusText.Text = currentList.Count == 0
-                            ? "BT Idle"
-                            : (currentList.Count == 1 ? currentList[0] : $"{currentList.Count} BT Devices");
-                        SysBtIcon.Foreground = new SolidColorBrush(currentList.Count > 0
-                            ? Windows.UI.Color.FromArgb(255, 129, 140, 248)
-                            : Windows.UI.Color.FromArgb(255, 100, 116, 139));
-                    }
-
-                    if (_bluetoothInitialized && allowAlert && _showSystemHuds && !_isExpanded)
-                    {
-                        var added = currentList.FirstOrDefault(d => !_connectedBluetoothDevices.Contains(d));
-                        if (!string.IsNullOrWhiteSpace(added))
-                        {
-                            ShowDeviceAlert("Bluetooth", $"{added}", "\uE702", Windows.UI.Color.FromArgb(255, 129, 140, 248), "System", 3800);
-                        }
-                        else
-                        {
-                            var removed = _connectedBluetoothDevices.FirstOrDefault(d => !currentSet.Contains(d));
-                            if (!string.IsNullOrWhiteSpace(removed))
-                            {
-                                ShowDeviceAlert("BT Disconnected", removed, "\uE702", Windows.UI.Color.FromArgb(255, 148, 163, 184), "System", 3200);
-                            }
-                        }
-                    }
-
-                    _connectedBluetoothDevices = currentSet;
-                    _bluetoothInitialized = true;
-                });
-            }
-            catch { }
-            finally
-            {
-                _bluetoothPollInFlight = false;
-            }
+            _lastEthernetSpeedMbps = snap.EthernetSpeedMbps;
         }
 
         // --- Interactive System Panel Controls ---
@@ -2898,7 +3091,7 @@ namespace IslandOS.UI
                     if (SysMuteBtn != null)
                     {
                         SysMuteBtn.Glyph = val == 0 ? "\uE74F" : (val < 35 ? "\uE993" : (val < 70 ? "\uE994" : "\uE767"));
-                        SysMuteBtn.GlyphForeground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                        SysMuteBtn.GlyphForeground = GetCachedBrush(255, 56, 189, 248);
                         AutomationHelper.UpdateMuteButton(SysMuteBtn, val, isMuted: false);
                     }
                 }
@@ -2935,30 +3128,40 @@ namespace IslandOS.UI
 
         private void UpdateMicMuteVisuals(bool isMuted)
         {
+            if (!IsSystemPanelVisible) return;
             if (SysMicMuteIcon != null)
             {
                 SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
-                SysMicMuteIcon.Foreground = new SolidColorBrush(isMuted
-                    ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
-                    : Windows.UI.Color.FromArgb(255, 52, 211, 153));
+                SysMicMuteIcon.Foreground = isMuted
+                    ? GetCachedBrush(255, 248, 113, 113)
+                    : GetCachedBrush(255, 52, 211, 153);
             }
             if (SysMicMuteText != null)
             {
                 SysMicMuteText.Text = isMuted ? "Mic Muted" : "Mic On";
-                SysMicMuteText.Foreground = new SolidColorBrush(isMuted
-                    ? Windows.UI.Color.FromArgb(255, 252, 165, 165)
-                    : Windows.UI.Color.FromArgb(255, 226, 232, 240));
+                SysMicMuteText.Foreground = isMuted
+                    ? GetCachedBrush(255, 252, 165, 165)
+                    : GetCachedBrush(255, 226, 232, 240);
             }
         }
 
         private void RefreshAudioDeviceAndMicUI()
         {
+            if (!IsSystemPanelVisible) return;
             try
             {
                 string devName = AudioVolumeController.GetDefaultOutputDeviceName();
-                if (!string.IsNullOrWhiteSpace(devName) && SysAudioDeviceText != null)
+                if (!string.IsNullOrWhiteSpace(devName))
                 {
-                    SysAudioDeviceText.Text = devName;
+                    _cachedAudioDeviceName = devName;
+                    if (SysAudioDeviceText != null)
+                    {
+                        SysAudioDeviceText.Text = devName;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(_cachedAudioDeviceName) && SysAudioDeviceText != null)
+                {
+                    SysAudioDeviceText.Text = _cachedAudioDeviceName;
                 }
 
                 if (AudioVolumeController.TryGetMicMute(out bool micMuted))
@@ -3008,31 +3211,142 @@ namespace IslandOS.UI
             try { await Launcher.LaunchUriAsync(new Uri("ms-settings:network")); } catch { }
         }
 
-        private async void SystemTickTimer_Tick(object sender, object e)
+        private void SyncActiveTimers()
         {
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            if (_hardwareMonitorsDisposed) return;
 
-            // Collect live CPU, RAM, Network & Ethernet metrics every second
+            if (_systemMetricsTimer != null)
+            {
+                bool runMetrics = IdleTimerPolicy.ShouldRunSystemMetricsTimer(_isHidden, _isExpanded, _activeTab);
+                if (runMetrics && !_systemMetricsTimer.IsEnabled) _systemMetricsTimer.Start();
+                else if (!runMetrics && _systemMetricsTimer.IsEnabled) _systemMetricsTimer.Stop();
+            }
+
+            if (_mediaTimelineTimer != null)
+            {
+                bool runTimeline = IdleTimerPolicy.ShouldRunMediaTimelineTimer(_isHidden, _isExpanded, _activeTab, _currentSession != null, _isMediaPlaying);
+                if (runTimeline && !_mediaTimelineTimer.IsEnabled) _mediaTimelineTimer.Start();
+                else if (!runTimeline && _mediaTimelineTimer.IsEnabled) _mediaTimelineTimer.Stop();
+            }
+
+            if (_idleCarouselTimer != null)
+            {
+                bool runCarousel = IdleTimerPolicy.ShouldRunIdleCarouselTimer(
+                    _isHidden, _isExpanded, _isNotificationShowing, _isOsdHudActive,
+                    _isDeviceAlertActive, _isBatteryAlertActive, _isMediaActive);
+                if (runCarousel && !_idleCarouselTimer.IsEnabled) _idleCarouselTimer.Start();
+                else if (!runCarousel && _idleCarouselTimer.IsEnabled) _idleCarouselTimer.Stop();
+            }
+
+            if (_minuteClockTimer != null)
+            {
+                bool runClock = IdleTimerPolicy.ShouldRunMinuteClockTimer(_isHidden);
+                if (runClock && !_minuteClockTimer.IsEnabled) ScheduleNextMinuteClockTick();
+                else if (!runClock && _minuteClockTimer.IsEnabled) _minuteClockTimer.Stop();
+            }
+
+            if (_idleMaintenanceTimer != null)
+            {
+                bool runMaint = IdleTimerPolicy.ShouldRunIdleMaintenanceTimer(_isHidden);
+                if (runMaint && !_idleMaintenanceTimer.IsEnabled) _idleMaintenanceTimer.Start();
+                else if (!runMaint && _idleMaintenanceTimer.IsEnabled) _idleMaintenanceTimer.Stop();
+            }
+        }
+
+        private void ScheduleNextMinuteClockTick()
+        {
+            if (_minuteClockTimer == null || _hardwareMonitorsDisposed || _isHidden) return;
+            _minuteClockTimer.Stop();
+            _minuteClockTimer.Interval = IdleTimerPolicy.ComputeNextMinuteDelay(DateTime.Now);
+            _minuteClockTimer.Start();
+        }
+
+        private void SystemMetricsTimer_Tick(object sender, object e)
+        {
+            if (!IsSystemPanelVisible)
+            {
+                _systemMetricsTimer?.Stop();
+                return;
+            }
+
             RefreshSystemMetricsUI();
 
-            // Rotate collapsed idle carousel (Time -> Oladizz -> RAM -> Battery %) every 3 seconds
-            _idleTickCounter++;
-            if (_idleTickCounter % 3 == 0)
+            double h = MeasureExpandedHeight(_targetWidth);
+            if (Math.Abs(h - _targetHeight) > 0.5)
             {
-                AdvanceIdleCarousel();
-                RefreshAudioDeviceAndMicUI();
+                _targetHeight = h;
+                StartSpringAnimation();
             }
-            if (_idleTickCounter % 2 == 0)
+        }
+
+        private void MediaTimelineTimer_Tick(object sender, object e)
+        {
+            if (!IdleTimerPolicy.ShouldRunMediaTimelineTimer(_isHidden, _isExpanded, _activeTab, _currentSession != null, _isMediaPlaying))
             {
-                _ = PollBluetoothDevicesAsync(allowAlert: true);
-            }
-            if (_idleTickCounter % 5 == 0)
-            {
-                UpdateBatteryVisuals();
-                CheckWifiConnectionStatus(allowAlert: true);
+                _mediaTimelineTimer?.Stop();
+                return;
             }
 
-            // Check Windows Clipboard sequence number so screenshots/images/text copied in background apps are always captured
+            UpdateTimeline(_currentSession);
+        }
+
+        private void IdleCarouselTimer_Tick(object sender, object e)
+        {
+            if (!IdleTimerPolicy.ShouldRunIdleCarouselTimer(
+                _isHidden, _isExpanded, _isNotificationShowing, _isOsdHudActive,
+                _isDeviceAlertActive, _isBatteryAlertActive, _isMediaActive))
+            {
+                _idleCarouselTimer?.Stop();
+                return;
+            }
+
+            AdvanceIdleCarousel();
+        }
+
+        private void MinuteClockTimer_Tick(object sender, object e)
+        {
+            if (_isHidden)
+            {
+                _minuteClockTimer?.Stop();
+                return;
+            }
+
+            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+
+            string nowTimeStr = DateTime.Now.ToString("h:mm tt");
+            foreach (var task in _tasksList)
+            {
+                if (!task.IsCompleted && !task.Notified && !string.IsNullOrEmpty(task.DueTimeText))
+                {
+                    if (string.Equals(task.DueTimeText, nowTimeStr, StringComparison.OrdinalIgnoreCase))
+                    {
+                        task.Notified = true;
+                        SaveTasks();
+                        ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
+                    }
+                }
+                task.RefreshRelativeTime();
+            }
+
+            ScheduleNextMinuteClockTick();
+        }
+
+        private async void IdleMaintenanceTimer_Tick(object sender, object e)
+        {
+            if (_isHidden)
+            {
+                _idleMaintenanceTimer?.Stop();
+                return;
+            }
+
+            // Lightweight RAM-only probe (10s) only when collapsed/non-System and enabled
+            if (IdleTimerPolicy.ShouldRunIdleRamSampling(_isHidden, _isExpanded, _activeTab, _showIdleMetrics, _ramAlertEnabled))
+            {
+                var ram = _metricsCollector.CollectRamOnly();
+                ApplyRamOnlySnapshot(ram, allowAlerts: true);
+            }
+
+            // Check Windows Clipboard sequence number fallback for background captures
             try
             {
                 uint seq = GetClipboardSequenceNumber();
@@ -3054,27 +3368,83 @@ namespace IslandOS.UI
                 }
             }
 
-            if (_currentSession != null && _isMediaPlaying)
+            await CheckSystemNotificationsAsync();
+        }
+
+        private void CleanupHardwareMonitors()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            _hardwareMonitorsDisposed = true;
+
+            try { _systemMetricsTimer?.Stop(); } catch { }
+            try { _mediaTimelineTimer?.Stop(); } catch { }
+            try { _idleCarouselTimer?.Stop(); } catch { }
+            try { _minuteClockTimer?.Stop(); } catch { }
+            try { _idleMaintenanceTimer?.Stop(); } catch { }
+            try { _animTimer?.Stop(); } catch { }
+            try { _pomodoroTimer?.Stop(); } catch { }
+
+            try
             {
-                UpdateTimeline(_currentSession);
+                AudioVolumeController.VolumeChanged -= OnCoreAudioVolumeChanged;
+                AudioVolumeController.MicMuteChanged -= OnCoreAudioMicMuteChanged;
+                AudioVolumeController.DefaultOutputDeviceChanged -= OnCoreAudioOutputDeviceChanged;
+                AudioVolumeController.StopMonitoring();
+            }
+            catch { }
+
+            try
+            {
+                BluetoothMonitor.ConnectedDevicesChanged -= OnBluetoothDevicesChanged;
+                BluetoothMonitor.StopWatching();
+            }
+            catch { }
+
+            try
+            {
+                if (_batteryStatusChangedHandler != null)
+                {
+                    Windows.System.Power.PowerManager.BatteryStatusChanged -= _batteryStatusChangedHandler;
+                    _batteryStatusChangedHandler = null;
+                }
+                if (_batteryChargeChangedHandler != null)
+                {
+                    Windows.System.Power.PowerManager.RemainingChargePercentChanged -= _batteryChargeChangedHandler;
+                    _batteryChargeChangedHandler = null;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (_networkStatusChangedHandler != null)
+                {
+                    Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged -= _networkStatusChangedHandler;
+                    _networkStatusChangedHandler = null;
+                }
+            }
+            catch { }
+
+            if (_brightnessNotifyHandle != IntPtr.Zero)
+            {
+                BrightnessController.UnregisterBrightnessNotification(_brightnessNotifyHandle);
+                _brightnessNotifyHandle = IntPtr.Zero;
             }
 
-            string nowTimeStr = DateTime.Now.ToString("h:mm tt");
-            foreach (var task in _tasksList)
+            UnregisterCapsLockRawInput();
+
+            if (_hwnd != IntPtr.Zero)
             {
-                if (!task.IsCompleted && !task.Notified && !string.IsNullOrEmpty(task.DueTimeText))
+                try { UnregisterHotKey(_hwnd, 1); } catch { }
+                try
                 {
-                    if (string.Equals(task.DueTimeText, nowTimeStr, StringComparison.OrdinalIgnoreCase))
+                    if (_subclassProc != null)
                     {
-                        task.Notified = true;
-                        SaveTasks();
-                        ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
+                        RemoveWindowSubclass(_hwnd, _subclassProc, 1);
                     }
                 }
-                task.RefreshRelativeTime();
+                catch { }
             }
-
-            await CheckSystemNotificationsAsync();
         }
 
         // ====================================================================
@@ -3792,7 +4162,7 @@ namespace IslandOS.UI
         }
 
         // ====================================================================
-        // 7. BATTERY & WI-FI MONITORS (WITH SMOOTH COLLAPSED TRANSITIONS)
+        // 7. BATTERY & NETWORK MONITORS (EVENT-DRIVEN WINRT PUSH SUBSCRIPTIONS)
         // ====================================================================
         private void SetupBatteryMonitor()
         {
@@ -3801,8 +4171,11 @@ namespace IslandOS.UI
                 _lastBatteryStatus = Windows.System.Power.PowerManager.BatteryStatus;
                 _lastBatteryPercent = Windows.System.Power.PowerManager.RemainingChargePercent;
 
-                Windows.System.Power.PowerManager.BatteryStatusChanged += (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
-                Windows.System.Power.PowerManager.RemainingChargePercentChanged += (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
+                _batteryStatusChangedHandler = (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
+                _batteryChargeChangedHandler = (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
+
+                Windows.System.Power.PowerManager.BatteryStatusChanged += _batteryStatusChangedHandler;
+                Windows.System.Power.PowerManager.RemainingChargePercentChanged += _batteryChargeChangedHandler;
 
                 UpdateBatteryVisuals();
             }
@@ -3825,7 +4198,7 @@ namespace IslandOS.UI
                     BatteryStateLabel.Text = "Charging";
                     BatteryIcon.Glyph = "\uE83E";
                     BatterySlideIcon.Glyph = "\uE83E";
-                    var green = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
+                    var green = GetCachedBrush(255, 16, 185, 129);
                     BatteryIcon.Foreground = green;
                     BatteryText.Foreground = green;
                     BatterySlideIcon.Foreground = green;
@@ -3835,7 +4208,7 @@ namespace IslandOS.UI
                     BatteryStateLabel.Text = "Low Battery";
                     BatteryIcon.Glyph = "\uE850";
                     BatterySlideIcon.Glyph = "\uE850";
-                    var orange = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+                    var orange = GetCachedBrush(255, 245, 158, 11);
                     BatteryIcon.Foreground = orange;
                     BatteryText.Foreground = orange;
                     BatterySlideIcon.Foreground = orange;
@@ -3845,7 +4218,7 @@ namespace IslandOS.UI
                     BatteryStateLabel.Text = "Battery";
                     BatteryIcon.Glyph = "\uE83F";
                     BatterySlideIcon.Glyph = "\uE83F";
-                    var sky = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                    var sky = GetCachedBrush(255, 56, 189, 248);
                     BatteryIcon.Foreground = sky;
                     BatteryText.Foreground = sky;
                     BatterySlideIcon.Foreground = sky;
@@ -3902,10 +4275,11 @@ namespace IslandOS.UI
             try
             {
                 CheckWifiConnectionStatus(allowAlert: false);
-                Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += (s) =>
+                _networkStatusChangedHandler = (s) =>
                 {
                     DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: true));
                 };
+                Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _networkStatusChangedHandler;
             }
             catch { }
         }
@@ -3914,37 +4288,116 @@ namespace IslandOS.UI
         {
             try
             {
-                var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
-                bool connected = profile != null &&
-                                 profile.IsWlanConnectionProfile &&
-                                 profile.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None;
+                var internetProfile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+                bool wifiConnected = internetProfile != null &&
+                                     internetProfile.IsWlanConnectionProfile &&
+                                     internetProfile.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None;
 
                 string ssid = "";
-                if (connected && profile != null)
+                if (wifiConnected && internetProfile != null)
                 {
-                    if (profile.WlanConnectionProfileDetails != null)
+                    if (internetProfile.WlanConnectionProfileDetails != null)
                     {
-                        ssid = profile.WlanConnectionProfileDetails.GetConnectedSsid();
+                        ssid = internetProfile.WlanConnectionProfileDetails.GetConnectedSsid();
                     }
                     if (string.IsNullOrWhiteSpace(ssid))
                     {
-                        ssid = profile.ProfileName ?? "Wi-Fi";
+                        ssid = internetProfile.ProfileName ?? "Wi-Fi";
                     }
                 }
 
-                bool newlyConnected = connected && (!_wasWifiConnected || (!string.IsNullOrWhiteSpace(ssid) && ssid != _lastWifiSsid));
-                bool newlyDisconnected = !connected && _wasWifiConnected;
+                // Also detect Ethernet connect/disconnect via WinRT ConnectionProfiles (IANA type 6 = ethernetCsmacd)
+                bool ethConnected = false;
+                string ethName = "";
+                long ethSpeedMbps = 0;
 
-                _wasWifiConnected = connected;
-                if (connected) _lastWifiSsid = ssid;
-
-                if (allowAlert && _showSystemHuds && !_isExpanded)
+                var profiles = new List<Windows.Networking.Connectivity.ConnectionProfile>();
+                if (internetProfile != null) profiles.Add(internetProfile);
+                try
                 {
-                    if (newlyConnected)
+                    var allProfiles = Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles();
+                    if (allProfiles != null) profiles.AddRange(allProfiles);
+                }
+                catch { }
+
+                foreach (var p in profiles)
+                {
+                    if (p == null) continue;
+                    if (p.GetNetworkConnectivityLevel() == Windows.Networking.Connectivity.NetworkConnectivityLevel.None)
+                        continue;
+
+                    if (p.IsWlanConnectionProfile)
+                    {
+                        if (!wifiConnected)
+                        {
+                            wifiConnected = true;
+                            try { ssid = p.WlanConnectionProfileDetails?.GetConnectedSsid() ?? ""; } catch { }
+                            if (string.IsNullOrWhiteSpace(ssid)) ssid = p.ProfileName ?? "Wi-Fi";
+                        }
+                        continue;
+                    }
+
+                    if (!p.IsWwanConnectionProfile && p.NetworkAdapter != null && p.NetworkAdapter.IanaInterfaceType == 6)
+                    {
+                        ethConnected = true;
+                        ethName = p.ProfileName ?? "Ethernet";
+                        ulong bps = p.NetworkAdapter.InboundMaxBitsPerSecond;
+                        ethSpeedMbps = bps > 0 ? (long)(bps / 1_000_000UL) : 0;
+                        break;
+                    }
+                }
+
+                bool newlyWifiConnected = wifiConnected && (!_wasWifiConnected || (!string.IsNullOrWhiteSpace(ssid) && ssid != _lastWifiSsid));
+                bool newlyWifiDisconnected = !wifiConnected && _wasWifiConnected;
+
+                bool ethChanged = ethConnected != _wasEthernetConnected;
+
+                _wasWifiConnected = wifiConnected;
+                if (wifiConnected) _lastWifiSsid = ssid;
+
+                _wasEthernetConnected = ethConnected;
+                _lastEthernetName = ethName;
+                _lastEthernetSpeedMbps = ethSpeedMbps;
+
+                if (IsSystemPanelVisible && SysWifiStatusText != null)
+                {
+                    SysWifiStatusText.Text = wifiConnected
+                        ? (string.IsNullOrWhiteSpace(_lastWifiSsid) ? "Wi-Fi On" : _lastWifiSsid)
+                        : "Wi-Fi Off";
+                    SysWifiIcon.Foreground = wifiConnected
+                        ? GetCachedBrush(255, 52, 211, 153)
+                        : GetCachedBrush(255, 100, 116, 139);
+
+                    SysEthernetStatusText.Text = ethConnected
+                        ? (ethSpeedMbps > 0 ? $"Eth {ethSpeedMbps}M" : "Ethernet On")
+                        : "Ethernet Off";
+                    SysEthIcon.Foreground = ethConnected
+                        ? GetCachedBrush(255, 56, 189, 248)
+                        : GetCachedBrush(255, 100, 116, 139);
+                }
+
+                if (allowAlert && _showSystemHuds && !_isExpanded && !_isHidden)
+                {
+                    if (ethChanged)
+                    {
+                        string ethLabel = ethConnected
+                            ? (ethSpeedMbps > 0 ? $"{ethSpeedMbps} Mbps" : "Connected")
+                            : "Disconnected";
+                        ShowDeviceAlert(
+                            "Ethernet",
+                            ethLabel,
+                            "\uE839",
+                            ethConnected
+                                ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                                : Windows.UI.Color.FromArgb(255, 248, 113, 113),
+                            "System",
+                            3600);
+                    }
+                    else if (newlyWifiConnected)
                     {
                         ShowDeviceAlert("Wi-Fi", string.IsNullOrWhiteSpace(ssid) ? "Connected" : ssid, "\uE701", Windows.UI.Color.FromArgb(255, 52, 211, 153), "System", 3600);
                     }
-                    else if (newlyDisconnected)
+                    else if (newlyWifiDisconnected)
                     {
                         ShowDeviceAlert("Wi-Fi", "Disconnected", "\uE701", Windows.UI.Color.FromArgb(255, 248, 113, 113), "System", 3200);
                     }

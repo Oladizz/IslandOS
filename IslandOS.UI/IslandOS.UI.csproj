@@ -19,6 +19,8 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <PublishReadyToRun>false</PublishReadyToRun>
     <PublishTrimmed>false</PublishTrimmed>
+    <AnalysisModeSecurity>Recommended</AnalysisModeSecurity>
+    <WarningsAsErrors>$(WarningsAsErrors);CA5392</WarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup>
