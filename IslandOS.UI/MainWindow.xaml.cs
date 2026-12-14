@@ -10,6 +10,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -163,6 +164,33 @@ namespace IslandOS.UI
         private int _latestCpuPercent = 0;
         private long _lastHighRamAlertTick = 0;
 
+        // Cached idle-control state for dirty checks
+        private string _lastCollapsedTimeText;
+        private int _lastMetricsSlideRamPercent = -1;
+        private int _lastMetricsSlideRamBand = -1;
+
+        // Cached UI-thread SolidColorBrush instances (initialized on UI thread in constructor)
+        private SolidColorBrush _brushRamCritical;
+        private SolidColorBrush _brushRamWarning;
+        private SolidColorBrush _brushRamNormal;
+        private SolidColorBrush _brushRamCriticalBorderWarn;
+        private SolidColorBrush _brushRamCriticalBorderNormal;
+        private SolidColorBrush _brushRamWarningBorder;
+        private SolidColorBrush _brushRamNormalBorder;
+        private SolidColorBrush _brushMetricsNormal;
+        private SolidColorBrush _brushCollapsedRamBgCritical;
+        private SolidColorBrush _brushCollapsedRamBgWarning;
+        private SolidColorBrush _brushCollapsedRamTextCritical;
+        private SolidColorBrush _brushCollapsedRamTextWarning;
+        private SolidColorBrush _brushStatusConnectedGreen;
+        private SolidColorBrush _brushStatusInactive;
+        private SolidColorBrush _brushSkyBlue;
+        private SolidColorBrush _brushBluetoothActive;
+        private SolidColorBrush _brushMicMutedText;
+        private SolidColorBrush _brushMicOnText;
+        private SolidColorBrush _brushBatteryCharging;
+        private SolidColorBrush _brushBatteryLow;
+
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private bool _isExpanded = false;
@@ -198,6 +226,12 @@ namespace IslandOS.UI
         private int _batteryAlertVersion = 0;
         private Windows.System.Power.BatteryStatus _lastBatteryStatus;
         private int _lastBatteryPercent = -1;
+        private bool _batteryVisualsInitialized = false;
+        private int _lastRenderedBatteryPercent = -1;
+        private Windows.System.Power.BatteryStatus _lastRenderedBatteryStatus;
+
+        private bool IsMediaPanelVisible => !_isHidden && _isExpanded && _activeTab == "Media";
+        private bool IsTasksPanelVisible => !_isHidden && _isExpanded && _activeTab == "Tasks";
 
         // Media State
         private GlobalSystemMediaTransportControlsSessionManager _smtcManager;
@@ -224,7 +258,12 @@ namespace IslandOS.UI
         private HashSet<int> _styledButtonHashes = new HashSet<int>();
 
         // Collections
-        private List<string> _shelfFiles = new List<string>();
+        private readonly ShelfCollectionController<ShelfCardItem> _shelfController = new ShelfCollectionController<ShelfCardItem>(
+            path => ShelfCardItem.CreateFile(path),
+            () => ShelfCardItem.CreateAddTile());
+        private readonly ShelfThumbnailLoader<BitmapImage> _shelfThumbnailLoader = new ShelfThumbnailLoader<BitmapImage>(maxConcurrency: 4, cacheCapacity: 64);
+        private readonly Dictionary<UIElement, ShelfCardItem> _realizedShelfElements = new Dictionary<UIElement, ShelfCardItem>();
+        private bool _shelfPruneInFlight = false;
         private ObservableCollection<TaskItem> _tasksList = new ObservableCollection<TaskItem>();
         private List<ClipboardItem> _allClipboardItems = new List<ClipboardItem>();
         private ObservableCollection<ClipboardItem> _filteredClipboardHistory = new ObservableCollection<ClipboardItem>();
@@ -403,6 +442,7 @@ namespace IslandOS.UI
             try
             {
                 this.InitializeComponent();
+                InitializeCachedBrushes();
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 this.Closed += MainWindow_Closed;
@@ -425,6 +465,7 @@ namespace IslandOS.UI
                 TasksListView.ItemsSource = _tasksList;
                 ClipboardListView.ItemsSource = _filteredClipboardHistory;
                 CalendarListView.ItemsSource = _calendarList;
+                ShelfItemsRepeater.ItemsSource = _shelfController.Items;
 
                 _pomodoroTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
@@ -482,7 +523,7 @@ namespace IslandOS.UI
                 }
                 _currentIdleSlide = TimeSlide;
 
-                CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+                UpdateCollapsedTimeText();
                 UpdateCollapsedState();
 
                 StartAudioWaveform();
@@ -495,12 +536,48 @@ namespace IslandOS.UI
             }
         }
 
+        private void InitializeCachedBrushes()
+        {
+            _brushRamCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 248, 113, 113));
+            _brushRamWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 251, 191, 36));
+            _brushRamNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 168, 85, 247));
+            _brushRamCriticalBorderWarn = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 248, 113, 113));
+            _brushRamCriticalBorderNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 248, 113, 113));
+            _brushRamWarningBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 251, 191, 36));
+            _brushRamNormalBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 168, 85, 247));
+            _brushMetricsNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 211, 238));
+            _brushCollapsedRamBgCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(70, 239, 68, 68));
+            _brushCollapsedRamBgWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(60, 245, 158, 11));
+            _brushCollapsedRamTextCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 254, 202, 202));
+            _brushCollapsedRamTextWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 253, 230, 138));
+            _brushStatusConnectedGreen = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 52, 211, 153));
+            _brushStatusInactive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+            _brushSkyBlue = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+            _brushBluetoothActive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 129, 140, 248));
+            _brushMicMutedText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 252, 165, 165));
+            _brushMicOnText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 226, 232, 240));
+            _brushBatteryCharging = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
+            _brushBatteryLow = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+
+            TaskItem.InitializeCachedBrushes();
+        }
+
+        private void UpdateCollapsedTimeText()
+        {
+            string nowText = DateTime.Now.ToString("HH:mm");
+            if (!string.Equals(nowText, _lastCollapsedTimeText, StringComparison.Ordinal))
+            {
+                _lastCollapsedTimeText = nowText;
+                CollapsedTimeText.Text = nowText;
+            }
+        }
+
         // ====================================================================
         // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (PITCH BLACK, BORDERLESS)
         // ====================================================================
         private void UpdateCollapsedState()
         {
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            UpdateCollapsedTimeText();
 
             int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
             CollapsedTaskIndicator.Visibility = pendingTasks > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -524,15 +601,9 @@ namespace IslandOS.UI
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
                 AutomationProperties.SetName(CollapsedRamIndicator, $"High RAM warning: {_latestRamPercent}% used. Open System module");
                 bool critical = _latestRamPercent >= 90;
-                CollapsedRamIndicator.Background = critical
-                    ? GetCachedBrush(70, 239, 68, 68)
-                    : GetCachedBrush(60, 245, 158, 11);
-                CollapsedRamIcon.Foreground = critical
-                    ? GetCachedBrush(255, 248, 113, 113)
-                    : GetCachedBrush(255, 251, 191, 36);
-                CollapsedRamText.Foreground = critical
-                    ? GetCachedBrush(255, 254, 202, 202)
-                    : GetCachedBrush(255, 253, 230, 138);
+                CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
+                CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
+                CollapsedRamText.Foreground = critical ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
             }
             else
             {
@@ -1793,6 +1864,7 @@ namespace IslandOS.UI
         {
             if (_isDraggingFromShelf) return;
             _activeTab = "Shelf";
+            EnsureShelfHydrated();
             if (!_isExpanded) ExpandIsland("Shelf", IslandActivationSource.PointerHover);
             else
             {
@@ -2525,13 +2597,26 @@ namespace IslandOS.UI
                 }
             }
 
-            if (tag == "Calendar")
+            if (tag == "Media")
+            {
+                if (_isExpanded && _currentSession != null)
+                {
+                    UpdateTimeline(_currentSession);
+                }
+            }
+            else if (tag == "Calendar")
             {
                 RefreshCalendarUI();
             }
-            else if (tag == "Media" && _isExpanded && _currentSession != null)
+            else if (tag == "Tasks")
             {
-                UpdateTimeline(_currentSession);
+                if (_isExpanded)
+                {
+                    foreach (var task in _tasksList)
+                    {
+                        task.RefreshRelativeTime();
+                    }
+                }
             }
             else if (tag == "System" && _isExpanded)
             {
@@ -2540,6 +2625,10 @@ namespace IslandOS.UI
                 SyncHardwareSlidersFromSystem();
                 RefreshAudioDeviceAndMicUI();
                 UpdateBluetoothStatusUI(_cachedBluetoothDevices);
+            }
+            else if (tag == "Shelf")
+            {
+                EnsureShelfHydrated();
             }
 
             SyncActiveTimers();
@@ -3066,15 +3155,19 @@ namespace IslandOS.UI
         {
             _latestRamPercent = ram.RamPercent;
 
-            // Update Idle Carousel Metrics Slide
+            // Update Idle Carousel Metrics Slide (only when RAM % or severity band changes)
             if (MetricsSlideText != null)
             {
-                MetricsSlideText.Text = $"RAM {ram.RamPercent}%";
-                MetricsSlideIcon.Foreground = ram.RamPercent >= 90
-                    ? GetCachedBrush(255, 248, 113, 113)
-                    : (ram.RamPercent >= _ramAlertThreshold
-                        ? GetCachedBrush(255, 251, 191, 36)
-                        : GetCachedBrush(255, 34, 211, 238));
+                int ramBand = ram.RamPercent >= 90 ? 2 : (ram.RamPercent >= _ramAlertThreshold ? 1 : 0);
+                if (ram.RamPercent != _lastMetricsSlideRamPercent || ramBand != _lastMetricsSlideRamBand)
+                {
+                    _lastMetricsSlideRamPercent = ram.RamPercent;
+                    _lastMetricsSlideRamBand = ramBand;
+                    MetricsSlideText.Text = $"RAM {ram.RamPercent}%";
+                    MetricsSlideIcon.Foreground = ramBand == 2
+                        ? _brushRamCritical
+                        : (ramBand == 1 ? _brushRamWarning : _brushMetricsNormal);
+                }
             }
 
             // High RAM Detection & Collapsed Alert
@@ -3130,13 +3223,15 @@ namespace IslandOS.UI
 
                 bool ramCrit = snap.RamPercent >= 90;
                 bool ramWarn = snap.RamPercent >= _ramAlertThreshold;
-                byte r = ramCrit ? (byte)248 : (ramWarn ? (byte)251 : (byte)168);
-                byte g = ramCrit ? (byte)113 : (ramWarn ? (byte)191 : (byte)85);
-                byte b = ramCrit ? (byte)113 : (ramWarn ? (byte)36 : (byte)247);
-                var ramBrush = GetCachedBrush(255, r, g, b);
+                SolidColorBrush ramBrush = ramCrit
+                    ? _brushRamCritical
+                    : (ramWarn ? _brushRamWarning : _brushRamNormal);
+                SolidColorBrush ramBorderBrush = ramCrit
+                    ? (ramWarn ? _brushRamCriticalBorderWarn : _brushRamCriticalBorderNormal)
+                    : (ramWarn ? _brushRamWarningBorder : _brushRamNormalBorder);
                 SysRamBar.Foreground = ramBrush;
                 SysRamIcon.Foreground = ramBrush;
-                SysRamCard.BorderBrush = GetCachedBrush(ramWarn ? (byte)110 : (byte)38, r, g, b);
+                SysRamCard.BorderBrush = ramBorderBrush;
 
                 SysNetDownText.Text = $"↓ {SystemMetricsCollector.FormatSpeed(snap.NetDownBytesPerSec)}";
                 SysNetUpText.Text = $"↑ {SystemMetricsCollector.FormatSpeed(snap.NetUpBytesPerSec)}";
@@ -3145,16 +3240,12 @@ namespace IslandOS.UI
                 SysWifiStatusText.Text = snap.IsWifiConnected
                     ? (string.IsNullOrWhiteSpace(_lastWifiSsid) ? "Wi-Fi On" : _lastWifiSsid)
                     : "Wi-Fi Off";
-                SysWifiIcon.Foreground = snap.IsWifiConnected
-                    ? GetCachedBrush(255, 52, 211, 153)
-                    : GetCachedBrush(255, 100, 116, 139);
+                SysWifiIcon.Foreground = snap.IsWifiConnected ? _brushStatusConnectedGreen : _brushStatusInactive;
 
                 SysEthernetStatusText.Text = snap.IsEthernetConnected
                     ? (snap.EthernetSpeedMbps > 0 ? $"Eth {snap.EthernetSpeedMbps}M" : "Ethernet On")
                     : "Ethernet Off";
-                SysEthIcon.Foreground = snap.IsEthernetConnected
-                    ? GetCachedBrush(255, 56, 189, 248)
-                    : GetCachedBrush(255, 100, 116, 139);
+                SysEthIcon.Foreground = snap.IsEthernetConnected ? _brushSkyBlue : _brushStatusInactive;
             }
 
             _wasEthernetConnected = snap.IsEthernetConnected;
@@ -3217,16 +3308,12 @@ namespace IslandOS.UI
             if (SysMicMuteIcon != null)
             {
                 SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
-                SysMicMuteIcon.Foreground = isMuted
-                    ? GetCachedBrush(255, 248, 113, 113)
-                    : GetCachedBrush(255, 52, 211, 153);
+                SysMicMuteIcon.Foreground = isMuted ? _brushRamCritical : _brushStatusConnectedGreen;
             }
             if (SysMicMuteText != null)
             {
                 SysMicMuteText.Text = isMuted ? "Mic Muted" : "Mic On";
-                SysMicMuteText.Foreground = isMuted
-                    ? GetCachedBrush(255, 252, 165, 165)
-                    : GetCachedBrush(255, 226, 232, 240);
+                SysMicMuteText.Foreground = isMuted ? _brushMicMutedText : _brushMicOnText;
             }
         }
 
@@ -3396,8 +3483,9 @@ namespace IslandOS.UI
                 return;
             }
 
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            UpdateCollapsedTimeText();
 
+            bool refreshTaskTimes = IsTasksPanelVisible;
             string nowTimeStr = DateTime.Now.ToString("h:mm tt");
             foreach (var task in _tasksList)
             {
@@ -3410,7 +3498,10 @@ namespace IslandOS.UI
                         ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
                     }
                 }
-                task.RefreshRelativeTime();
+                if (refreshTaskTimes)
+                {
+                    task.RefreshRelativeTime();
+                }
             }
 
             ScheduleNextMinuteClockTick();
@@ -3561,10 +3652,16 @@ namespace IslandOS.UI
             {
                 session.MediaPropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
                 session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
-                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateTimeline(s); });
+                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (s == _currentSession && IsMediaPanelVisible) UpdateTimeline(s);
+                });
             }
             UpdateMedia(session);
-            UpdateTimeline(session);
+            if (IsMediaPanelVisible)
+            {
+                UpdateTimeline(session);
+            }
         }
 
         private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
@@ -4269,6 +4366,15 @@ namespace IslandOS.UI
                 int charge = (rawCharge < 0 || rawCharge > 100) ? 100 : rawCharge;
                 var status = Windows.System.Power.PowerManager.BatteryStatus;
 
+                if (_batteryVisualsInitialized && charge == _lastRenderedBatteryPercent && status == _lastRenderedBatteryStatus)
+                {
+                    return;
+                }
+
+                _batteryVisualsInitialized = true;
+                _lastRenderedBatteryPercent = charge;
+                _lastRenderedBatteryStatus = status;
+
                 BatteryText.Text = $"{charge}%";
                 BatterySlideText.Text = $"{charge}%";
 
@@ -4277,30 +4383,27 @@ namespace IslandOS.UI
                     BatteryStateLabel.Text = "Charging";
                     BatteryIcon.Glyph = "\uE83E";
                     BatterySlideIcon.Glyph = "\uE83E";
-                    var green = GetCachedBrush(255, 16, 185, 129);
-                    BatteryIcon.Foreground = green;
-                    BatteryText.Foreground = green;
-                    BatterySlideIcon.Foreground = green;
+                    BatteryIcon.Foreground = _brushBatteryCharging;
+                    BatteryText.Foreground = _brushBatteryCharging;
+                    BatterySlideIcon.Foreground = _brushBatteryCharging;
                 }
                 else if (charge <= 20)
                 {
                     BatteryStateLabel.Text = "Low Battery";
                     BatteryIcon.Glyph = "\uE850";
                     BatterySlideIcon.Glyph = "\uE850";
-                    var orange = GetCachedBrush(255, 245, 158, 11);
-                    BatteryIcon.Foreground = orange;
-                    BatteryText.Foreground = orange;
-                    BatterySlideIcon.Foreground = orange;
+                    BatteryIcon.Foreground = _brushBatteryLow;
+                    BatteryText.Foreground = _brushBatteryLow;
+                    BatterySlideIcon.Foreground = _brushBatteryLow;
                 }
                 else
                 {
                     BatteryStateLabel.Text = "Battery";
                     BatteryIcon.Glyph = "\uE83F";
                     BatterySlideIcon.Glyph = "\uE83F";
-                    var sky = GetCachedBrush(255, 56, 189, 248);
-                    BatteryIcon.Foreground = sky;
-                    BatteryText.Foreground = sky;
-                    BatterySlideIcon.Foreground = sky;
+                    BatteryIcon.Foreground = _brushSkyBlue;
+                    BatteryText.Foreground = _brushSkyBlue;
+                    BatterySlideIcon.Foreground = _brushSkyBlue;
                 }
             }
             catch { }
@@ -5071,7 +5174,17 @@ namespace IslandOS.UI
                 if (File.Exists(_calendarDataPath))
                 {
                     var loaded = JsonSerializer.Deserialize<List<PersistedCalendarEvent>>(File.ReadAllText(_calendarDataPath));
-                    if (loaded != null) _allCalendarEvents = loaded;
+                    if (loaded != null)
+                    {
+                        foreach (var ev in loaded)
+                        {
+                            if (ev != null)
+                            {
+                                ev.MeetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                            }
+                        }
+                        _allCalendarEvents = loaded;
+                    }
                 }
             }
             catch { }
@@ -5104,14 +5217,15 @@ namespace IslandOS.UI
 
             foreach (var ev in _allCalendarEvents.Where(e => e.Date.Date == _selectedCalendarDate.Date).OrderBy(e => e.TimeText))
             {
-                string tag = ExtractMeetingPlatformTag(ev.Title, ev.MeetingUrl);
+                string meetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                string tag = ExtractMeetingPlatformTag(meetingUrl);
                 var c = palette[colorIdx++ % palette.Length];
                 dayEvents.Add(new CalendarEventItem
                 {
                     Id = ev.Id,
                     Title = ev.Title,
                     TimeText = string.IsNullOrWhiteSpace(ev.TimeText) ? "All day" : ev.TimeText,
-                    MeetingUrl = ev.MeetingUrl,
+                    MeetingUrl = meetingUrl,
                     TagText = tag,
                     ColorBrush = new SolidColorBrush(c)
                 });
@@ -5128,7 +5242,7 @@ namespace IslandOS.UI
                     {
                         string combined = $"{a.Subject} {a.Location} {a.Details}";
                         string url = ExtractUrl(combined);
-                        string tag = ExtractMeetingPlatformTag(combined, url);
+                        string tag = ExtractMeetingPlatformTag(url);
                         var c = palette[colorIdx++ % palette.Length];
                         dayEvents.Add(new CalendarEventItem
                         {
@@ -5163,21 +5277,12 @@ namespace IslandOS.UI
 
         private string ExtractUrl(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return "";
-            var m = Regex.Match(text, @"https?://[^\s]+", RegexOptions.IgnoreCase);
-            return m.Success ? m.Value : "";
+            return CalendarMeetingHelper.ExtractUrl(text);
         }
 
-        private string ExtractMeetingPlatformTag(string title, string url)
+        private string ExtractMeetingPlatformTag(string url)
         {
-            string combined = $"{title} {url}";
-            if (combined.Contains("zoom.us", StringComparison.OrdinalIgnoreCase) || combined.Contains("zoom", StringComparison.OrdinalIgnoreCase))
-                return "Zoom";
-            if (combined.Contains("meet.google", StringComparison.OrdinalIgnoreCase) || combined.Contains("meet", StringComparison.OrdinalIgnoreCase))
-                return "Meet";
-            if (combined.Contains("teams.microsoft", StringComparison.OrdinalIgnoreCase) || combined.Contains("teams", StringComparison.OrdinalIgnoreCase))
-                return "Teams";
-            return "";
+            return CalendarMeetingHelper.ExtractMeetingPlatformTag(url);
         }
 
         private void AddCalendarEvent_Click(object sender, RoutedEventArgs e)
@@ -5230,12 +5335,12 @@ namespace IslandOS.UI
 
         private async void JoinMeeting_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button b && b.Tag is string url && !string.IsNullOrWhiteSpace(url))
+            if (sender is Button b && b.Tag is string url &&
+                CalendarMeetingHelper.TryParseAllowedMeetingUri(url, out Uri uri))
             {
                 try
                 {
-                    if (Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
-                        await Launcher.LaunchUriAsync(uri);
+                    await Launcher.LaunchUriAsync(uri);
                 }
                 catch { }
             }
@@ -5634,251 +5739,265 @@ namespace IslandOS.UI
                 if (File.Exists(_shelfDataPath))
                 {
                     var data = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_shelfDataPath));
-                    if (data != null)
-                    {
-                        _shelfFiles = data.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).Distinct().ToList();
-                    }
+                    _shelfController.LoadPersistedPaths(data);
                 }
             }
             catch { }
-
-            RebuildShelfGrid();
         }
 
         private void SaveShelf()
         {
             try
             {
-                File.WriteAllText(_shelfDataPath, JsonSerializer.Serialize(_shelfFiles));
+                File.WriteAllText(_shelfDataPath, JsonSerializer.Serialize(_shelfController.Files));
             }
             catch { }
         }
 
-        private void RebuildShelfGrid()
+        private void EnsureShelfHydrated()
         {
-            ShelfItemsGrid.Children.Clear();
-            ShelfItemsGrid.RowDefinitions.Clear();
-            ShelfItemsGrid.ColumnDefinitions.Clear();
-
-            for (int c = 0; c < 4; c++)
+            if (!_shelfController.EnsureHydrated())
             {
-                ShelfItemsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                return;
             }
 
-            _shelfFiles.RemoveAll(p => string.IsNullOrWhiteSpace(p) || !File.Exists(p));
+            UpdateShelfHeaderAndSize(recalculateSize: false);
+            _ = PruneMissingShelfFilesAsync();
+        }
 
-            int count = _shelfFiles.Count;
-            ShelfStatusText.Text = count == 0
-                ? "Drop files here — drag out copies as many times as you like"
-                : $"{count} {(count == 1 ? "file" : "files")} on shelf — drag out copies anytime (files stay on shelf)";
-            ClearShelfBtn.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-            int totalCells = count + 1; // +1 for the "+ Drop / Add" slot
-            int rows = (totalCells + 3) / 4;
-            for (int r = 0; r < rows; r++)
+        private async Task PruneMissingShelfFilesAsync()
+        {
+            if (_shelfPruneInFlight || _shelfController.FileCount == 0)
             {
-                ShelfItemsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                return;
             }
 
-            for (int i = 0; i < count; i++)
+            _shelfPruneInFlight = true;
+            try
             {
-                string path = _shelfFiles[i];
-                var card = CreateShelfFileCard(path);
-                Grid.SetRow(card, i / 4);
-                Grid.SetColumn(card, i % 4);
-                ShelfItemsGrid.Children.Add(card);
-            }
-
-            // Add the "+ Drop / Add" tile at the end
-            var addTile = new Button
-            {
-                Style = Application.Current.Resources["IslandCardButtonStyle"] as Style,
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 22, 16, 28)),
-                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(75, 236, 72, 153)),
-                BorderThickness = new Thickness(1.5),
-                CornerRadius = new CornerRadius(12),
-                Height = 86,
-                Padding = new Thickness(0),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                AllowDrop = true,
-                Content = new StackPanel
+                var missingPaths = await _shelfController.FindMissingFilesAsync();
+                if (missingPaths.Count == 0)
                 {
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Spacing = 4,
-                    Children =
-                    {
-                        new FontIcon { Glyph = "\uE710", FontSize = 18, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 236, 72, 153)) },
-                        new TextBlock { Text = "Drop / Add", FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 244, 114, 182)) }
-                    }
+                    return;
                 }
-            };
-            IslandStyling.SetSkipDepthStyling(addTile, true);
-            AutomationProperties.SetName(addTile, "Drop or add files to Shelf");
-            addTile.DragOver += Shelf_DragOver;
-            addTile.Drop += Shelf_Drop;
-            addTile.Click += (s, e) => AddFilesToShelf_Click(s, e);
 
-            Grid.SetRow(addTile, count / 4);
-            Grid.SetColumn(addTile, count % 4);
-            ShelfItemsGrid.Children.Add(addTile);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    var removedItems = _shelfController.RemoveFiles(missingPaths);
+                    foreach (var item in removedItems)
+                    {
+                        _shelfThumbnailLoader.CancelSlot(item);
+                        item.Thumbnail = null;
+                    }
 
-            if (_isExpanded && _activeTab == "Shelf")
+                    foreach (var path in missingPaths)
+                    {
+                        _shelfThumbnailLoader.RemoveCached(path);
+                    }
+
+                    if (removedItems.Count > 0 || missingPaths.Count > 0)
+                    {
+                        SaveShelf();
+                        UpdateShelfHeaderAndSize();
+                    }
+                });
+            }
+            catch { }
+            finally
+            {
+                _shelfPruneInFlight = false;
+            }
+        }
+
+        private void UpdateShelfHeaderAndSize(bool recalculateSize = true)
+        {
+            ShelfStatusText.Text = _shelfController.StatusText;
+            ClearShelfBtn.Visibility = _shelfController.FileCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            if (recalculateSize && _isExpanded && _activeTab == "Shelf")
             {
                 RecalculateTargetSize();
             }
         }
 
-        private Grid CreateShelfFileCard(string path)
+        private void ShelfItemsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
         {
-            string fileName = Path.GetFileName(path);
-            string ext = Path.GetExtension(path)?.TrimStart('.').ToUpperInvariant() ?? "FILE";
-
-            var card = new Grid
+            if (args.Index < 0 || args.Index >= _shelfController.Items.Count)
             {
-                CornerRadius = new CornerRadius(12),
-                Height = 86,
-                CanDrag = true,
-                AllowDrop = true
-            };
-            ToolTipService.SetToolTip(card, $"{fileName}\nDrag out to copy anywhere • Click or press Enter to open");
+                return;
+            }
 
-            var visualRoot = new Grid { CornerRadius = new CornerRadius(11) };
+            var item = _shelfController.Items[args.Index];
+            _realizedShelfElements[args.Element] = item;
 
-            // Fallback file type badge behind thumbnail
-            var fallbackBadge = new StackPanel
+            if (item.IsAddTile)
             {
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Spacing = 2,
-                Children =
-                {
-                    new FontIcon { Glyph = "\uE8A5", FontSize = 22, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 236, 72, 153)) },
-                    new TextBlock { Text = ext, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 244, 114, 182)), HorizontalAlignment = HorizontalAlignment.Center }
-                }
-            };
-            visualRoot.Children.Add(fallbackBadge);
+                return;
+            }
 
-            var previewImage = new Image { Stretch = Stretch.UniformToFill };
-            visualRoot.Children.Add(previewImage);
-
-            var bottomBar = new Border
-            {
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(205, 11, 12, 16)),
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Padding = new Thickness(6, 3, 6, 3),
-                Child = new TextBlock
-                {
-                    Text = fileName,
-                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
-                    FontSize = 10.5,
-                    FontWeight = Microsoft.UI.Text.FontWeights.Medium,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxLines = 1
-                }
-            };
-            visualRoot.Children.Add(bottomBar);
-
-            var openBtn = new Button
-            {
-                Style = Application.Current.Resources["IslandCardButtonStyle"] as Style,
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 22, 19, 32)),
-                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(70, 236, 72, 153)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(0),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Stretch,
-                Content = visualRoot
-            };
-            IslandStyling.SetSkipDepthStyling(openBtn, true);
-            AutomationProperties.SetName(openBtn, $"Open {fileName}");
-            openBtn.Click += async (s, e) =>
-            {
-                if (File.Exists(path))
-                {
-                    try
-                    {
-                        var file = await StorageFile.GetFileFromPathAsync(path);
-                        await Launcher.LaunchFileAsync(file);
-                    }
-                    catch { }
-                }
-            };
-            card.Children.Add(openBtn);
-
-            var removeBtn = new Button
-            {
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 20, 28, 46)),
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(10),
-                Width = 22,
-                Height = 22,
-                Padding = new Thickness(0),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 4, 4, 0),
-                Content = new FontIcon { Glyph = "\uE711", FontSize = 8, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 248, 113, 113)) }
-            };
-            AutomationProperties.SetName(removeBtn, $"Remove {fileName} from Shelf");
-            removeBtn.Click += (s, e) =>
-            {
-                _shelfFiles.Remove(path);
-                SaveShelf();
-                RebuildShelfGrid();
-            };
-            StyleButtonWithDepthAndNoise(removeBtn);
-            card.Children.Add(removeBtn);
-
-            // Drag OUT of Shelf as a Copy (item remains on the shelf permanently!)
-            card.DragStarting += async (sender, args) =>
-            {
-                _isDraggingFromShelf = true;
-                var deferral = args.GetDeferral();
-                try
-                {
-                    if (File.Exists(path))
-                    {
-                        var storageFile = await StorageFile.GetFileFromPathAsync(path);
-                        args.Data.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
-                        args.Data.RequestedOperation = DataPackageOperation.Copy;
-                    }
-                }
-                catch { }
-                finally
-                {
-                    deferral.Complete();
-                }
-            };
-
-            card.DropCompleted += (sender, args) =>
-            {
-                _isDraggingFromShelf = false;
-                _lastExpandTick = Environment.TickCount64;
-            };
-
-            // Load Windows Shell Thumbnail asynchronously
-            _ = LoadCardThumbnailAsync(path, previewImage);
-
-            return card;
+            _ = LoadCardThumbnailAsync(item);
         }
 
-        private async Task LoadCardThumbnailAsync(string path, Image targetImage)
+        private void ShelfItemsRepeater_ElementClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
         {
+            if (!_realizedShelfElements.Remove(args.Element, out var item))
+            {
+                item = (args.Element as FrameworkElement)?.DataContext as ShelfCardItem;
+            }
+
+            if (item != null && !item.IsAddTile)
+            {
+                _shelfThumbnailLoader.CancelSlot(item);
+                item.Thumbnail = null;
+            }
+        }
+
+        private Task LoadCardThumbnailAsync(ShelfCardItem item)
+        {
+            if (item == null || item.IsAddTile || string.IsNullOrWhiteSpace(item.FilePath))
+            {
+                return Task.CompletedTask;
+            }
+
+            return _shelfThumbnailLoader.RequestThumbnailAsync(
+                slotKey: item,
+                path: item.FilePath,
+                fetchAsync: FetchShellThumbnailAsync,
+                onThumbnailReady: bmp => item.Thumbnail = bmp,
+                isStillBound: path =>
+                    StringComparer.OrdinalIgnoreCase.Equals(item.FilePath, path) &&
+                    _realizedShelfElements.ContainsValue(item),
+                onFetchFailed: (failedPath, _ex) =>
+                {
+                    item.Thumbnail = null;
+                    _ = HandleMissingShelfFileAsync(failedPath);
+                });
+        }
+
+        private async Task<BitmapImage> FetchShellThumbnailAsync(string path, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = await StorageFile.GetFileFromPathAsync(path).AsTask(ct);
+            ct.ThrowIfCancellationRequested();
+            using var thumb = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 256, ThumbnailOptions.ResizeThumbnail).AsTask(ct);
+            ct.ThrowIfCancellationRequested();
+            if (thumb == null)
+            {
+                return null;
+            }
+
+            var bmp = new BitmapImage();
+            await bmp.SetSourceAsync(thumb).AsTask(ct);
+            ct.ThrowIfCancellationRequested();
+            return bmp;
+        }
+
+        private async Task HandleMissingShelfFileAsync(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+
             try
             {
-                var file = await StorageFile.GetFileFromPathAsync(path);
-                using var thumb = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 256, ThumbnailOptions.ResizeThumbnail);
-                if (thumb != null)
+                bool exists = await Task.Run(() => File.Exists(path));
+                if (exists) return;
+
+                DispatcherQueue.TryEnqueue(() =>
                 {
-                    var bmp = new BitmapImage();
-                    await bmp.SetSourceAsync(thumb);
-                    targetImage.Source = bmp;
+                    if (_shelfController.RemoveFile(path, out var removed))
+                    {
+                        if (removed != null)
+                        {
+                            _shelfThumbnailLoader.CancelSlot(removed);
+                            removed.Thumbnail = null;
+                        }
+                        _shelfThumbnailLoader.RemoveCached(path);
+                        SaveShelf();
+                        UpdateShelfHeaderAndSize();
+                    }
+                });
+            }
+            catch { }
+        }
+
+        private void RemoveShelfItem_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
+            {
+                return;
+            }
+
+            _shelfThumbnailLoader.CancelSlot(item);
+            item.Thumbnail = null;
+            _shelfThumbnailLoader.RemoveCached(item.FilePath);
+
+            if (_shelfController.RemoveFile(item.FilePath, out _))
+            {
+                SaveShelf();
+                UpdateShelfHeaderAndSize();
+            }
+        }
+
+        private async void ShelfCard_DragStarting(UIElement sender, DragStartingEventArgs args)
+        {
+            if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
+            {
+                return;
+            }
+
+            _isDraggingFromShelf = true;
+            var deferral = args.GetDeferral();
+            try
+            {
+                bool exists = await Task.Run(() => File.Exists(item.FilePath));
+                if (exists)
+                {
+                    var storageFile = await StorageFile.GetFileFromPathAsync(item.FilePath);
+                    args.Data.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
+                    args.Data.RequestedOperation = DataPackageOperation.Copy;
                 }
+                else
+                {
+                    _ = HandleMissingShelfFileAsync(item.FilePath);
+                }
+            }
+            catch { }
+            finally
+            {
+                deferral.Complete();
+            }
+        }
+
+        private void ShelfCard_DropCompleted(UIElement sender, DropCompletedEventArgs args)
+        {
+            _isDraggingFromShelf = false;
+            _lastExpandTick = Environment.TickCount64;
+        }
+
+        private async void ShelfCard_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
+            {
+                return;
+            }
+
+            await LaunchShelfFileAsync(item.FilePath);
+        }
+
+        private async Task LaunchShelfFileAsync(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+
+            try
+            {
+                bool exists = await Task.Run(() => File.Exists(path));
+                if (!exists)
+                {
+                    _ = HandleMissingShelfFileAsync(path);
+                    return;
+                }
+
+                var file = await StorageFile.GetFileFromPathAsync(path);
+                await Launcher.LaunchFileAsync(file);
             }
             catch { }
         }
@@ -5891,24 +6010,28 @@ namespace IslandOS.UI
         private async void Shelf_Drop(object sender, DragEventArgs e)
         {
             if (_isDraggingFromShelf) return;
+            EnsureShelfHydrated();
             try
             {
                 if (e.DataView.Contains(StandardDataFormats.StorageItems))
                 {
                     var items = await e.DataView.GetStorageItemsAsync();
-                    bool added = false;
-                    foreach (var item in items)
+                    var candidatePaths = items
+                        .Select(item => item.Path)
+                        .Where(path => !string.IsNullOrWhiteSpace(path))
+                        .ToList();
+
+                    if (candidatePaths.Count == 0)
                     {
-                        if (!string.IsNullOrWhiteSpace(item.Path) && File.Exists(item.Path) && !_shelfFiles.Contains(item.Path))
-                        {
-                            _shelfFiles.Add(item.Path);
-                            added = true;
-                        }
+                        return;
                     }
-                    if (added)
+
+                    var existingPaths = await Task.Run(() => candidatePaths.Where(File.Exists).ToList());
+                    var added = _shelfController.AddFiles(existingPaths);
+                    if (added.Count > 0)
                     {
                         SaveShelf();
-                        RebuildShelfGrid();
+                        UpdateShelfHeaderAndSize();
                     }
                 }
             }
@@ -5917,6 +6040,7 @@ namespace IslandOS.UI
 
         private async void AddFilesToShelf_Click(object sender, RoutedEventArgs e)
         {
+            EnsureShelfHydrated();
             try
             {
                 var picker = new FileOpenPicker();
@@ -5925,15 +6049,12 @@ namespace IslandOS.UI
                 var files = await picker.PickMultipleFilesAsync();
                 if (files != null && files.Count > 0)
                 {
-                    foreach (var f in files)
+                    var added = _shelfController.AddFiles(files.Select(f => f.Path));
+                    if (added.Count > 0)
                     {
-                        if (!string.IsNullOrWhiteSpace(f.Path) && !_shelfFiles.Contains(f.Path))
-                        {
-                            _shelfFiles.Add(f.Path);
-                        }
+                        SaveShelf();
+                        UpdateShelfHeaderAndSize();
                     }
-                    SaveShelf();
-                    RebuildShelfGrid();
                 }
             }
             catch { }
@@ -5941,9 +6062,16 @@ namespace IslandOS.UI
 
         private void ClearShelf_Click(object sender, RoutedEventArgs e)
         {
-            _shelfFiles.Clear();
+            EnsureShelfHydrated();
+            _shelfThumbnailLoader.CancelAll();
+            var removed = _shelfController.Clear();
+            foreach (var item in removed)
+            {
+                item.Thumbnail = null;
+            }
+            _shelfThumbnailLoader.ClearCache();
             SaveShelf();
-            RebuildShelfGrid();
+            UpdateShelfHeaderAndSize();
         }
     }
 
@@ -5985,60 +6113,6 @@ namespace IslandOS.UI
         public DateTime CreatedAt { get; set; }
         public bool IsCompleted { get; set; }
         public bool Notified { get; set; }
-    }
-
-    public class TaskItem : INotifyPropertyChanged
-    {
-        public string Id { get; set; } = Guid.NewGuid().ToString();
-
-        private string _title;
-        public string Title
-        {
-            get => _title;
-            set { _title = value; Notify(nameof(Title)); }
-        }
-
-        public string DueTimeText { get; set; }
-        public DateTime CreatedAt { get; set; } = DateTime.Now;
-        public bool Notified { get; set; }
-
-        public string DisplayTime
-        {
-            get
-            {
-                if (!string.IsNullOrWhiteSpace(DueTimeText)) return DueTimeText;
-                TimeSpan age = DateTime.Now - CreatedAt;
-                if (age.TotalMinutes < 1) return "now";
-                if (age.TotalHours < 1) return $"{(int)age.TotalMinutes}m";
-                if (age.TotalDays < 1) return $"{(int)age.TotalHours}h";
-                return $"{(int)age.TotalDays}d";
-            }
-        }
-
-        private bool _isCompleted;
-        public bool IsCompleted
-        {
-            get => _isCompleted;
-            set
-            {
-                _isCompleted = value;
-                Notify(nameof(IsCompleted));
-                Notify(nameof(StrikethroughVisibility));
-                Notify(nameof(IncompleteVisibility));
-                Notify(nameof(TitleBrush));
-            }
-        }
-
-        public Visibility StrikethroughVisibility => _isCompleted ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility IncompleteVisibility => _isCompleted ? Visibility.Collapsed : Visibility.Visible;
-        public SolidColorBrush TitleBrush => _isCompleted
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139))
-            : new SolidColorBrush(Microsoft.UI.Colors.White);
-
-        public void RefreshRelativeTime() => Notify(nameof(DisplayTime));
-
-        public event PropertyChangedEventHandler PropertyChanged;
-        private void Notify(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
     }
 
     public class PersistedClipboardItem
@@ -6208,7 +6282,83 @@ namespace IslandOS.UI
         public string MeetingUrl { get; set; }
         public SolidColorBrush ColorBrush { get; set; }
         public string TagText { get; set; }
-        public Visibility TagVisibility => string.IsNullOrEmpty(TagText) ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility TagVisibility =>
+            !string.IsNullOrEmpty(TagText) && CalendarMeetingHelper.TryParseAllowedMeetingUri(MeetingUrl, out _)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
+    public class ShelfCardItem : INotifyPropertyChanged
+    {
+        public bool IsAddTile { get; private set; }
+        public string FilePath { get; private set; } = string.Empty;
+        public string FileName { get; private set; } = string.Empty;
+        public string ExtensionLabel { get; private set; } = "FILE";
+        public string ToolTipText { get; private set; } = string.Empty;
+        public string OpenAutomationName { get; private set; } = string.Empty;
+        public string RemoveAutomationName { get; private set; } = string.Empty;
+
+        private BitmapImage _thumbnail;
+        public BitmapImage Thumbnail
+        {
+            get => _thumbnail;
+            set
+            {
+                if (!ReferenceEquals(_thumbnail, value))
+                {
+                    _thumbnail = value;
+                    Notify(nameof(Thumbnail));
+                }
+            }
+        }
+
+        public static ShelfCardItem CreateFile(string path)
+        {
+            string fileName = Path.GetFileName(path);
+            string ext = Path.GetExtension(path)?.TrimStart('.').ToUpperInvariant();
+            if (string.IsNullOrEmpty(ext))
+            {
+                ext = "FILE";
+            }
+
+            return new ShelfCardItem
+            {
+                IsAddTile = false,
+                FilePath = path,
+                FileName = fileName,
+                ExtensionLabel = ext,
+                ToolTipText = $"{fileName}\nDrag out to copy anywhere • Click or press Enter to open",
+                OpenAutomationName = $"Open {fileName}",
+                RemoveAutomationName = $"Remove {fileName} from Shelf"
+            };
+        }
+
+        public static ShelfCardItem CreateAddTile()
+        {
+            return new ShelfCardItem
+            {
+                IsAddTile = true
+            };
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        private void Notify(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
+    }
+
+    public sealed class ShelfItemTemplateSelector : DataTemplateSelector
+    {
+        public DataTemplate FileCardTemplate { get; set; }
+        public DataTemplate AddTileTemplate { get; set; }
+
+        protected override DataTemplate SelectTemplateCore(object item)
+        {
+            return item is ShelfCardItem card && card.IsAddTile
+                ? AddTileTemplate
+                : FileCardTemplate;
+        }
+
+        protected override DataTemplate SelectTemplateCore(object item, DependencyObject container)
+            => SelectTemplateCore(item);
     }
 
     public class RelayCommand : System.Windows.Input.ICommand

@@ -558,7 +558,7 @@
                                                     <Rectangle Width="4" Height="18" Fill="{Binding ColorBrush}" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
                                                     <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                        <Button Loaded="DynamicButton_Loaded" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" Click="JoinMeeting_Click">
+                                                        <Button Loaded="DynamicButton_Loaded" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" ToolTipService.ToolTip="{Binding MeetingUrl}" Click="JoinMeeting_Click">
                                                             <StackPanel Orientation="Horizontal" Spacing="5">
                                                                 <FontIcon Glyph="&#xE714;" FontSize="11" Foreground="#38BDF8"/>
                                                                 <TextBlock Text="{Binding TagText}" Foreground="#38BDF8" FontSize="12" FontWeight="Bold"/>
@@ -772,6 +772,91 @@
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->
                         <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
+                            <StackPanel.Resources>
+                                <DataTemplate x:Key="ShelfFileCardTemplate">
+                                    <Grid CornerRadius="12"
+                                          Height="86"
+                                          CanDrag="True"
+                                          AllowDrop="True"
+                                          ToolTipService.ToolTip="{Binding ToolTipText}"
+                                          DragStarting="ShelfCard_DragStarting"
+                                          DropCompleted="ShelfCard_DropCompleted">
+                                        <Button Style="{StaticResource IslandCardButtonStyle}"
+                                                local:IslandStyling.SkipDepthStyling="True"
+                                                Background="#FF161320"
+                                                BorderBrush="#46EC4899"
+                                                BorderThickness="1"
+                                                CornerRadius="12"
+                                                Padding="0"
+                                                HorizontalAlignment="Stretch"
+                                                VerticalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch"
+                                                VerticalContentAlignment="Stretch"
+                                                AutomationProperties.Name="{Binding OpenAutomationName}"
+                                                Click="ShelfCard_Click">
+                                            <Grid CornerRadius="11">
+                                                <!-- Fallback file type badge behind thumbnail -->
+                                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="2">
+                                                    <FontIcon Glyph="&#xE8A5;" FontSize="22" Foreground="#EC4899"/>
+                                                    <TextBlock Text="{Binding ExtensionLabel}" FontSize="10" FontWeight="Bold" Foreground="#F472B6" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                                <Border Background="#CD0B0C10" VerticalAlignment="Bottom" Padding="6,3,6,3">
+                                                    <TextBlock Text="{Binding FileName}"
+                                                               Foreground="White"
+                                                               FontSize="10.5"
+                                                               FontWeight="Medium"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               MaxLines="1"/>
+                                                </Border>
+                                            </Grid>
+                                        </Button>
+                                        <Button Loaded="DynamicButton_Loaded"
+                                                Click="RemoveShelfItem_Click"
+                                                AutomationProperties.Name="{Binding RemoveAutomationName}"
+                                                Background="#DC141C2E"
+                                                BorderThickness="0"
+                                                CornerRadius="10"
+                                                Width="22"
+                                                Height="22"
+                                                Padding="0"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Top"
+                                                Margin="0,4,4,0">
+                                            <FontIcon Glyph="&#xE711;" FontSize="8" Foreground="#F87171"/>
+                                        </Button>
+                                    </Grid>
+                                </DataTemplate>
+
+                                <DataTemplate x:Key="ShelfAddTileTemplate">
+                                    <Button Style="{StaticResource IslandCardButtonStyle}"
+                                            local:IslandStyling.SkipDepthStyling="True"
+                                            Background="#FF16101C"
+                                            BorderBrush="#4BEC4899"
+                                            BorderThickness="1.5"
+                                            CornerRadius="12"
+                                            Height="86"
+                                            Padding="0"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Center"
+                                            VerticalContentAlignment="Center"
+                                            AllowDrop="True"
+                                            DragOver="Shelf_DragOver"
+                                            Drop="Shelf_Drop"
+                                            AutomationProperties.Name="Drop or add files to Shelf"
+                                            Click="AddFilesToShelf_Click">
+                                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
+                                            <FontIcon Glyph="&#xE710;" FontSize="18" Foreground="#EC4899"/>
+                                            <TextBlock Text="Drop / Add" FontSize="11.5" FontWeight="SemiBold" Foreground="#F472B6"/>
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+
+                                <local:ShelfItemTemplateSelector x:Key="ShelfItemTemplateSelector"
+                                                                 FileCardTemplate="{StaticResource ShelfFileCardTemplate}"
+                                                                 AddTileTemplate="{StaticResource ShelfAddTileTemplate}"/>
+                            </StackPanel.Resources>
+
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -788,7 +873,18 @@
                             </Grid>
 
                             <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                <Grid x:Name="ShelfItemsGrid" ColumnSpacing="8" RowSpacing="8"/>
+                                <ItemsRepeater x:Name="ShelfItemsRepeater"
+                                               ItemTemplate="{StaticResource ShelfItemTemplateSelector}"
+                                               ElementPrepared="ShelfItemsRepeater_ElementPrepared"
+                                               ElementClearing="ShelfItemsRepeater_ElementClearing">
+                                    <ItemsRepeater.Layout>
+                                        <UniformGridLayout MaximumRowsOrColumns="4"
+                                                           MinItemHeight="86"
+                                                           MinColumnSpacing="8"
+                                                           MinRowSpacing="8"
+                                                           ItemsStretch="Fill"/>
+                                    </ItemsRepeater.Layout>
+                                </ItemsRepeater>
                             </ScrollViewer>
                         </StackPanel>
 
