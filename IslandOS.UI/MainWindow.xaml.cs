@@ -5224,6 +5224,16 @@ namespace IslandOS.UI
             try
             {
                 loaded = await _jsonStore.ReadAsync<List<PersistedCalendarEvent>>(_calendarDataPath);
+                if (loaded != null)
+                {
+                    foreach (var ev in loaded)
+                    {
+                        if (ev != null)
+                        {
+                            ev.MeetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                        }
+                    }
+                }
             }
             catch { }
 
@@ -5286,14 +5296,15 @@ namespace IslandOS.UI
 
             foreach (var ev in _allCalendarEvents.Where(e => e.Date.Date == _selectedCalendarDate.Date).OrderBy(e => e.TimeText))
             {
-                string tag = ExtractMeetingPlatformTag(ev.Title, ev.MeetingUrl);
+                string meetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                string tag = ExtractMeetingPlatformTag(meetingUrl);
                 var c = palette[colorIdx++ % palette.Length];
                 dayEvents.Add(new CalendarEventItem
                 {
                     Id = ev.Id,
                     Title = ev.Title,
                     TimeText = string.IsNullOrWhiteSpace(ev.TimeText) ? "All day" : ev.TimeText,
-                    MeetingUrl = ev.MeetingUrl,
+                    MeetingUrl = meetingUrl,
                     TagText = tag,
                     ColorBrush = new SolidColorBrush(c)
                 });
@@ -5310,7 +5321,7 @@ namespace IslandOS.UI
                     {
                         string combined = $"{a.Subject} {a.Location} {a.Details}";
                         string url = ExtractUrl(combined);
-                        string tag = ExtractMeetingPlatformTag(combined, url);
+                        string tag = ExtractMeetingPlatformTag(url);
                         var c = palette[colorIdx++ % palette.Length];
                         dayEvents.Add(new CalendarEventItem
                         {
@@ -5345,21 +5356,12 @@ namespace IslandOS.UI
 
         private string ExtractUrl(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return "";
-            var m = Regex.Match(text, @"https?://[^\s]+", RegexOptions.IgnoreCase);
-            return m.Success ? m.Value : "";
+            return CalendarMeetingHelper.ExtractUrl(text);
         }
 
-        private string ExtractMeetingPlatformTag(string title, string url)
+        private string ExtractMeetingPlatformTag(string url)
         {
-            string combined = $"{title} {url}";
-            if (combined.Contains("zoom.us", StringComparison.OrdinalIgnoreCase) || combined.Contains("zoom", StringComparison.OrdinalIgnoreCase))
-                return "Zoom";
-            if (combined.Contains("meet.google", StringComparison.OrdinalIgnoreCase) || combined.Contains("meet", StringComparison.OrdinalIgnoreCase))
-                return "Meet";
-            if (combined.Contains("teams.microsoft", StringComparison.OrdinalIgnoreCase) || combined.Contains("teams", StringComparison.OrdinalIgnoreCase))
-                return "Teams";
-            return "";
+            return CalendarMeetingHelper.ExtractMeetingPlatformTag(url);
         }
 
         private void AddCalendarEvent_Click(object sender, RoutedEventArgs e)
@@ -5412,12 +5414,12 @@ namespace IslandOS.UI
 
         private async void JoinMeeting_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button b && b.Tag is string url && !string.IsNullOrWhiteSpace(url))
+            if (sender is Button b && b.Tag is string url &&
+                CalendarMeetingHelper.TryParseAllowedMeetingUri(url, out Uri uri))
             {
                 try
                 {
-                    if (Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
-                        await Launcher.LaunchUriAsync(uri);
+                    await Launcher.LaunchUriAsync(uri);
                 }
                 catch { }
             }
@@ -6347,7 +6349,10 @@ namespace IslandOS.UI
         public string MeetingUrl { get; set; }
         public SolidColorBrush ColorBrush { get; set; }
         public string TagText { get; set; }
-        public Visibility TagVisibility => string.IsNullOrEmpty(TagText) ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility TagVisibility =>
+            !string.IsNullOrEmpty(TagText) && CalendarMeetingHelper.TryParseAllowedMeetingUri(MeetingUrl, out _)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
     }
 
     public class RelayCommand : System.Windows.Input.ICommand
