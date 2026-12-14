@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:media="using:Microsoft.UI.Xaml.Media"
     xmlns:tb="using:H.NotifyIcon"
+    xmlns:local="using:IslandOS.UI"
     Title="IslandOS">
 
     <!-- The window is a fixed-size transparent canvas clipped by a window region.
@@ -805,6 +806,74 @@
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->
                         <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
+                            <StackPanel.Resources>
+                                <DataTemplate x:Key="ShelfFileCardTemplate">
+                                    <Border Background="#FF161320"
+                                            BorderBrush="#46EC4899"
+                                            BorderThickness="1"
+                                            CornerRadius="12"
+                                            Height="86"
+                                            CanDrag="True"
+                                            AllowDrop="True"
+                                            ToolTipService.ToolTip="{Binding ToolTipText}"
+                                            DragStarting="ShelfCard_DragStarting"
+                                            DropCompleted="ShelfCard_DropCompleted"
+                                            PointerPressed="ShelfCard_PointerPressed"
+                                            DoubleTapped="ShelfCard_DoubleTapped">
+                                        <Grid CornerRadius="11">
+                                            <!-- Fallback file type badge behind thumbnail -->
+                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="2">
+                                                <FontIcon Glyph="&#xE8A5;" FontSize="22" Foreground="#EC4899"/>
+                                                <TextBlock Text="{Binding ExtensionLabel}" FontSize="10" FontWeight="Bold" Foreground="#F472B6" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                            <Border Background="#CD0B0C10" VerticalAlignment="Bottom" Padding="6,3,6,3">
+                                                <TextBlock Text="{Binding FileName}"
+                                                           Foreground="White"
+                                                           FontSize="10.5"
+                                                           FontWeight="Medium"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           MaxLines="1"/>
+                                            </Border>
+                                            <Button Loaded="DynamicButton_Loaded"
+                                                    Click="RemoveShelfItem_Click"
+                                                    Background="#DC141C2E"
+                                                    BorderThickness="0"
+                                                    CornerRadius="10"
+                                                    Width="22"
+                                                    Height="22"
+                                                    Padding="0"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Top"
+                                                    Margin="0,4,4,0">
+                                                <FontIcon Glyph="&#xE711;" FontSize="8" Foreground="#F87171"/>
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+
+                                <DataTemplate x:Key="ShelfAddTileTemplate">
+                                    <Border Background="#FF16101C"
+                                            BorderBrush="#4BEC4899"
+                                            BorderThickness="1.5"
+                                            CornerRadius="12"
+                                            Height="86"
+                                            AllowDrop="True"
+                                            DragOver="Shelf_DragOver"
+                                            Drop="Shelf_Drop"
+                                            PointerPressed="ShelfAddTile_PointerPressed">
+                                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
+                                            <FontIcon Glyph="&#xE710;" FontSize="18" Foreground="#EC4899"/>
+                                            <TextBlock Text="Drop / Add" FontSize="11.5" FontWeight="SemiBold" Foreground="#F472B6"/>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+
+                                <local:ShelfItemTemplateSelector x:Key="ShelfItemTemplateSelector"
+                                                                 FileCardTemplate="{StaticResource ShelfFileCardTemplate}"
+                                                                 AddTileTemplate="{StaticResource ShelfAddTileTemplate}"/>
+                            </StackPanel.Resources>
+
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -821,7 +890,18 @@
                             </Grid>
 
                             <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                <Grid x:Name="ShelfItemsGrid" ColumnSpacing="8" RowSpacing="8"/>
+                                <ItemsRepeater x:Name="ShelfItemsRepeater"
+                                               ItemTemplate="{StaticResource ShelfItemTemplateSelector}"
+                                               ElementPrepared="ShelfItemsRepeater_ElementPrepared"
+                                               ElementClearing="ShelfItemsRepeater_ElementClearing">
+                                    <ItemsRepeater.Layout>
+                                        <UniformGridLayout MaximumRowsOrColumns="4"
+                                                           MinItemHeight="86"
+                                                           MinColumnSpacing="8"
+                                                           MinRowSpacing="8"
+                                                           ItemsStretch="Fill"/>
+                                    </ItemsRepeater.Layout>
+                                </ItemsRepeater>
                             </ScrollViewer>
                         </StackPanel>
 
