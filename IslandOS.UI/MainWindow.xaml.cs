@@ -167,6 +167,33 @@ namespace IslandOS.UI
         private int _latestCpuPercent = 0;
         private long _lastHighRamAlertTick = 0;
 
+        // Cached idle-control state for dirty checks
+        private string _lastCollapsedTimeText;
+        private int _lastMetricsSlideRamPercent = -1;
+        private int _lastMetricsSlideRamBand = -1;
+
+        // Cached UI-thread SolidColorBrush instances (initialized on UI thread in constructor)
+        private SolidColorBrush _brushRamCritical;
+        private SolidColorBrush _brushRamWarning;
+        private SolidColorBrush _brushRamNormal;
+        private SolidColorBrush _brushRamCriticalBorderWarn;
+        private SolidColorBrush _brushRamCriticalBorderNormal;
+        private SolidColorBrush _brushRamWarningBorder;
+        private SolidColorBrush _brushRamNormalBorder;
+        private SolidColorBrush _brushMetricsNormal;
+        private SolidColorBrush _brushCollapsedRamBgCritical;
+        private SolidColorBrush _brushCollapsedRamBgWarning;
+        private SolidColorBrush _brushCollapsedRamTextCritical;
+        private SolidColorBrush _brushCollapsedRamTextWarning;
+        private SolidColorBrush _brushStatusConnectedGreen;
+        private SolidColorBrush _brushStatusInactive;
+        private SolidColorBrush _brushSkyBlue;
+        private SolidColorBrush _brushBluetoothActive;
+        private SolidColorBrush _brushMicMutedText;
+        private SolidColorBrush _brushMicOnText;
+        private SolidColorBrush _brushBatteryCharging;
+        private SolidColorBrush _brushBatteryLow;
+
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private bool _isExpanded = false;
@@ -202,6 +229,12 @@ namespace IslandOS.UI
         private int _batteryAlertVersion = 0;
         private Windows.System.Power.BatteryStatus _lastBatteryStatus;
         private int _lastBatteryPercent = -1;
+        private bool _batteryVisualsInitialized = false;
+        private int _lastRenderedBatteryPercent = -1;
+        private Windows.System.Power.BatteryStatus _lastRenderedBatteryStatus;
+
+        private bool IsMediaPanelVisible => !_isHidden && _isExpanded && _activeTab == "Media";
+        private bool IsTasksPanelVisible => !_isHidden && _isExpanded && _activeTab == "Tasks";
 
         // Media State
         private GlobalSystemMediaTransportControlsSessionManager _smtcManager;
@@ -407,6 +440,7 @@ namespace IslandOS.UI
             try
             {
                 this.InitializeComponent();
+                InitializeCachedBrushes();
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 this.Closed += MainWindow_Closed;
@@ -486,7 +520,7 @@ namespace IslandOS.UI
                 }
                 _currentIdleSlide = TimeSlide;
 
-                CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+                UpdateCollapsedTimeText();
                 UpdateCollapsedState();
 
                 StartAudioWaveform();
@@ -499,12 +533,48 @@ namespace IslandOS.UI
             }
         }
 
+        private void InitializeCachedBrushes()
+        {
+            _brushRamCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 248, 113, 113));
+            _brushRamWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 251, 191, 36));
+            _brushRamNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 168, 85, 247));
+            _brushRamCriticalBorderWarn = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 248, 113, 113));
+            _brushRamCriticalBorderNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 248, 113, 113));
+            _brushRamWarningBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 251, 191, 36));
+            _brushRamNormalBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 168, 85, 247));
+            _brushMetricsNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 211, 238));
+            _brushCollapsedRamBgCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(70, 239, 68, 68));
+            _brushCollapsedRamBgWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(60, 245, 158, 11));
+            _brushCollapsedRamTextCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 254, 202, 202));
+            _brushCollapsedRamTextWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 253, 230, 138));
+            _brushStatusConnectedGreen = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 52, 211, 153));
+            _brushStatusInactive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+            _brushSkyBlue = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+            _brushBluetoothActive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 129, 140, 248));
+            _brushMicMutedText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 252, 165, 165));
+            _brushMicOnText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 226, 232, 240));
+            _brushBatteryCharging = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
+            _brushBatteryLow = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+
+            TaskItem.InitializeCachedBrushes();
+        }
+
+        private void UpdateCollapsedTimeText()
+        {
+            string nowText = DateTime.Now.ToString("HH:mm");
+            if (!string.Equals(nowText, _lastCollapsedTimeText, StringComparison.Ordinal))
+            {
+                _lastCollapsedTimeText = nowText;
+                CollapsedTimeText.Text = nowText;
+            }
+        }
+
         // ====================================================================
         // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (PITCH BLACK, BORDERLESS)
         // ====================================================================
         private void UpdateCollapsedState()
         {
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            UpdateCollapsedTimeText();
 
             int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
             CollapsedTaskIndicator.Visibility = pendingTasks > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -527,15 +597,9 @@ namespace IslandOS.UI
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
                 bool critical = _latestRamPercent >= 90;
-                CollapsedRamIndicator.Background = critical
-                    ? GetCachedBrush(70, 239, 68, 68)
-                    : GetCachedBrush(60, 245, 158, 11);
-                CollapsedRamIcon.Foreground = critical
-                    ? GetCachedBrush(255, 248, 113, 113)
-                    : GetCachedBrush(255, 251, 191, 36);
-                CollapsedRamText.Foreground = critical
-                    ? GetCachedBrush(255, 254, 202, 202)
-                    : GetCachedBrush(255, 253, 230, 138);
+                CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
+                CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
+                CollapsedRamText.Foreground = critical ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
             }
             else
             {
@@ -2517,13 +2581,26 @@ namespace IslandOS.UI
                 }
             }
 
-            if (tag == "Calendar")
+            if (tag == "Media")
+            {
+                if (_isExpanded && _currentSession != null)
+                {
+                    UpdateTimeline(_currentSession);
+                }
+            }
+            else if (tag == "Calendar")
             {
                 RefreshCalendarUI();
             }
-            else if (tag == "Media" && _isExpanded && _currentSession != null)
+            else if (tag == "Tasks")
             {
-                UpdateTimeline(_currentSession);
+                if (_isExpanded)
+                {
+                    foreach (var task in _tasksList)
+                    {
+                        task.RefreshRelativeTime();
+                    }
+                }
             }
             else if (tag == "System" && _isExpanded)
             {
@@ -3048,15 +3125,19 @@ namespace IslandOS.UI
         {
             _latestRamPercent = ram.RamPercent;
 
-            // Update Idle Carousel Metrics Slide
+            // Update Idle Carousel Metrics Slide (only when RAM % or severity band changes)
             if (MetricsSlideText != null)
             {
-                MetricsSlideText.Text = $"RAM {ram.RamPercent}%";
-                MetricsSlideIcon.Foreground = ram.RamPercent >= 90
-                    ? GetCachedBrush(255, 248, 113, 113)
-                    : (ram.RamPercent >= _ramAlertThreshold
-                        ? GetCachedBrush(255, 251, 191, 36)
-                        : GetCachedBrush(255, 34, 211, 238));
+                int ramBand = ram.RamPercent >= 90 ? 2 : (ram.RamPercent >= _ramAlertThreshold ? 1 : 0);
+                if (ram.RamPercent != _lastMetricsSlideRamPercent || ramBand != _lastMetricsSlideRamBand)
+                {
+                    _lastMetricsSlideRamPercent = ram.RamPercent;
+                    _lastMetricsSlideRamBand = ramBand;
+                    MetricsSlideText.Text = $"RAM {ram.RamPercent}%";
+                    MetricsSlideIcon.Foreground = ramBand == 2
+                        ? _brushRamCritical
+                        : (ramBand == 1 ? _brushRamWarning : _brushMetricsNormal);
+                }
             }
 
             // High RAM Detection & Collapsed Alert
@@ -3112,13 +3193,15 @@ namespace IslandOS.UI
 
                 bool ramCrit = snap.RamPercent >= 90;
                 bool ramWarn = snap.RamPercent >= _ramAlertThreshold;
-                byte r = ramCrit ? (byte)248 : (ramWarn ? (byte)251 : (byte)168);
-                byte g = ramCrit ? (byte)113 : (ramWarn ? (byte)191 : (byte)85);
-                byte b = ramCrit ? (byte)113 : (ramWarn ? (byte)36 : (byte)247);
-                var ramBrush = GetCachedBrush(255, r, g, b);
+                SolidColorBrush ramBrush = ramCrit
+                    ? _brushRamCritical
+                    : (ramWarn ? _brushRamWarning : _brushRamNormal);
+                SolidColorBrush ramBorderBrush = ramCrit
+                    ? (ramWarn ? _brushRamCriticalBorderWarn : _brushRamCriticalBorderNormal)
+                    : (ramWarn ? _brushRamWarningBorder : _brushRamNormalBorder);
                 SysRamBar.Foreground = ramBrush;
                 SysRamIcon.Foreground = ramBrush;
-                SysRamCard.BorderBrush = GetCachedBrush(ramWarn ? (byte)110 : (byte)38, r, g, b);
+                SysRamCard.BorderBrush = ramBorderBrush;
 
                 SysNetDownText.Text = $"↓ {SystemMetricsCollector.FormatSpeed(snap.NetDownBytesPerSec)}";
                 SysNetUpText.Text = $"↑ {SystemMetricsCollector.FormatSpeed(snap.NetUpBytesPerSec)}";
@@ -3127,16 +3210,12 @@ namespace IslandOS.UI
                 SysWifiStatusText.Text = snap.IsWifiConnected
                     ? (string.IsNullOrWhiteSpace(_lastWifiSsid) ? "Wi-Fi On" : _lastWifiSsid)
                     : "Wi-Fi Off";
-                SysWifiIcon.Foreground = snap.IsWifiConnected
-                    ? GetCachedBrush(255, 52, 211, 153)
-                    : GetCachedBrush(255, 100, 116, 139);
+                SysWifiIcon.Foreground = snap.IsWifiConnected ? _brushStatusConnectedGreen : _brushStatusInactive;
 
                 SysEthernetStatusText.Text = snap.IsEthernetConnected
                     ? (snap.EthernetSpeedMbps > 0 ? $"Eth {snap.EthernetSpeedMbps}M" : "Ethernet On")
                     : "Ethernet Off";
-                SysEthIcon.Foreground = snap.IsEthernetConnected
-                    ? GetCachedBrush(255, 56, 189, 248)
-                    : GetCachedBrush(255, 100, 116, 139);
+                SysEthIcon.Foreground = snap.IsEthernetConnected ? _brushSkyBlue : _brushStatusInactive;
             }
 
             _wasEthernetConnected = snap.IsEthernetConnected;
@@ -3199,16 +3278,12 @@ namespace IslandOS.UI
             if (SysMicMuteIcon != null)
             {
                 SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
-                SysMicMuteIcon.Foreground = isMuted
-                    ? GetCachedBrush(255, 248, 113, 113)
-                    : GetCachedBrush(255, 52, 211, 153);
+                SysMicMuteIcon.Foreground = isMuted ? _brushRamCritical : _brushStatusConnectedGreen;
             }
             if (SysMicMuteText != null)
             {
                 SysMicMuteText.Text = isMuted ? "Mic Muted" : "Mic On";
-                SysMicMuteText.Foreground = isMuted
-                    ? GetCachedBrush(255, 252, 165, 165)
-                    : GetCachedBrush(255, 226, 232, 240);
+                SysMicMuteText.Foreground = isMuted ? _brushMicMutedText : _brushMicOnText;
             }
         }
 
@@ -3371,8 +3446,9 @@ namespace IslandOS.UI
                 return;
             }
 
-            CollapsedTimeText.Text = DateTime.Now.ToString("HH:mm");
+            UpdateCollapsedTimeText();
 
+            bool refreshTaskTimes = IsTasksPanelVisible;
             string nowTimeStr = DateTime.Now.ToString("h:mm tt");
             foreach (var task in _tasksList)
             {
@@ -3385,7 +3461,10 @@ namespace IslandOS.UI
                         ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
                     }
                 }
-                task.RefreshRelativeTime();
+                if (refreshTaskTimes)
+                {
+                    task.RefreshRelativeTime();
+                }
             }
 
             ScheduleNextMinuteClockTick();
@@ -3526,10 +3605,16 @@ namespace IslandOS.UI
             {
                 session.MediaPropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
                 session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
-                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateTimeline(s); });
+                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (s == _currentSession && IsMediaPanelVisible) UpdateTimeline(s);
+                });
             }
             UpdateMedia(session);
-            UpdateTimeline(session);
+            if (IsMediaPanelVisible)
+            {
+                UpdateTimeline(session);
+            }
         }
 
         private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
@@ -4227,6 +4312,15 @@ namespace IslandOS.UI
                 int charge = (rawCharge < 0 || rawCharge > 100) ? 100 : rawCharge;
                 var status = Windows.System.Power.PowerManager.BatteryStatus;
 
+                if (_batteryVisualsInitialized && charge == _lastRenderedBatteryPercent && status == _lastRenderedBatteryStatus)
+                {
+                    return;
+                }
+
+                _batteryVisualsInitialized = true;
+                _lastRenderedBatteryPercent = charge;
+                _lastRenderedBatteryStatus = status;
+
                 BatteryText.Text = $"{charge}%";
                 BatterySlideText.Text = $"{charge}%";
 
@@ -4235,30 +4329,27 @@ namespace IslandOS.UI
                     BatteryStateLabel.Text = "Charging";
                     BatteryIcon.Glyph = "\uE83E";
                     BatterySlideIcon.Glyph = "\uE83E";
-                    var green = GetCachedBrush(255, 16, 185, 129);
-                    BatteryIcon.Foreground = green;
-                    BatteryText.Foreground = green;
-                    BatterySlideIcon.Foreground = green;
+                    BatteryIcon.Foreground = _brushBatteryCharging;
+                    BatteryText.Foreground = _brushBatteryCharging;
+                    BatterySlideIcon.Foreground = _brushBatteryCharging;
                 }
                 else if (charge <= 20)
                 {
                     BatteryStateLabel.Text = "Low Battery";
                     BatteryIcon.Glyph = "\uE850";
                     BatterySlideIcon.Glyph = "\uE850";
-                    var orange = GetCachedBrush(255, 245, 158, 11);
-                    BatteryIcon.Foreground = orange;
-                    BatteryText.Foreground = orange;
-                    BatterySlideIcon.Foreground = orange;
+                    BatteryIcon.Foreground = _brushBatteryLow;
+                    BatteryText.Foreground = _brushBatteryLow;
+                    BatterySlideIcon.Foreground = _brushBatteryLow;
                 }
                 else
                 {
                     BatteryStateLabel.Text = "Battery";
                     BatteryIcon.Glyph = "\uE83F";
                     BatterySlideIcon.Glyph = "\uE83F";
-                    var sky = GetCachedBrush(255, 56, 189, 248);
-                    BatteryIcon.Foreground = sky;
-                    BatteryText.Foreground = sky;
-                    BatterySlideIcon.Foreground = sky;
+                    BatteryIcon.Foreground = _brushSkyBlue;
+                    BatteryText.Foreground = _brushSkyBlue;
+                    BatterySlideIcon.Foreground = _brushSkyBlue;
                 }
             }
             catch { }
@@ -5033,7 +5124,17 @@ namespace IslandOS.UI
                 if (File.Exists(_calendarDataPath))
                 {
                     var loaded = JsonSerializer.Deserialize<List<PersistedCalendarEvent>>(File.ReadAllText(_calendarDataPath));
-                    if (loaded != null) _allCalendarEvents = loaded;
+                    if (loaded != null)
+                    {
+                        foreach (var ev in loaded)
+                        {
+                            if (ev != null)
+                            {
+                                ev.MeetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                            }
+                        }
+                        _allCalendarEvents = loaded;
+                    }
                 }
             }
             catch { }
@@ -5066,14 +5167,15 @@ namespace IslandOS.UI
 
             foreach (var ev in _allCalendarEvents.Where(e => e.Date.Date == _selectedCalendarDate.Date).OrderBy(e => e.TimeText))
             {
-                string tag = ExtractMeetingPlatformTag(ev.Title, ev.MeetingUrl);
+                string meetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                string tag = ExtractMeetingPlatformTag(meetingUrl);
                 var c = palette[colorIdx++ % palette.Length];
                 dayEvents.Add(new CalendarEventItem
                 {
                     Id = ev.Id,
                     Title = ev.Title,
                     TimeText = string.IsNullOrWhiteSpace(ev.TimeText) ? "All day" : ev.TimeText,
-                    MeetingUrl = ev.MeetingUrl,
+                    MeetingUrl = meetingUrl,
                     TagText = tag,
                     ColorBrush = new SolidColorBrush(c)
                 });
@@ -5090,7 +5192,7 @@ namespace IslandOS.UI
                     {
                         string combined = $"{a.Subject} {a.Location} {a.Details}";
                         string url = ExtractUrl(combined);
-                        string tag = ExtractMeetingPlatformTag(combined, url);
+                        string tag = ExtractMeetingPlatformTag(url);
                         var c = palette[colorIdx++ % palette.Length];
                         dayEvents.Add(new CalendarEventItem
                         {
@@ -5125,21 +5227,12 @@ namespace IslandOS.UI
 
         private string ExtractUrl(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return "";
-            var m = Regex.Match(text, @"https?://[^\s]+", RegexOptions.IgnoreCase);
-            return m.Success ? m.Value : "";
+            return CalendarMeetingHelper.ExtractUrl(text);
         }
 
-        private string ExtractMeetingPlatformTag(string title, string url)
+        private string ExtractMeetingPlatformTag(string url)
         {
-            string combined = $"{title} {url}";
-            if (combined.Contains("zoom.us", StringComparison.OrdinalIgnoreCase) || combined.Contains("zoom", StringComparison.OrdinalIgnoreCase))
-                return "Zoom";
-            if (combined.Contains("meet.google", StringComparison.OrdinalIgnoreCase) || combined.Contains("meet", StringComparison.OrdinalIgnoreCase))
-                return "Meet";
-            if (combined.Contains("teams.microsoft", StringComparison.OrdinalIgnoreCase) || combined.Contains("teams", StringComparison.OrdinalIgnoreCase))
-                return "Teams";
-            return "";
+            return CalendarMeetingHelper.ExtractMeetingPlatformTag(url);
         }
 
         private void AddCalendarEvent_Click(object sender, RoutedEventArgs e)
@@ -5192,12 +5285,12 @@ namespace IslandOS.UI
 
         private async void JoinMeeting_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button b && b.Tag is string url && !string.IsNullOrWhiteSpace(url))
+            if (sender is Button b && b.Tag is string url &&
+                CalendarMeetingHelper.TryParseAllowedMeetingUri(url, out Uri uri))
             {
                 try
                 {
-                    if (Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
-                        await Launcher.LaunchUriAsync(uri);
+                    await Launcher.LaunchUriAsync(uri);
                 }
                 catch { }
             }
@@ -5936,60 +6029,6 @@ namespace IslandOS.UI
         public bool Notified { get; set; }
     }
 
-    public class TaskItem : INotifyPropertyChanged
-    {
-        public string Id { get; set; } = Guid.NewGuid().ToString();
-
-        private string _title;
-        public string Title
-        {
-            get => _title;
-            set { _title = value; Notify(nameof(Title)); }
-        }
-
-        public string DueTimeText { get; set; }
-        public DateTime CreatedAt { get; set; } = DateTime.Now;
-        public bool Notified { get; set; }
-
-        public string DisplayTime
-        {
-            get
-            {
-                if (!string.IsNullOrWhiteSpace(DueTimeText)) return DueTimeText;
-                TimeSpan age = DateTime.Now - CreatedAt;
-                if (age.TotalMinutes < 1) return "now";
-                if (age.TotalHours < 1) return $"{(int)age.TotalMinutes}m";
-                if (age.TotalDays < 1) return $"{(int)age.TotalHours}h";
-                return $"{(int)age.TotalDays}d";
-            }
-        }
-
-        private bool _isCompleted;
-        public bool IsCompleted
-        {
-            get => _isCompleted;
-            set
-            {
-                _isCompleted = value;
-                Notify(nameof(IsCompleted));
-                Notify(nameof(StrikethroughVisibility));
-                Notify(nameof(IncompleteVisibility));
-                Notify(nameof(TitleBrush));
-            }
-        }
-
-        public Visibility StrikethroughVisibility => _isCompleted ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility IncompleteVisibility => _isCompleted ? Visibility.Collapsed : Visibility.Visible;
-        public SolidColorBrush TitleBrush => _isCompleted
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139))
-            : new SolidColorBrush(Microsoft.UI.Colors.White);
-
-        public void RefreshRelativeTime() => Notify(nameof(DisplayTime));
-
-        public event PropertyChangedEventHandler PropertyChanged;
-        private void Notify(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
-    }
-
     public class PersistedClipboardItem
     {
         public string Id { get; set; }
@@ -6157,7 +6196,10 @@ namespace IslandOS.UI
         public string MeetingUrl { get; set; }
         public SolidColorBrush ColorBrush { get; set; }
         public string TagText { get; set; }
-        public Visibility TagVisibility => string.IsNullOrEmpty(TagText) ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility TagVisibility =>
+            !string.IsNullOrEmpty(TagText) && CalendarMeetingHelper.TryParseAllowedMeetingUri(MeetingUrl, out _)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
     }
 
     public class RelayCommand : System.Windows.Input.ICommand
