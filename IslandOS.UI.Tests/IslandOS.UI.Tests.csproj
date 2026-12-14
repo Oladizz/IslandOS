@@ -1,11 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\WaveformVisibilitySelector.cs" Link="WaveformVisibilitySelector.cs" />
   </ItemGroup>
 
