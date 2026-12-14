@@ -1,12 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <DefineConstants>$(DefineConstants);ISLANDOS_NO_WINRT</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
   </ItemGroup>
 
