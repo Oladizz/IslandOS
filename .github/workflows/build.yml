@@ -23,6 +23,13 @@ jobs:
       with:
         dotnet-version: '8.0.x'
 
+    - name: Run Unit Tests
+      run: |
+        dotnet test IslandOS.Tests/IslandOS.Tests.csproj --configuration Release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet test IslandOS.UI.Tests/IslandOS.UI.Tests.csproj --configuration Release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@stable
       with:

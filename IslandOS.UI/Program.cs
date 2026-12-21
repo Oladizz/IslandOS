@@ -15,6 +15,23 @@ namespace IslandOS.UI
         [STAThread]
         static void Main(string[] args)
         {
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0], DataGuardPipeProtocol.HelperFlag, StringComparison.Ordinal))
+            {
+                int exitCode;
+                try
+                {
+                    exitCode = DataGuardHelperHost.RunAsync(args).GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    exitCode = 1;
+                }
+
+                Environment.ExitCode = exitCode;
+                return;
+            }
+
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string logDir = Path.Combine(appData, "IslandOS");
             string logFile = Path.Combine(logDir, "islandos.log");
