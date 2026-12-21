@@ -7,6 +7,8 @@
 /IslandOS.UI/obj/
 /IslandOS.Tests/bin/
 /IslandOS.Tests/obj/
+/IslandOS.UI.Tests/bin/
+/IslandOS.UI.Tests/obj/
 .vs/
 *.user
 *.suo
