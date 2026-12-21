@@ -1,0 +1,926 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
+
+namespace IslandOS.UI
+{
+    /// <summary>
+    /// Coordinates Data Guard state from the non-elevated UI process: enumerates
+    /// running apps, launches the elevated helper via UAC on demand, and syncs
+    /// allowlist updates over the private named pipe.
+    /// </summary>
+    public sealed class DataGuardController : IDisposable
+    {
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
+        private const uint PIPE_CLIENT_READ_WRITE_SYNC_ACCESS = 0x0012019Bu; // PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize (no CreateNewInstance 0x4)
+        private const uint OPEN_EXISTING = 3u;
+        private const uint FILE_FLAG_OVERLAPPED = 0x40000000u;
+        private const uint SECURITY_SQOS_PRESENT = 0x00100000u;
+        private const uint SECURITY_IDENTIFICATION = 0x00010000u;
+        private const int ERROR_FILE_NOT_FOUND = 2;
+        private const int ERROR_PIPE_BUSY = 231;
+        private const int ERROR_CANCELLED = 1223;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+        private const int InitialPathBufferChars = 1024;
+        private const int MaxPathBufferChars = 32768;
+
+        private static readonly TimeSpan PipeConnectTimeout = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+
+        private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
+        private readonly object _stateLock = new object();
+
+        private DataGuardStatus _status = new DataGuardStatus();
+        private Process _helperProcess;
+        private NamedPipeClientStream _pipeClient;
+        private int _disposed;
+
+        public event Action<DataGuardStatus> StatusChanged;
+
+        public DataGuardStatus CurrentStatus
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    return CloneStatus(_status);
+                }
+            }
+        }
+
+        public List<DataGuardAppEntry> RefreshApps(IEnumerable<DataGuardSavedApp> savedApps)
+        {
+            List<RunningAppProcessInfo> runningProcesses = new List<RunningAppProcessInfo>();
+
+            if (OperatingSystem.IsWindows())
+            {
+                Process[] processes;
+                try
+                {
+                    processes = Process.GetProcesses();
+                }
+                catch
+                {
+                    processes = Array.Empty<Process>();
+                }
+
+                for (int i = 0; i < processes.Length; i++)
+                {
+                    Process proc = processes[i];
+                    try
+                    {
+                        int pid = proc.Id;
+                        if (pid <= 4)
+                        {
+                            continue;
+                        }
+
+                        string exePath = TryGetProcessImagePath(pid);
+                        if (string.IsNullOrWhiteSpace(exePath))
+                        {
+                            continue;
+                        }
+
+                        string description = "";
+                        try
+                        {
+                            FileVersionInfo versionInfo = FileVersionInfo.GetVersionInfo(exePath);
+                            description = versionInfo.FileDescription ?? "";
+                        }
+                        catch
+                        {
+                        }
+
+                        string procName = "";
+                        try
+                        {
+                            procName = proc.ProcessName ?? "";
+                        }
+                        catch
+                        {
+                        }
+
+                        runningProcesses.Add(new RunningAppProcessInfo
+                        {
+                            ProcessId = pid,
+                            ProcessName = procName,
+                            ExecutablePath = exePath,
+                            FileDescription = description
+                        });
+                    }
+                    catch
+                    {
+                        // Skip exited or protected processes cleanly.
+                    }
+                    finally
+                    {
+                        proc.Dispose();
+                    }
+                }
+            }
+
+            return DataGuardAppResolver.BuildAppList(savedApps, runningProcesses);
+        }
+
+        public async Task<bool> EnableAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                SetStatus(false, false, false, 0, 0, "Data Guard is only supported on Windows.", "Unsupported platform.");
+                return false;
+            }
+
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
+                if (IsHelperConnectedLocked())
+                {
+                    return await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
+                }
+
+                CleanupConnectionLocked(killHelper: true);
+
+                string exePath = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exePath))
+                {
+                    SetStatus(false, false, false, 0, 0, "Off \u2014 could not locate IslandOS.exe.", "Environment.ProcessPath was empty.");
+                    return false;
+                }
+
+                string userSid = GetCurrentUserSid();
+                if (!IsSafeSidArgument(userSid))
+                {
+                    SetStatus(false, false, false, 0, 0, "Off \u2014 could not determine current user identity.", "Invalid Windows user SID.");
+                    return false;
+                }
+
+                string pipeName = DataGuardPipeProtocol.GeneratePipeName();
+                string arguments = string.Concat(
+                    DataGuardPipeProtocol.HelperFlag,
+                    " --pipe ", pipeName,
+                    " --parent-pid ", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    " --user-sid ", userSid);
+
+                SetStatus(false, false, true, 0, 0, "Waiting for administrator approval...", "");
+
+                Process helperProcess;
+                try
+                {
+                    ProcessStartInfo startInfo = new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        Arguments = arguments,
+                        UseShellExecute = true,
+                        Verb = "runas",
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+
+                    helperProcess = Process.Start(startInfo);
+                }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == ERROR_CANCELLED)
+                {
+                    SetStatus(false, false, false, 0, 0, "Off \u2014 administrator approval was canceled.", "");
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    SetStatus(false, false, false, 0, 0, "Off \u2014 could not start Data Guard helper.", ex.Message);
+                    return false;
+                }
+
+                if (helperProcess == null)
+                {
+                    SetStatus(false, false, false, 0, 0, "Off \u2014 could not start Data Guard helper.", "Process.Start returned null.");
+                    return false;
+                }
+
+                lock (_stateLock)
+                {
+                    _helperProcess = helperProcess;
+                    _pipeClient = null;
+                }
+
+                EventHandler exitHandler = null;
+                NamedPipeClientStream pipeClient = null;
+                try
+                {
+                    using CancellationTokenSource connectCts = new CancellationTokenSource(PipeConnectTimeout);
+                    exitHandler = (_, _) =>
+                    {
+                        try
+                        {
+                            connectCts.Cancel();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    };
+                    try
+                    {
+                        helperProcess.EnableRaisingEvents = true;
+                        helperProcess.Exited += exitHandler;
+                    }
+                    catch
+                    {
+                    }
+
+                    if (helperProcess.HasExited)
+                    {
+                        CleanupConnectionLocked(killHelper: false);
+                        SetStatus(false, false, false, 0, 0, "Off \u2014 Data Guard helper exited before connecting.", "Helper exited early.");
+                        return false;
+                    }
+
+                    pipeClient = await OpenPipeClientAsync(pipeName, connectCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    pipeClient?.Dispose();
+                    CleanupConnectionLocked(killHelper: true);
+                    string error = ex is OperationCanceledException
+                        ? "Timed out waiting for Data Guard helper to connect."
+                        : ex.Message;
+                    SetStatus(false, false, false, 0, 0, "Off \u2014 could not connect to Data Guard helper.", error);
+                    return false;
+                }
+                finally
+                {
+                    if (exitHandler != null)
+                    {
+                        try
+                        {
+                            helperProcess.Exited -= exitHandler;
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+
+                lock (_stateLock)
+                {
+                    _pipeClient = pipeClient;
+                }
+
+                SetStatus(false, true, true, 0, 0, "Applying Data Guard rules...", "");
+                bool synced = await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
+                if (!synced)
+                {
+                    CleanupConnectionLocked(killHelper: true);
+                    DataGuardStatus failedStatus = CurrentStatus;
+                    if (failedStatus.IsEnabled || failedStatus.IsHelperRunning || failedStatus.IsBusy)
+                    {
+                        string lastError = failedStatus.LastError;
+                        string message = !string.IsNullOrWhiteSpace(failedStatus.Message) && failedStatus.Message.StartsWith("Off ", StringComparison.Ordinal)
+                            ? failedStatus.Message
+                            : (string.IsNullOrWhiteSpace(lastError)
+                                ? "Off \u2014 failed to apply Data Guard rules."
+                                : $"Off \u2014 {lastError}");
+                        SetStatus(false, false, false, 0, 0, message, lastError);
+                    }
+                }
+
+                return synced;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public async Task SyncAllowedAppsAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                if (!IsHelperConnectedLocked())
+                {
+                    bool wasEnabled;
+                    lock (_stateLock)
+                    {
+                        wasEnabled = _status.IsEnabled || _status.IsHelperRunning;
+                    }
+
+                    CleanupConnectionLocked(killHelper: true);
+                    if (wasEnabled)
+                    {
+                        SetStatus(
+                            false,
+                            false,
+                            false,
+                            0,
+                            0,
+                            "Off \u2014 Data Guard helper stopped. All apps can use data.",
+                            "Helper connection closed.");
+                    }
+
+                    return;
+                }
+
+                await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public async Task DisableAsync()
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await StopLockedAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            bool acquired = false;
+            try
+            {
+                acquired = _gate.Wait(StopTimeout);
+                StopHelperSynchronously();
+            }
+            catch
+            {
+            }
+            finally
+            {
+                if (acquired)
+                {
+                    _gate.Release();
+                    _gate.Dispose();
+                }
+            }
+        }
+
+        private async Task<bool> SendSyncLockedAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials)
+        {
+            NamedPipeClientStream pipe;
+            lock (_stateLock)
+            {
+                pipe = _pipeClient;
+            }
+
+            if (pipe == null || !pipe.IsConnected)
+            {
+                CleanupConnectionLocked(killHelper: true);
+                SetStatus(
+                    false,
+                    false,
+                    false,
+                    0,
+                    0,
+                    "Off \u2014 Data Guard helper disconnected. All apps can use data.",
+                    "Pipe disconnected.");
+                return false;
+            }
+
+            List<DataGuardAppEntry> entryList = apps != null
+                ? new List<DataGuardAppEntry>(apps)
+                : new List<DataGuardAppEntry>();
+
+            int allowedAppCount = CountAllowedApps(entryList);
+            List<string> allowedPaths = DataGuardAppResolver.CollectAllowedExecutablePaths(entryList);
+
+            DataGuardCommand command = new DataGuardCommand
+            {
+                Command = "sync",
+                AllowedExecutablePaths = allowedPaths,
+                AllowEssentials = allowEssentials
+            };
+
+            try
+            {
+                using CancellationTokenSource cts = new CancellationTokenSource(CommandTimeout);
+                await DataGuardPipeProtocol.WriteMessageAsync(pipe, command, cts.Token).ConfigureAwait(false);
+                DataGuardResponse response = await DataGuardPipeProtocol
+                    .ReadMessageAsync<DataGuardResponse>(pipe, cts.Token)
+                    .ConfigureAwait(false);
+
+                if (!response.Ok)
+                {
+                    string error = string.IsNullOrWhiteSpace(response.Error)
+                        ? "Helper rejected sync request."
+                        : response.Error;
+                    SetStatus(
+                        response.IsActive,
+                        true,
+                        false,
+                        response.IsActive ? allowedAppCount : 0,
+                        response.AllowedExecutableCount,
+                        response.IsActive
+                            ? $"On \u2014 update failed: {error}"
+                            : $"Off \u2014 {error}",
+                        error);
+                    return false;
+                }
+
+                string message = BuildActiveMessage(allowedAppCount, response.AllowedExecutableCount, response.SkippedPaths);
+                SetStatus(
+                    response.IsActive,
+                    true,
+                    false,
+                    allowedAppCount,
+                    response.AllowedExecutableCount,
+                    message,
+                    "");
+                return true;
+            }
+            catch (Exception ex) when (
+                ex is IOException ||
+                ex is EndOfStreamException ||
+                ex is OperationCanceledException ||
+                ex is ObjectDisposedException ||
+                ex is InvalidDataException)
+            {
+                CleanupConnectionLocked(killHelper: true);
+                SetStatus(
+                    false,
+                    false,
+                    false,
+                    0,
+                    0,
+                    "Off \u2014 Data Guard helper disconnected. All apps can use data.",
+                    ex.Message);
+                return false;
+            }
+        }
+
+        private async Task StopLockedAsync()
+        {
+            Process helper;
+            NamedPipeClientStream pipe;
+            lock (_stateLock)
+            {
+                helper = _helperProcess;
+                pipe = _pipeClient;
+            }
+
+            if (pipe != null && pipe.IsConnected)
+            {
+                try
+                {
+                    using CancellationTokenSource cts = new CancellationTokenSource(StopTimeout);
+                    await DataGuardPipeProtocol
+                        .WriteMessageAsync(pipe, new DataGuardCommand { Command = "stop" }, cts.Token)
+                        .ConfigureAwait(false);
+                    _ = await DataGuardPipeProtocol
+                        .ReadMessageAsync<DataGuardResponse>(pipe, cts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Closing pipe / stopping helper still triggers dynamic WFP cleanup.
+                }
+            }
+
+            DisposePipeOnly();
+
+            if (helper != null)
+            {
+                try
+                {
+                    if (!helper.HasExited)
+                    {
+                        using CancellationTokenSource waitCts = new CancellationTokenSource(StopTimeout);
+                        try
+                        {
+                            await helper.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            try
+                            {
+                                helper.Kill(entireProcessTree: false);
+                                helper.WaitForExit(1000);
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    lock (_stateLock)
+                    {
+                        if (ReferenceEquals(_helperProcess, helper))
+                        {
+                            _helperProcess = null;
+                        }
+                    }
+
+                    helper.Dispose();
+                }
+            }
+
+            SetStatus(false, false, false, 0, 0, "Off \u2014 all apps can use data.", "");
+        }
+
+        private void StopHelperSynchronously()
+        {
+            Process helper;
+            NamedPipeClientStream pipe;
+            lock (_stateLock)
+            {
+                helper = _helperProcess;
+                pipe = _pipeClient;
+            }
+
+            if (pipe != null && pipe.IsConnected)
+            {
+                try
+                {
+                    using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    DataGuardPipeProtocol
+                        .WriteMessageAsync(pipe, new DataGuardCommand { Command = "stop" }, cts.Token)
+                        .GetAwaiter()
+                        .GetResult();
+                }
+                catch
+                {
+                }
+            }
+
+            DisposePipeOnly();
+
+            if (helper != null)
+            {
+                try
+                {
+                    if (!helper.HasExited && !helper.WaitForExit(1000))
+                    {
+                        helper.Kill(entireProcessTree: false);
+                        helper.WaitForExit(1000);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    lock (_stateLock)
+                    {
+                        if (ReferenceEquals(_helperProcess, helper))
+                        {
+                            _helperProcess = null;
+                        }
+                    }
+
+                    helper.Dispose();
+                }
+            }
+        }
+
+        private bool IsHelperConnectedLocked()
+        {
+            lock (_stateLock)
+            {
+                if (_pipeClient == null || !_pipeClient.IsConnected || _helperProcess == null)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    return !_helperProcess.HasExited;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        private void DisposePipeOnly()
+        {
+            NamedPipeClientStream pipe;
+            lock (_stateLock)
+            {
+                pipe = _pipeClient;
+                _pipeClient = null;
+            }
+
+            pipe?.Dispose();
+        }
+
+        private void CleanupConnectionLocked(bool killHelper)
+        {
+            DisposePipeOnly();
+
+            Process helper;
+            lock (_stateLock)
+            {
+                helper = _helperProcess;
+                _helperProcess = null;
+            }
+
+            if (helper == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (killHelper && !helper.HasExited)
+                {
+                    helper.Kill(entireProcessTree: false);
+                    helper.WaitForExit(1000);
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                helper.Dispose();
+            }
+        }
+
+        private void SetStatus(
+            bool isEnabled,
+            bool isHelperRunning,
+            bool isBusy,
+            int allowedAppCount,
+            int allowedExecutableCount,
+            string message,
+            string lastError)
+        {
+            DataGuardStatus snapshot;
+            lock (_stateLock)
+            {
+                _status = new DataGuardStatus
+                {
+                    IsEnabled = isEnabled,
+                    IsHelperRunning = isHelperRunning,
+                    IsBusy = isBusy,
+                    AllowedAppCount = allowedAppCount,
+                    AllowedExecutableCount = allowedExecutableCount,
+                    Message = message ?? "",
+                    LastError = lastError ?? ""
+                };
+                snapshot = CloneStatus(_status);
+            }
+
+            StatusChanged?.Invoke(snapshot);
+        }
+
+        private static DataGuardStatus CloneStatus(DataGuardStatus source)
+        {
+            return new DataGuardStatus
+            {
+                IsEnabled = source.IsEnabled,
+                IsHelperRunning = source.IsHelperRunning,
+                IsBusy = source.IsBusy,
+                AllowedAppCount = source.AllowedAppCount,
+                AllowedExecutableCount = source.AllowedExecutableCount,
+                Message = source.Message,
+                LastError = source.LastError
+            };
+        }
+
+        private static int CountAllowedApps(List<DataGuardAppEntry> entries)
+        {
+            HashSet<string> keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                DataGuardAppEntry entry = entries[i];
+                if (entry == null || !entry.IsAllowed)
+                {
+                    continue;
+                }
+
+                string key = !string.IsNullOrWhiteSpace(entry.ExecutablePath)
+                    ? DataGuardAppResolver.NormalizePathKey(entry.ExecutablePath)
+                    : (entry.Id ?? "");
+                if (!string.IsNullOrEmpty(key))
+                {
+                    keys.Add(key);
+                }
+            }
+
+            return keys.Count;
+        }
+
+        private static string BuildActiveMessage(int allowedAppCount, int allowedExecutableCount, List<string> skippedPaths)
+        {
+            if (allowedAppCount == 0)
+            {
+                return "Protecting \u2014 all non-essential apps are blocked.";
+            }
+
+            string appWord = allowedAppCount == 1 ? "app" : "apps";
+            string exeWord = allowedExecutableCount == 1 ? "executable" : "executables";
+            string skippedSuffix = (skippedPaths != null && skippedPaths.Count > 0)
+                ? $" ({skippedPaths.Count} missing skipped)"
+                : "";
+            return $"Protecting \u2014 {allowedAppCount} {appWord} allowed ({allowedExecutableCount} {exeWord}){skippedSuffix}.";
+        }
+
+        private static string GetCurrentUserSid()
+        {
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            return identity.User?.Value ?? "";
+        }
+
+        private static bool IsSafeSidArgument(string sid)
+        {
+            if (string.IsNullOrEmpty(sid) || !sid.StartsWith("S-1-", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < sid.Length; i++)
+            {
+                char c = sid[i];
+                if (!(c == 'S' || c == '-' || (c >= '0' && c <= '9')))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static string TryGetProcessImagePath(int processId)
+        {
+            IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, unchecked((uint)processId));
+            if (hProcess == IntPtr.Zero)
+            {
+                return "";
+            }
+
+            try
+            {
+                char[] buffer = new char[InitialPathBufferChars];
+                uint size = (uint)buffer.Length;
+                if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
+                {
+                    return new string(buffer, 0, (int)size);
+                }
+
+                if (Marshal.GetLastWin32Error() == ERROR_INSUFFICIENT_BUFFER)
+                {
+                    buffer = new char[MaxPathBufferChars];
+                    size = (uint)buffer.Length;
+                    if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
+                    {
+                        return new string(buffer, 0, (int)size);
+                    }
+                }
+
+                return "";
+            }
+            finally
+            {
+                _ = CloseHandle(hProcess);
+            }
+        }
+
+        private static async Task<NamedPipeClientStream> OpenPipeClientAsync(string pipeName, CancellationToken ct)
+        {
+            string pipePath = @"\\.\pipe\" + pipeName;
+            uint flags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+            Stopwatch elapsed = Stopwatch.StartNew();
+
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                // .NET 8 NamedPipeClientStream(PipeDirection.InOut) always requests GENERIC_WRITE,
+                // which implies FILE_CREATE_PIPE_INSTANCE (0x4) and fails against the strict
+                // non-elevated userSid ACL. Open with explicit ReadWrite | Synchronize instead.
+                SafePipeHandle handle = CreateFileW(
+                    pipePath,
+                    PIPE_CLIENT_READ_WRITE_SYNC_ACCESS,
+                    dwShareMode: 0,
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    flags,
+                    IntPtr.Zero);
+
+                if (!handle.IsInvalid)
+                {
+                    try
+                    {
+                        return new NamedPipeClientStream(
+                            PipeDirection.InOut,
+                            isAsync: true,
+                            isConnected: true,
+                            handle);
+                    }
+                    catch
+                    {
+                        handle.Dispose();
+                        throw;
+                    }
+                }
+
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+
+                if (error == ERROR_FILE_NOT_FOUND)
+                {
+                    await Task.Delay(50, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (error == ERROR_PIPE_BUSY)
+                {
+                    long remainingMs = (long)PipeConnectTimeout.TotalMilliseconds - elapsed.ElapsedMilliseconds;
+                    if (remainingMs <= 0)
+                    {
+                        throw new OperationCanceledException(ct);
+                    }
+
+                    uint waitMs = (uint)Math.Min(remainingMs, 100L);
+                    _ = WaitNamedPipeW(pipePath, waitMs);
+                    await Task.Delay(15, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                throw new Win32Exception(error);
+            }
+        }
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern SafePipeHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool WaitNamedPipeW(string lpNamedPipeName, uint nTimeOut);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr OpenProcess(
+            uint dwDesiredAccess,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+            uint dwProcessId);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryFullProcessImageNameW(
+            IntPtr hProcess,
+            uint dwFlags,
+            [Out] char[] lpExeName,
+            ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+    }
+}
