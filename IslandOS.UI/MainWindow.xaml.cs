@@ -2043,6 +2043,11 @@ namespace IslandOS.UI
             ExpandIsland(activationSource: IslandActivationSource.PointerClick);
         }
 
+        private void MainWindow_Closed(object sender, WindowEventArgs args)
+        {
+            CleanupHardwareMonitors();
+        }
+
         private void ExitApp_Click(object sender, RoutedEventArgs e)
         {
             CleanupHardwareMonitors();
@@ -5814,7 +5819,7 @@ namespace IslandOS.UI
                 isStillBound: path =>
                     StringComparer.OrdinalIgnoreCase.Equals(item.FilePath, path) &&
                     _realizedShelfElements.ContainsValue(item),
-                onFetchFailed: (failedPath, _) =>
+                onFetchFailed: (failedPath, _ex) =>
                 {
                     item.Thumbnail = null;
                     _ = HandleMissingShelfFileAsync(failedPath);
