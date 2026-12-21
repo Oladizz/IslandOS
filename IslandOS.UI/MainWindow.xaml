@@ -5,6 +5,7 @@
     xmlns:media="using:Microsoft.UI.Xaml.Media"
     xmlns:tb="using:H.NotifyIcon"
     xmlns:controls="using:IslandOS.UI.Controls"
+    xmlns:local="using:IslandOS.UI"
     Title="IslandOS">
 
     <!-- The window is a fixed-size transparent canvas clipped by a window region.
@@ -204,6 +205,14 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Active Data Guard Pill Badge -->
+                        <Border x:Name="CollapsedDataGuardIndicator" Visibility="Collapsed" Background="#3314B8A6" CornerRadius="9" Padding="6,1" VerticalAlignment="Center" PointerPressed="CollapsedDataGuardIndicator_PointerPressed">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xE83D;" FontSize="10" Foreground="#2DD4BF" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <TextBlock x:Name="CollapsedDataGuardText" Text="Guard" Foreground="#99F6E4" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+
                         <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
                             <TextBlock x:Name="CollapsedPomodoroText" Text="25:00" Foreground="#FBBF24" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         </Border>
@@ -394,6 +403,13 @@
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE9D9;" FontSize="15" Foreground="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="SystemTabText" Text="System" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="DataGuardTab" Style="{StaticResource IslandNavTabButtonStyle}" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="DataGuard" AutomationProperties.Name="Data Guard" ToolTipService.ToolTip="Data Guard">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#14B8A6" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="DataGuardTabText" Text="Guard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Button>
 
@@ -772,6 +788,79 @@
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->
                         <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
+                            <StackPanel.Resources>
+                                <DataTemplate x:Key="ShelfFileCardTemplate">
+                                    <Border Background="#FF161320"
+                                            BorderBrush="#46EC4899"
+                                            BorderThickness="1"
+                                            CornerRadius="12"
+                                            Height="86"
+                                            CanDrag="True"
+                                            AllowDrop="True"
+                                            ToolTipService.ToolTip="{Binding ToolTipText}"
+                                            DragStarting="ShelfCard_DragStarting"
+                                            DropCompleted="ShelfCard_DropCompleted"
+                                            PointerPressed="ShelfCard_PointerPressed"
+                                            DoubleTapped="ShelfCard_DoubleTapped">
+                                        <Grid CornerRadius="11">
+                                            <!-- Fallback file type badge behind thumbnail -->
+                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="2">
+                                                <FontIcon Glyph="&#xE8A5;" FontSize="22" Foreground="#EC4899" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock Text="{Binding ExtensionLabel}" FontSize="10" FontWeight="Bold" Foreground="#F472B6" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Image Source="{Binding Thumbnail}"
+                                                   Stretch="UniformToFill"
+                                                   AutomationProperties.Name="{Binding ThumbnailAccessibleName}"
+                                                   AutomationProperties.AccessibilityView="{Binding ThumbnailAccessibilityView}"/>
+                                            <Border Background="#CD0B0C10" VerticalAlignment="Bottom" Padding="6,3,6,3">
+                                                <TextBlock Text="{Binding FileName}"
+                                                           Foreground="White"
+                                                           FontSize="10.5"
+                                                           FontWeight="Medium"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           MaxLines="1"/>
+                                            </Border>
+                                            <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
+                                                                           Click="RemoveShelfItem_Click"
+                                                                           AccessibleName="{Binding RemoveAccessibleName}"
+                                                                           Glyph="&#xE711;"
+                                                                           GlyphSize="8"
+                                                                           GlyphForeground="#F87171"
+                                                                           Background="#DC141C2E"
+                                                                           BorderThickness="0"
+                                                                           CornerRadius="10"
+                                                                           Width="22"
+                                                                           Height="22"
+                                                                           Padding="0"
+                                                                           HorizontalAlignment="Right"
+                                                                           VerticalAlignment="Top"
+                                                                           Margin="0,4,4,0"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+
+                                <DataTemplate x:Key="ShelfAddTileTemplate">
+                                    <Border Background="#FF16101C"
+                                            BorderBrush="#4BEC4899"
+                                            BorderThickness="1.5"
+                                            CornerRadius="12"
+                                            Height="86"
+                                            AllowDrop="True"
+                                            DragOver="Shelf_DragOver"
+                                            Drop="Shelf_Drop"
+                                            PointerPressed="ShelfAddTile_PointerPressed">
+                                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
+                                            <FontIcon Glyph="&#xE710;" FontSize="18" Foreground="#EC4899" AutomationProperties.AccessibilityView="Raw"/>
+                                            <TextBlock Text="Drop / Add" FontSize="11.5" FontWeight="SemiBold" Foreground="#F472B6"/>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+
+                                <local:ShelfItemTemplateSelector x:Key="ShelfItemTemplateSelector"
+                                                                 FileCardTemplate="{StaticResource ShelfFileCardTemplate}"
+                                                                 AddTileTemplate="{StaticResource ShelfAddTileTemplate}"/>
+                            </StackPanel.Resources>
+
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -788,7 +877,18 @@
                             </Grid>
 
                             <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                <Grid x:Name="ShelfItemsGrid" ColumnSpacing="8" RowSpacing="8"/>
+                                <ItemsRepeater x:Name="ShelfItemsRepeater"
+                                               ItemTemplate="{StaticResource ShelfItemTemplateSelector}"
+                                               ElementPrepared="ShelfItemsRepeater_ElementPrepared"
+                                               ElementClearing="ShelfItemsRepeater_ElementClearing">
+                                    <ItemsRepeater.Layout>
+                                        <UniformGridLayout MaximumRowsOrColumns="4"
+                                                           MinItemHeight="86"
+                                                           MinColumnSpacing="8"
+                                                           MinRowSpacing="8"
+                                                           ItemsStretch="Fill"/>
+                                    </ItemsRepeater.Layout>
+                                </ItemsRepeater>
                             </ScrollViewer>
                         </StackPanel>
 
@@ -1000,6 +1100,98 @@
                                 <Button Click="QuickAction_Bluetooth_Click" Background="#14161D" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="11.5" Foreground="#E2E8F0" Content="Bluetooth"/>
                                 <Button Click="QuickAction_Network_Click" Background="#14161D" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="11.5" Foreground="#E2E8F0" Content="Network"/>
                             </StackPanel>
+                        </StackPanel>
+
+                        <!-- 7B. DATA GUARD PANEL (Simple App Allowlist Firewall) -->
+                        <StackPanel x:Name="DataGuardPanel" Visibility="Collapsed" Spacing="10">
+                            <!-- Header & Master Switch -->
+                            <Border Background="#0C0D10" BorderBrush="#2614B8A6" BorderThickness="1" CornerRadius="14" Padding="12,9">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border Grid.Column="0" Width="34" Height="34" CornerRadius="10" Background="#2214B8A6" BorderBrush="#4014B8A6" BorderThickness="1" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#2DD4BF" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    </Border>
+
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <TextBlock Text="Data Guard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                            <Border x:Name="DataGuardStatusBadge" Background="#1E293B" CornerRadius="7" Padding="7,1" VerticalAlignment="Center">
+                                                <TextBlock x:Name="DataGuardStatusBadgeText" Text="OFF" Foreground="#94A3B8" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="DataGuardStatusText" Text="Off — all apps can use data. Turn ON to allow only checked apps." Foreground="#94A3B8" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxLines="2"/>
+                                    </StackPanel>
+
+                                    <ToggleSwitch x:Name="DataGuardMasterToggle" Grid.Column="2" IsOn="False" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" Toggled="DataGuardMasterToggle_Toggled" AutomationProperties.Name="Toggle Data Guard"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Quick Action Bar -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <Grid Grid.Column="0">
+                                    <TextBox x:Name="DataGuardSearchBox" AutomationProperties.Name="Search Data Guard apps" PlaceholderText="Search apps..." TextChanged="DataGuardSearchBox_TextChanged" Background="#0D1416" BorderBrush="#3314B8A6" BorderThickness="1" Foreground="White" CornerRadius="12" Height="34" VerticalAlignment="Center" Padding="32,6,10,6" FontSize="12.5"/>
+                                    <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="#14B8A6" HorizontalAlignment="Left" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                </Grid>
+
+                                <Button Grid.Column="1" Content="+ Add App" Click="DataGuardAddApp_Click" Background="#2614B8A6" BorderBrush="#5514B8A6" BorderThickness="1" Foreground="#99F6E4" CornerRadius="10" Height="34" Padding="10,0" FontSize="12" FontWeight="SemiBold"/>
+                                <Button Grid.Column="2" Click="DataGuardRefresh_Click" Background="#161A22" BorderThickness="0" Foreground="#CBD5E1" CornerRadius="10" Height="34" Padding="9,0" FontSize="12" ToolTipService.ToolTip="Refresh app list" AutomationProperties.Name="Refresh apps">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#CBD5E1" AutomationProperties.AccessibilityView="Raw"/>
+                                </Button>
+                                <Button Grid.Column="3" Content="Uncheck All" Click="DataGuardClearAllowed_Click" Background="#161A22" BorderThickness="0" Foreground="#94A3B8" CornerRadius="10" Height="34" Padding="9,0" FontSize="11.5" ToolTipService.ToolTip="Uncheck all allowed apps"/>
+                            </Grid>
+
+                            <!-- Allowed Apps Checklist -->
+                            <ListView x:Name="DataGuardAppsListView" MaxHeight="195" SelectionMode="None" Padding="0">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="0,3"/>
+                                        <Setter Property="MinHeight" Value="0"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#0D1214" BorderBrush="#1F14B8A6" BorderThickness="1" CornerRadius="12" Padding="10,7" ToolTipService.ToolTip="{Binding ExecutablePath}">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <CheckBox Grid.Column="0" MinWidth="0" Padding="0" VerticalAlignment="Center" IsChecked="{Binding IsAllowed, Mode=OneWay}" Tag="{Binding Id}" Click="DataGuardAppCheckBox_Click" AutomationProperties.Name="{Binding DisplayName}"/>
+
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                                    <TextBlock Text="{Binding DisplayName}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                                    <TextBlock Text="{Binding Subtitle}" Foreground="#94A3B8" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                                </StackPanel>
+
+                                                <Button Grid.Column="2" Loaded="DynamicButton_Loaded" Click="DataGuardRemoveApp_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" VerticalAlignment="Center" ToolTipService.ToolTip="Remove from list" AutomationProperties.Name="Remove app">
+                                                    <FontIcon Glyph="&#xE711;" FontSize="9" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                                </Button>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+
+                            <TextBlock x:Name="DataGuardEmptyText" Text="No apps found — click + Add App to pick an .exe" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,4" Visibility="Collapsed"/>
+
+                            <!-- Footer Reassurance -->
+                            <TextBlock Text="DNS, DHCP &amp; loopback stay allowed automatically so selected apps always work." Foreground="#64748B" FontSize="11" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"/>
                         </StackPanel>
 
                         <!-- 8. SETTINGS PANEL -->

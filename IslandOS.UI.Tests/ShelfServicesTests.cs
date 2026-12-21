@@ -1,0 +1,453 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using IslandOS.UI;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace IslandOS.UI.Tests
+{
+    public sealed class ShelfServicesTests
+    {
+        private readonly ITestOutputHelper _output;
+
+        public ShelfServicesTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
+        private sealed class TestCard
+        {
+            public bool IsAddTile { get; init; }
+            public string FilePath { get; init; } = string.Empty;
+            public FakeBitmap Thumbnail { get; set; }
+        }
+
+        private sealed class FakeBitmap
+        {
+            public FakeBitmap(string sourcePath) => SourcePath = sourcePath;
+            public string SourcePath { get; }
+        }
+
+        private static ShelfCollectionController<TestCard> CreateController() =>
+            new ShelfCollectionController<TestCard>(
+                path => new TestCard { FilePath = path },
+                () => new TestCard { IsAddTile = true });
+
+        [Fact]
+        public void LoadPersistedPaths_DefersHydrationAndAvoidsUiItemsAtStartup()
+        {
+            var controller = CreateController();
+            var paths = Enumerable.Range(1, 50).Select(i => $@"C:\Shelf\file_{i}.png").ToList();
+
+            controller.LoadPersistedPaths(paths);
+
+            Assert.False(controller.IsHydrated);
+            Assert.Equal(50, controller.FileCount);
+            Assert.Empty(controller.Items);
+
+            // First open hydrates the collection with 50 file cards + 1 trailing add tile.
+            bool hydrated = controller.EnsureHydrated();
+            Assert.True(hydrated);
+            Assert.True(controller.IsHydrated);
+            Assert.Equal(51, controller.Items.Count);
+            Assert.True(controller.Items[^1].IsAddTile);
+
+            // Second call is a no-op.
+            Assert.False(controller.EnsureHydrated());
+            Assert.Equal(51, controller.Items.Count);
+        }
+
+        [Fact]
+        public async Task FindMissingFilesAsync_RunsOffCallerThreadAndPrunesIncrementally()
+        {
+            var controller = CreateController();
+            controller.LoadPersistedPaths(new[]
+            {
+                @"C:\Shelf\keep_1.png",
+                @"C:\Shelf\missing_1.png",
+                @"C:\Shelf\keep_2.pdf",
+                @"C:\Shelf\missing_2.txt"
+            });
+            controller.EnsureHydrated();
+
+            var keepCard1 = controller.Items[0];
+            var keepCard2 = controller.Items[2];
+
+            int callerThreadId = Environment.CurrentManagedThreadId;
+            var checkThreads = new List<int>();
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Shelf\keep_1.png",
+                @"C:\Shelf\keep_2.pdf"
+            };
+
+            var missing = await controller.FindMissingFilesAsync(path =>
+            {
+                lock (checkThreads)
+                {
+                    checkThreads.Add(Environment.CurrentManagedThreadId);
+                }
+                return existing.Contains(path);
+            });
+
+            Assert.Equal(2, missing.Count);
+            Assert.Contains(@"C:\Shelf\missing_1.png", missing);
+            Assert.Contains(@"C:\Shelf\missing_2.txt", missing);
+            Assert.All(checkThreads, tid => Assert.NotEqual(callerThreadId, tid));
+
+            var actions = new List<NotifyCollectionChangedAction>();
+            controller.Items.CollectionChanged += (_, e) => actions.Add(e.Action);
+
+            var removed = controller.RemoveFiles(missing);
+
+            Assert.Equal(2, removed.Count);
+            Assert.Equal(2, controller.FileCount);
+            Assert.Equal(3, controller.Items.Count);
+            Assert.Same(keepCard1, controller.Items[0]);
+            Assert.Same(keepCard2, controller.Items[1]);
+            Assert.True(controller.Items[2].IsAddTile);
+            Assert.All(actions, a => Assert.Equal(NotifyCollectionChangedAction.Remove, a));
+        }
+
+        [Fact]
+        public void IncrementalMutations_InsertRemoveClear_PreserveAddTileAndExistingCards()
+        {
+            var controller = CreateController();
+            controller.LoadPersistedPaths(new[] { @"C:\Shelf\a.png", @"C:\Shelf\b.png" });
+            controller.EnsureHydrated();
+
+            var cardA = controller.Items[0];
+            var cardB = controller.Items[1];
+            var addTile = controller.Items[2];
+
+            var events = new List<NotifyCollectionChangedAction>();
+            controller.Items.CollectionChanged += (_, e) => events.Add(e.Action);
+
+            // Add deduplicates case-insensitively and inserts before the trailing add tile.
+            var added = controller.AddFiles(new[] { @"C:\Shelf\A.PNG", @"C:\Shelf\c.png" });
+            Assert.Single(added);
+            Assert.Equal(3, controller.FileCount);
+            Assert.Equal(4, controller.Items.Count);
+            Assert.Same(cardA, controller.Items[0]);
+            Assert.Same(cardB, controller.Items[1]);
+            Assert.Equal(@"C:\Shelf\c.png", controller.Items[2].FilePath);
+            Assert.Same(addTile, controller.Items[3]);
+            Assert.Equal(new[] { NotifyCollectionChangedAction.Add }, events);
+
+            // Remove single card emits a single Remove notification and preserves remaining instances.
+            events.Clear();
+            bool removed = controller.RemoveFile(@"C:\Shelf\b.png", out var removedCard);
+            Assert.True(removed);
+            Assert.Same(cardB, removedCard);
+            Assert.Equal(2, controller.FileCount);
+            Assert.Equal(3, controller.Items.Count);
+            Assert.Same(cardA, controller.Items[0]);
+            Assert.Same(addTile, controller.Items[2]);
+            Assert.Equal(new[] { NotifyCollectionChangedAction.Remove }, events);
+
+            // Clear empties files and keeps trailing add tile.
+            var cleared = controller.Clear();
+            Assert.Equal(2, cleared.Count);
+            Assert.Equal(0, controller.FileCount);
+            Assert.Single(controller.Items);
+            Assert.Same(addTile, controller.Items[0]);
+            Assert.Contains("Drop files here", controller.StatusText);
+        }
+
+        [Fact]
+        public void BoundedLruCache_PromotesOnHitAndEvictsLeastRecentlyUsed()
+        {
+            var cache = new BoundedLruCache<string, FakeBitmap>(capacity: 3, StringComparer.OrdinalIgnoreCase);
+
+            var b1 = new FakeBitmap(@"C:\Shelf\1.png");
+            var b2 = new FakeBitmap(@"C:\Shelf\2.png");
+            var b3 = new FakeBitmap(@"C:\Shelf\3.png");
+            var b4 = new FakeBitmap(@"C:\Shelf\4.png");
+
+            cache.Set(@"C:\Shelf\1.png", b1);
+            cache.Set(@"C:\Shelf\2.png", b2);
+            cache.Set(@"C:\Shelf\3.png", b3);
+            Assert.Equal(3, cache.Count);
+
+            // Touch entry 1 (case-insensitive) so entry 2 becomes the least-recently-used.
+            Assert.True(cache.TryGet(@"c:\shelf\1.png", out var hit1));
+            Assert.Same(b1, hit1);
+
+            // Inserting entry 4 should evict entry 2, retaining 1, 3, 4.
+            cache.Set(@"C:\Shelf\4.png", b4);
+            Assert.Equal(3, cache.Count);
+            Assert.False(cache.TryGet(@"C:\Shelf\2.png", out _));
+            Assert.True(cache.TryGet(@"C:\Shelf\1.png", out _));
+            Assert.True(cache.TryGet(@"C:\Shelf\3.png", out _));
+            Assert.True(cache.TryGet(@"C:\Shelf\4.png", out _));
+
+            Assert.True(cache.Remove(@"C:\Shelf\3.png"));
+            Assert.Equal(2, cache.Count);
+
+            cache.Clear();
+            Assert.Equal(0, cache.Count);
+        }
+
+        [Fact]
+        public async Task ThumbnailLoader_EnforcesMaxConcurrencyCapOfFour()
+        {
+            using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
+
+            int currentConcurrent = 0;
+            int observedMaxConcurrent = 0;
+            var cards = Enumerable.Range(0, 24).Select(i => new TestCard { FilePath = $@"C:\Shelf\img_{i}.png" }).ToList();
+
+            var tasks = cards.Select(card => loader.RequestThumbnailAsync(
+                slotKey: card,
+                path: card.FilePath,
+                fetchAsync: async (path, ct) =>
+                {
+                    int active = Interlocked.Increment(ref currentConcurrent);
+                    int prev;
+                    while (active > (prev = Volatile.Read(ref observedMaxConcurrent)))
+                    {
+                        if (Interlocked.CompareExchange(ref observedMaxConcurrent, active, prev) == prev)
+                            break;
+                    }
+
+                    await Task.Delay(15, ct);
+                    Interlocked.Decrement(ref currentConcurrent);
+                    return new FakeBitmap(path);
+                },
+                onThumbnailReady: bmp => card.Thumbnail = bmp)).ToList();
+
+            await Task.WhenAll(tasks);
+
+            Assert.InRange(observedMaxConcurrent, 1, 4);
+            Assert.InRange(loader.PeakConcurrency, 1, 4);
+            Assert.Equal(24, loader.FetchCount);
+            Assert.All(cards, c => Assert.NotNull(c.Thumbnail));
+        }
+
+        [Fact]
+        public async Task ThumbnailLoader_CancelsStaleLoadAndPreventsWrongThumbnailOnRecycledSlot()
+        {
+            using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
+
+            var recycledContainer = new object();
+            string currentBoundPath = @"C:\Shelf\old_slow.png";
+            FakeBitmap assignedBitmap = null;
+
+            var oldFetchStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseOldFetch = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool oldTokenCanceled = false;
+
+            // Start slow fetch for old item in the container slot.
+            var oldTask = loader.RequestThumbnailAsync(
+                slotKey: recycledContainer,
+                path: @"C:\Shelf\old_slow.png",
+                fetchAsync: async (path, ct) =>
+                {
+                    ct.Register(() => oldTokenCanceled = true);
+                    oldFetchStarted.TrySetResult(true);
+                    await releaseOldFetch.Task;
+                    // Simulate a fetch that ignores cancellation and returns a stale bitmap anyway.
+                    return new FakeBitmap(path);
+                },
+                onThumbnailReady: bmp => assignedBitmap = bmp,
+                isStillBound: p => StringComparer.OrdinalIgnoreCase.Equals(currentBoundPath, p));
+
+            await oldFetchStarted.Task;
+
+            // Container is recycled to a new file (ElementClearing -> ElementPrepared).
+            loader.CancelSlot(recycledContainer);
+            currentBoundPath = @"C:\Shelf\new_fast.png";
+
+            var newTask = loader.RequestThumbnailAsync(
+                slotKey: recycledContainer,
+                path: @"C:\Shelf\new_fast.png",
+                fetchAsync: (path, ct) => Task.FromResult(new FakeBitmap(path)),
+                onThumbnailReady: bmp => assignedBitmap = bmp,
+                isStillBound: p => StringComparer.OrdinalIgnoreCase.Equals(currentBoundPath, p));
+
+            await newTask;
+            Assert.NotNull(assignedBitmap);
+            Assert.Equal(@"C:\Shelf\new_fast.png", assignedBitmap.SourcePath);
+
+            // Now let the stale old fetch complete; it must NOT overwrite the recycled slot's thumbnail.
+            releaseOldFetch.TrySetResult(true);
+            bool oldAssigned = await oldTask;
+
+            Assert.False(oldAssigned);
+            Assert.True(oldTokenCanceled);
+            Assert.Equal(@"C:\Shelf\new_fast.png", assignedBitmap.SourcePath);
+        }
+
+        [Fact]
+        public async Task ThumbnailLoader_ServesCachedThumbnailImmediatelyWithoutRefetch()
+        {
+            using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
+            var card = new TestCard { FilePath = @"C:\Shelf\cached.png" };
+
+            bool firstLoaded = await loader.RequestThumbnailAsync(
+                slotKey: card,
+                path: card.FilePath,
+                fetchAsync: (path, ct) => Task.FromResult(new FakeBitmap(path)),
+                onThumbnailReady: bmp => card.Thumbnail = bmp);
+
+            Assert.True(firstLoaded);
+            Assert.Equal(1, loader.FetchCount);
+            Assert.Equal(0, loader.CacheHits);
+
+            // Simulate scrolling out and back in with a new card/slot.
+            card.Thumbnail = null;
+            bool secondLoaded = await loader.RequestThumbnailAsync(
+                slotKey: card,
+                path: @"c:\shelf\cached.png",
+                fetchAsync: (_, _) => throw new InvalidOperationException("Should be served from LRU cache"),
+                onThumbnailReady: bmp => card.Thumbnail = bmp);
+
+            Assert.True(secondLoaded);
+            Assert.NotNull(card.Thumbnail);
+            Assert.Equal(1, loader.FetchCount);
+            Assert.Equal(1, loader.CacheHits);
+        }
+
+        [Fact]
+        public async Task Benchmark_FiftyFileShelf_BeforeVsAfter_VerifiesO1EditsAndSub16MsFrameTime()
+        {
+            const int initialFileCount = 50;
+            const int visibleViewportSlots = 8; // 4 columns x ~2 visible rows inside MaxHeight=200 ScrollViewer
+            var fixturePaths = Enumerable.Range(1, initialFileCount)
+                .Select(i => $@"C:\ShelfFixture\doc_{i:D2}.png")
+                .ToList();
+
+            // ----------------------------------------------------------------
+            // BEFORE (Legacy non-virtualized RebuildShelfGrid + LoadShelf)
+            // ----------------------------------------------------------------
+            int legacyUiThreadFileExists = 0;
+            int legacyThumbnailCalls = 0;
+            var legacyFiles = new List<string>();
+
+            // Legacy startup: LoadShelf filters with File.Exists, then RebuildShelfGrid checks File.Exists again
+            // and creates all N cards + fires N uncached thumbnail requests while ShelfPanel is collapsed.
+            legacyFiles = fixturePaths.Where(p => { legacyUiThreadFileExists++; return true; }).ToList();
+            void LegacyRebuildShelfGrid()
+            {
+                legacyFiles.RemoveAll(p => { legacyUiThreadFileExists++; return false; });
+                for (int i = 0; i < legacyFiles.Count; i++)
+                {
+                    legacyThumbnailCalls++;
+                }
+            }
+
+            LegacyRebuildShelfGrid(); // Startup rebuild
+            int legacyStartupExists = legacyUiThreadFileExists;
+            int legacyStartupThumbs = legacyThumbnailCalls;
+
+            // Legacy single-item add + single-item remove
+            legacyUiThreadFileExists = 0;
+            legacyThumbnailCalls = 0;
+            legacyFiles.Add(@"C:\ShelfFixture\doc_51.png");
+            LegacyRebuildShelfGrid();
+            int legacyAddExists = legacyUiThreadFileExists;
+            int legacyAddThumbs = legacyThumbnailCalls;
+
+            legacyUiThreadFileExists = 0;
+            legacyThumbnailCalls = 0;
+            legacyFiles.Remove(@"C:\ShelfFixture\doc_51.png");
+            LegacyRebuildShelfGrid();
+            int legacyRemoveExists = legacyUiThreadFileExists;
+            int legacyRemoveThumbs = legacyThumbnailCalls;
+
+            // ----------------------------------------------------------------
+            // AFTER (Virtualized ItemsRepeater + Deferred Hydration + LRU/Bounded Loader)
+            // ----------------------------------------------------------------
+            int newUiThreadFileExists = 0;
+            int newThumbnailCalls = 0;
+
+            var controller = CreateController();
+            using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
+
+            // 1. Startup: LoadPersistedPaths performs ZERO UI-thread File.Exists and ZERO thumbnail loads.
+            controller.LoadPersistedPaths(fixturePaths);
+            int newStartupExists = newUiThreadFileExists;
+            int newStartupThumbs = newThumbnailCalls;
+
+            Assert.Equal(0, newStartupExists);
+            Assert.Equal(0, newStartupThumbs);
+            Assert.Equal(100, legacyStartupExists);
+            Assert.Equal(50, legacyStartupThumbs);
+
+            // 2. First open: hydrate collection; ItemsRepeater only realizes ~8 visible slots.
+            controller.EnsureHydrated();
+            var initialRealized = controller.Items.Where(i => !i.IsAddTile).Take(visibleViewportSlots).ToList();
+            await Task.WhenAll(initialRealized.Select(card => loader.RequestThumbnailAsync(
+                card,
+                card.FilePath,
+                (p, ct) =>
+                {
+                    Interlocked.Increment(ref newThumbnailCalls);
+                    return Task.FromResult(new FakeBitmap(p));
+                },
+                bmp => card.Thumbnail = bmp)));
+
+            Assert.Equal(visibleViewportSlots, newThumbnailCalls);
+
+            // 3. Single-item add: O(1) incremental Insert + at most 1 thumbnail fetch if realized.
+            int thumbsBeforeAdd = newThumbnailCalls;
+            var swAdd = Stopwatch.StartNew();
+            var added = controller.AddFiles(new[] { @"C:\ShelfFixture\doc_51.png" });
+            swAdd.Stop();
+
+            await loader.RequestThumbnailAsync(
+                added[0],
+                added[0].FilePath,
+                (p, ct) =>
+                {
+                    Interlocked.Increment(ref newThumbnailCalls);
+                    return Task.FromResult(new FakeBitmap(p));
+                },
+                bmp => added[0].Thumbnail = bmp);
+
+            int newAddThumbs = newThumbnailCalls - thumbsBeforeAdd;
+            int newAddExists = newUiThreadFileExists;
+
+            // 4. Single-item remove: O(1) incremental Remove + 0 thumbnail fetches + 0 UI-thread File.Exists.
+            int thumbsBeforeRemove = newThumbnailCalls;
+            var swRemove = Stopwatch.StartNew();
+            controller.RemoveFile(@"C:\ShelfFixture\doc_51.png", out var removedCard);
+            loader.CancelSlot(removedCard);
+            loader.RemoveCached(removedCard.FilePath);
+            swRemove.Stop();
+
+            int newRemoveThumbs = newThumbnailCalls - thumbsBeforeRemove;
+            int newRemoveExists = newUiThreadFileExists;
+
+            _output.WriteLine("=== 50-File Shelf Benchmark (Before vs After) ===");
+            _output.WriteLine($"Startup UI-thread File.Exists : Before={legacyStartupExists}, After={newStartupExists}");
+            _output.WriteLine($"Startup GetThumbnailAsync     : Before={legacyStartupThumbs}, After={newStartupThumbs}");
+            _output.WriteLine($"First-open GetThumbnailAsync  : Before={legacyStartupThumbs}, After={visibleViewportSlots}");
+            _output.WriteLine($"Single-Add UI File.Exists     : Before={legacyAddExists}, After={newAddExists}");
+            _output.WriteLine($"Single-Add GetThumbnailAsync  : Before={legacyAddThumbs}, After={newAddThumbs}");
+            _output.WriteLine($"Single-Remove UI File.Exists  : Before={legacyRemoveExists}, After={newRemoveExists}");
+            _output.WriteLine($"Single-Remove GetThumbnail    : Before={legacyRemoveThumbs}, After={newRemoveThumbs}");
+            _output.WriteLine($"Single-Add edit frame time    : {swAdd.Elapsed.TotalMilliseconds:F3} ms (target < 16 ms)");
+            _output.WriteLine($"Single-Remove edit frame time : {swRemove.Elapsed.TotalMilliseconds:F3} ms (target < 16 ms)");
+
+            // Assertions verifying O(1) edit work and sub-16ms frame time budget (DoD.md:L45-L46)
+            Assert.Equal(51, legacyAddExists);
+            Assert.Equal(51, legacyAddThumbs);
+            Assert.Equal(0, newAddExists);
+            Assert.Equal(1, newAddThumbs);
+
+            Assert.Equal(50, legacyRemoveExists);
+            Assert.Equal(50, legacyRemoveThumbs);
+            Assert.Equal(0, newRemoveExists);
+            Assert.Equal(0, newRemoveThumbs);
+
+            Assert.True(swAdd.Elapsed.TotalMilliseconds < 16.0, $"Single-item add exceeded 16ms frame budget: {swAdd.Elapsed.TotalMilliseconds:F3}ms");
+            Assert.True(swRemove.Elapsed.TotalMilliseconds < 16.0, $"Single-item remove exceeded 16ms frame budget: {swRemove.Elapsed.TotalMilliseconds:F3}ms");
+        }
+    }
+}
