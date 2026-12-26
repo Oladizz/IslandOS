@@ -16,11 +16,14 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using IslandOS.UI.Accessibility;
+using IslandOS.UI.Controls;
 using WinRT.Interop;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Control;
@@ -2615,9 +2618,17 @@ namespace IslandOS.UI
             {
                 ApplyDepthAndNoiseToTree(svContent);
             }
+            else if (parent is UserControl uc && uc.Content is DependencyObject ucContent)
+            {
+                ApplyDepthAndNoiseToTree(ucContent);
+            }
             else if (parent is ContentControl cc && cc.Content is DependencyObject ccContent)
             {
                 ApplyDepthAndNoiseToTree(ccContent);
+            }
+            else if (parent is ContentPresenter cp && cp.Content is DependencyObject cpContent)
+            {
+                ApplyDepthAndNoiseToTree(cpContent);
             }
         }
 
@@ -2913,9 +2924,9 @@ namespace IslandOS.UI
 
         private void UpdateRamThresholdButtonsUI()
         {
-            if (RamThresholdSubtext != null)
+            if (RamAlertToggle != null)
             {
-                RamThresholdSubtext.Text = $"Warn in collapsed pill when RAM usage reaches {_ramAlertThreshold}%";
+                RamAlertToggle.Subtitle = $"Warn in collapsed pill when RAM usage reaches {_ramAlertThreshold}%";
             }
 
             Button[] btns = { RamThresh75Btn, RamThresh80Btn, RamThresh85Btn, RamThresh90Btn };
@@ -3269,10 +3280,14 @@ namespace IslandOS.UI
             _suppressVolumeSlider = true;
             SysVolumeSlider.Value = Math.Clamp(percent, 0, 100);
             SysVolumeText.Text = muted ? "Mute" : $"{percent}%";
-            SysMuteIcon.Glyph = muted || percent == 0 ? "\uE74F" : (percent < 35 ? "\uE993" : (percent < 70 ? "\uE994" : "\uE767"));
-            SysMuteIcon.Foreground = muted
-                ? GetCachedBrush(255, 248, 113, 113)
-                : GetCachedBrush(255, 56, 189, 248);
+            if (SysMuteBtn != null)
+            {
+                SysMuteBtn.Glyph = muted || percent == 0 ? "\uE74F" : (percent < 35 ? "\uE993" : (percent < 70 ? "\uE994" : "\uE767"));
+                SysMuteBtn.GlyphForeground = muted
+                    ? GetCachedBrush(255, 248, 113, 113)
+                    : GetCachedBrush(255, 56, 189, 248);
+                AutomationHelper.UpdateMuteButton(SysMuteBtn, percent, muted);
+            }
             _suppressVolumeSlider = false;
         }
 
@@ -3490,10 +3505,11 @@ namespace IslandOS.UI
                     _lastVolumePercent = val;
                     _lastVolumeMuted = false;
                     if (SysVolumeText != null) SysVolumeText.Text = $"{val}%";
-                    if (SysMuteIcon != null)
+                    if (SysMuteBtn != null)
                     {
-                        SysMuteIcon.Glyph = val == 0 ? "\uE74F" : (val < 35 ? "\uE993" : (val < 70 ? "\uE994" : "\uE767"));
-                        SysMuteIcon.Foreground = GetCachedBrush(255, 56, 189, 248);
+                        SysMuteBtn.Glyph = val == 0 ? "\uE74F" : (val < 35 ? "\uE993" : (val < 70 ? "\uE994" : "\uE767"));
+                        SysMuteBtn.GlyphForeground = GetCachedBrush(255, 56, 189, 248);
+                        AutomationHelper.UpdateMuteButton(SysMuteBtn, val, isMuted: false);
                     }
                 }
             }
@@ -3967,7 +3983,10 @@ namespace IslandOS.UI
                 CollapsedTrackTitle.Text = "";
                 CollapsedAlbumArtBrush.ImageSource = null;
                 CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
-                ExpandedPlayPauseIcon.Glyph = "\uE768";
+                MediaPlayPauseBtn.Glyph = "\uE768";
+                AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
+                AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, false);
+                AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, Windows.Media.MediaPlaybackAutoRepeatMode.None);
                 ApplyIdleMediaFallback();
                 UpdateCollapsedState();
                 SyncAudioWaveformState();
@@ -3995,7 +4014,8 @@ namespace IslandOS.UI
                     _isMediaPlaying = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                     _isMediaActive = _isMediaPlaying || status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
 
-                    ExpandedPlayPauseIcon.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
+                    MediaPlayPauseBtn.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
+                    AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, _isMediaPlaying);
 
                     MediaSourceStatusText.Text = _isMediaPlaying ? $"{appName} • Playing" : $"{appName} • Paused";
                     MediaSourceDot.Fill = new SolidColorBrush(_isMediaPlaying
@@ -4003,19 +4023,23 @@ namespace IslandOS.UI
                         : Windows.UI.Color.FromArgb(255, 251, 191, 36));
 
                     bool shuffle = playbackInfo.IsShuffleActive ?? false;
-                    MediaShuffleIcon.Foreground = new SolidColorBrush(shuffle
+                    MediaShuffleBtn.GlyphForeground = new SolidColorBrush(shuffle
                         ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
                         : Windows.UI.Color.FromArgb(255, 148, 163, 184));
+                    AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, shuffle);
 
                     var repeat = playbackInfo.AutoRepeatMode ?? Windows.Media.MediaPlaybackAutoRepeatMode.None;
-                    MediaRepeatIcon.Foreground = new SolidColorBrush(repeat != Windows.Media.MediaPlaybackAutoRepeatMode.None
+                    MediaRepeatBtn.GlyphForeground = new SolidColorBrush(repeat != Windows.Media.MediaPlaybackAutoRepeatMode.None
                         ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
                         : Windows.UI.Color.FromArgb(255, 148, 163, 184));
+                    AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, repeat);
                 }
                 else
                 {
                     _isMediaActive = false;
                     _isMediaPlaying = false;
+                    MediaPlayPauseBtn.Glyph = "\uE768";
+                    AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
                     MediaSourceStatusText.Text = $"{appName} • Connected";
                 }
 
@@ -4050,6 +4074,7 @@ namespace IslandOS.UI
                     if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
 
                     AlbumArtImage.Source = bmp;
+                    AutomationHelper.UpdateAlbumArt(AlbumArtImage, title, artist);
                     CollapsedAlbumArtBrush.ImageSource = bmp;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Visible;
                     _loadedArtTrackKey = trackKey;
@@ -4078,6 +4103,7 @@ namespace IslandOS.UI
                 {
                     _loadedArtTrackKey = "";
                     AlbumArtImage.Source = null;
+                    AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
                     CollapsedAlbumArtBrush.ImageSource = null;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
                 }
@@ -4294,10 +4320,12 @@ namespace IslandOS.UI
                         };
                         bmp.UriSource = new Uri(last.ThumbnailPath);
                         AlbumArtImage.Source = bmp;
+                        AutomationHelper.UpdateAlbumArt(AlbumArtImage, last.Title, last.Artist);
                     }
                     else
                     {
                         AlbumArtImage.Source = null;
+                        AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
                     }
                 }
                 else
@@ -4307,6 +4335,7 @@ namespace IslandOS.UI
                     MediaSourceStatusText.Text = $"{_preferredMusicApp} • Standby";
                     MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
                     AlbumArtImage.Source = null;
+                    AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
                 }
             }
             catch { }
@@ -6193,10 +6222,10 @@ namespace IslandOS.UI
                     ? Windows.UI.Color.FromArgb(95, 56, 189, 248)
                     : Windows.UI.Color.FromArgb(180, 22, 31, 48));
 
-                CalendarListViewIcon.Foreground = new SolidColorBrush(!_isCalendarGridView
+                CalendarListViewBtn.GlyphForeground = new SolidColorBrush(!_isCalendarGridView
                     ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
                     : Windows.UI.Color.FromArgb(255, 100, 116, 139));
-                CalendarGridViewIcon.Foreground = new SolidColorBrush(_isCalendarGridView
+                CalendarGridViewBtn.GlyphForeground = new SolidColorBrush(_isCalendarGridView
                     ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
                     : Windows.UI.Color.FromArgb(255, 100, 116, 139));
 
@@ -6357,8 +6386,8 @@ namespace IslandOS.UI
                         CalendarGridView.Visibility = Visibility.Collapsed;
                         CalendarListViewBtn.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(95, 56, 189, 248));
                         CalendarGridViewBtn.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(180, 22, 31, 48));
-                        CalendarListViewIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
-                        CalendarGridViewIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                        CalendarListViewBtn.GlyphForeground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                        CalendarGridViewBtn.GlyphForeground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
                         RefreshCalendarUI();
                     };
 
@@ -6384,7 +6413,8 @@ namespace IslandOS.UI
             {
                 _pomodoroTimer.Stop();
                 _isTimerRunning = false;
-                PomodoroPlayPauseIcon.Glyph = "\uE768";
+                PomodoroPlayPauseBtn.Glyph = "\uE768";
+                AutomationHelper.UpdatePomodoroPlayPauseButton(PomodoroPlayPauseBtn, _isTimerRunning, _isBreakPhase);
                 _timeRemaining = _customFocusMinutes * 60;
                 TimerText.Text = $"{_customFocusMinutes:D2}:00";
                 UpdateCollapsedState();
@@ -6444,7 +6474,7 @@ namespace IslandOS.UI
             {
                 _pomodoroTimer.Stop();
                 _isTimerRunning = false;
-                PomodoroPlayPauseIcon.Glyph = "\uE768";
+                PomodoroPlayPauseBtn.Glyph = "\uE768";
             }
             else
             {
@@ -6454,8 +6484,9 @@ namespace IslandOS.UI
                 }
                 _pomodoroTimer.Start();
                 _isTimerRunning = true;
-                PomodoroPlayPauseIcon.Glyph = "\uE769";
+                PomodoroPlayPauseBtn.Glyph = "\uE769";
             }
+            AutomationHelper.UpdatePomodoroPlayPauseButton(PomodoroPlayPauseBtn, _isTimerRunning, _isBreakPhase);
             UpdateCollapsedState();
         }
 
@@ -6468,7 +6499,8 @@ namespace IslandOS.UI
             TimerText.Text = $"{_customFocusMinutes:D2}:00";
             TimerStatus.Text = "FOCUS";
             TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
-            PomodoroPlayPauseIcon.Glyph = "\uE768";
+            PomodoroPlayPauseBtn.Glyph = "\uE768";
+            AutomationHelper.UpdatePomodoroPlayPauseButton(PomodoroPlayPauseBtn, _isTimerRunning, _isBreakPhase);
             UpdateCollapsedState();
         }
 
@@ -6497,7 +6529,7 @@ namespace IslandOS.UI
         {
             _pomodoroTimer.Stop();
             _isTimerRunning = false;
-            PomodoroPlayPauseIcon.Glyph = "\uE768";
+            PomodoroPlayPauseBtn.Glyph = "\uE768";
 
             if (!_isBreakPhase)
             {
@@ -6528,6 +6560,7 @@ namespace IslandOS.UI
                     ShowNotificationBanner("FOCUS TIMER", "Break Finished", $"Ready for your next {_customFocusMinutes}-minute focus session.", "\uE916");
                 }
             }
+            AutomationHelper.UpdatePomodoroPlayPauseButton(PomodoroPlayPauseBtn, _isTimerRunning, _isBreakPhase);
             UpdateCollapsedState();
         }
 
@@ -7481,6 +7514,7 @@ namespace IslandOS.UI
                 Notify(nameof(IsPinned));
                 Notify(nameof(PinBackground));
                 Notify(nameof(PinForeground));
+                Notify(nameof(PinAccessibleName));
             }
         }
 
@@ -7495,8 +7529,42 @@ namespace IslandOS.UI
                 Notify(nameof(DisplayText));
                 Notify(nameof(ImageThumbnailVisibility));
                 Notify(nameof(TextBadgeVisibility));
+                Notify(nameof(MaskAccessibleName));
+                Notify(nameof(PinAccessibleName));
+                Notify(nameof(DeleteAccessibleName));
+                Notify(nameof(ThumbnailAccessibleName));
+                Notify(nameof(ThumbnailAccessibilityView));
             }
         }
+
+        private string AccessibleItemSummary
+        {
+            get
+            {
+                if (_isMasked) return "masked clipboard item";
+                string summary = DisplayText;
+                if (string.IsNullOrWhiteSpace(summary)) return "clipboard item";
+                return summary.Length > 48 ? summary.Substring(0, 48) + "…" : summary;
+            }
+        }
+
+        public string MaskAccessibleName => _isMasked
+            ? "Unmask clipboard item"
+            : $"Mask clipboard item: {AccessibleItemSummary}";
+
+        public string PinAccessibleName => _isPinned
+            ? $"Unpin clipboard item: {AccessibleItemSummary}"
+            : $"Pin clipboard item: {AccessibleItemSummary}";
+
+        public string DeleteAccessibleName => $"Delete clipboard item: {AccessibleItemSummary}";
+
+        public string ThumbnailAccessibleName => (IsImage && !_isMasked && ImagePreviewSource != null)
+            ? $"Clipboard image preview: {DisplayText}"
+            : string.Empty;
+
+        public AccessibilityView ThumbnailAccessibilityView => (IsImage && !_isMasked && ImagePreviewSource != null)
+            ? AccessibilityView.Content
+            : AccessibilityView.Raw;
 
         private static string FormatStrictlyOneLine(string raw)
         {
@@ -7612,6 +7680,9 @@ namespace IslandOS.UI
             !string.IsNullOrEmpty(TagText) && CalendarMeetingHelper.TryParseAllowedMeetingUri(MeetingUrl, out _)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+        public string DeleteAccessibleName => string.IsNullOrWhiteSpace(Title)
+            ? "Delete event"
+            : $"Delete event: {Title}";
     }
 
     public class ShelfCardItem : INotifyPropertyChanged
@@ -7623,6 +7694,15 @@ namespace IslandOS.UI
         public string ToolTipText { get; private set; } = string.Empty;
         public string OpenAutomationName { get; private set; } = string.Empty;
         public string RemoveAutomationName { get; private set; } = string.Empty;
+        public string RemoveAccessibleName => string.IsNullOrWhiteSpace(FileName)
+            ? "Remove file from shelf"
+            : $"Remove {FileName} from shelf";
+        public string ThumbnailAccessibleName => _thumbnail != null && !string.IsNullOrWhiteSpace(FileName)
+            ? $"Preview of {FileName}"
+            : string.Empty;
+        public AccessibilityView ThumbnailAccessibilityView => _thumbnail != null && !string.IsNullOrWhiteSpace(FileName)
+            ? AccessibilityView.Content
+            : AccessibilityView.Raw;
 
         private BitmapImage _thumbnail;
         public BitmapImage Thumbnail
@@ -7634,6 +7714,8 @@ namespace IslandOS.UI
                 {
                     _thumbnail = value;
                     Notify(nameof(Thumbnail));
+                    Notify(nameof(ThumbnailAccessibleName));
+                    Notify(nameof(ThumbnailAccessibilityView));
                 }
             }
         }

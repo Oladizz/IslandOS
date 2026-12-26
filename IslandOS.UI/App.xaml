@@ -1,13 +1,13 @@
 <Application
     x:Class="IslandOS.UI.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:IslandOS.UI.Controls">
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
-
             <!-- Shared accessible WinUI 3 styles with high-contrast keyboard focus indicators -->
             <Style x:Key="IslandTabButtonStyle" TargetType="RadioButton">
                 <Setter Property="Background" Value="Transparent" />
@@ -233,6 +233,14 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+            </Style>
+
+            <Style TargetType="controls:AccessibleIconButton" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="GlyphSize" Value="14" />
             </Style>
         </ResourceDictionary>
     </Application.Resources>

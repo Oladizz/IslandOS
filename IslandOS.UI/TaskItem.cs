@@ -27,7 +27,13 @@ namespace IslandOS.UI
         public string Title
         {
             get => _title;
-            set { _title = value; Notify(nameof(Title)); }
+            set
+            {
+                _title = value;
+                Notify(nameof(Title));
+                Notify(nameof(ToggleAccessibleName));
+                Notify(nameof(DeleteAccessibleName));
+            }
         }
 
         public string DueTimeText { get; set; }
@@ -65,8 +71,24 @@ namespace IslandOS.UI
                 Notify(nameof(StrikethroughVisibility));
                 Notify(nameof(IncompleteVisibility));
                 Notify(nameof(TitleBrush));
+                Notify(nameof(ToggleAccessibleName));
             }
         }
+
+        public string ToggleAccessibleName
+        {
+            get
+            {
+                string taskTitle = string.IsNullOrWhiteSpace(_title) ? "task" : _title;
+                return _isCompleted
+                    ? $"Mark task incomplete: {taskTitle}"
+                    : $"Mark task complete: {taskTitle}";
+            }
+        }
+
+        public string DeleteAccessibleName => string.IsNullOrWhiteSpace(_title)
+            ? "Delete task"
+            : $"Delete task: {_title}";
 
         public Visibility StrikethroughVisibility => _isCompleted ? Visibility.Visible : Visibility.Collapsed;
         public Visibility IncompleteVisibility => _isCompleted ? Visibility.Collapsed : Visibility.Visible;

@@ -5,6 +5,7 @@
     xmlns:local="using:IslandOS.UI"
     xmlns:media="using:Microsoft.UI.Xaml.Media"
     xmlns:tb="using:H.NotifyIcon"
+    xmlns:controls="using:IslandOS.UI.Controls"
     Title="IslandOS">
 
     <!-- The window is a fixed-size transparent canvas clipped by a window region.
@@ -85,7 +86,7 @@
                             <!-- Slide 1: Time -->
                             <StackPanel x:Name="TimeSlide" Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
-                                <Ellipse Width="7" Height="7" Fill="#10B981" VerticalAlignment="Center"/>
+                                <Ellipse Width="7" Height="7" Fill="#10B981" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedTimeText"
                                            Text="12:00"
                                            Foreground="White"
@@ -120,14 +121,14 @@
                             <!-- Slide 3: Live RAM / CPU Metric -->
                             <StackPanel x:Name="MetricsSlide" Orientation="Horizontal" Spacing="5" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
-                                <FontIcon x:Name="MetricsSlideIcon" Glyph="&#xE9D9;" FontSize="13" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                <FontIcon x:Name="MetricsSlideIcon" Glyph="&#xE9D9;" FontSize="13" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="MetricsSlideText" Text="RAM 0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13.5" VerticalAlignment="Center"/>
                             </StackPanel>
 
                             <!-- Slide 4: Battery % -->
                             <StackPanel x:Name="BatterySlide" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
-                                <FontIcon x:Name="BatterySlideIcon" Glyph="&#xE83F;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                <FontIcon x:Name="BatterySlideIcon" Glyph="&#xE83F;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="BatterySlideText" Text="--%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="15" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Grid>
@@ -147,7 +148,7 @@
                                 Click="CollapsedRamIndicator_Click"
                                 AutomationProperties.Name="High RAM warning">
                             <StackPanel Orientation="Horizontal" Spacing="4">
-                                <FontIcon x:Name="CollapsedRamIcon" Glyph="&#xE7BA;" FontSize="10" Foreground="#F87171" VerticalAlignment="Center"/>
+                                <FontIcon x:Name="CollapsedRamIcon" Glyph="&#xE7BA;" FontSize="10" Foreground="#F87171" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedRamText" Text="RAM 85%" Foreground="#FCA5A5" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -167,7 +168,7 @@
                                 Click="CollapsedDataGuardIndicator_Click"
                                 AutomationProperties.Name="Data Guard active. Open Data Guard module">
                             <StackPanel Orientation="Horizontal" Spacing="4">
-                                <FontIcon Glyph="&#xE83D;" FontSize="10" Foreground="#2DD4BF" VerticalAlignment="Center"/>
+                                <FontIcon Glyph="&#xE83D;" FontSize="10" Foreground="#2DD4BF" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedDataGuardText" Text="Guard" Foreground="#99F6E4" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -177,7 +178,7 @@
                         </Border>
                         <Border x:Name="CollapsedTaskIndicator" Visibility="Collapsed" Background="#33A855F7" CornerRadius="9" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
                             <StackPanel Orientation="Horizontal" Spacing="4">
-                                <FontIcon Glyph="&#xE73A;" FontSize="10" Foreground="#C084FC" VerticalAlignment="Center"/>
+                                <FontIcon Glyph="&#xE73A;" FontSize="10" Foreground="#C084FC" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedTaskCount" Text="0" Foreground="#E9D5FF" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Border>
@@ -191,7 +192,7 @@
                                 VerticalAlignment="Center"
                                 Visibility="Collapsed"
                                 Opacity="0">
-                        <FontIcon x:Name="OsdHudIcon" Glyph="&#xE767;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                        <FontIcon x:Name="OsdHudIcon" Glyph="&#xE767;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                         <TextBlock x:Name="OsdHudLabel" Text="Volume" Foreground="#CBD5E1" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False"/>
                         <Slider x:Name="OsdHudSlider"
                                 Style="{StaticResource IslandOsdSliderStyle}"
@@ -220,8 +221,8 @@
                                 Opacity="0"
                                 IsHitTestVisible="False">
                         <Grid Width="24" Height="24" VerticalAlignment="Center">
-                            <Ellipse x:Name="DeviceAlertIconBg" Fill="#2610B981"/>
-                            <FontIcon x:Name="DeviceAlertIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Ellipse x:Name="DeviceAlertIconBg" Fill="#2610B981" AutomationProperties.AccessibilityView="Raw"/>
+                            <FontIcon x:Name="DeviceAlertIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         </Grid>
                         <TextBlock x:Name="DeviceAlertTitle" Text="Connected" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <TextBlock x:Name="DeviceAlertSubtitle" Text="" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" MaxWidth="135" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
@@ -236,7 +237,7 @@
                                 Opacity="0"
                                 Visibility="Collapsed"
                                 IsHitTestVisible="False">
-                        <FontIcon x:Name="BatteryIcon" Glyph="&#xE83E;" FontSize="15" Foreground="#10B981" VerticalAlignment="Center"/>
+                        <FontIcon x:Name="BatteryIcon" Glyph="&#xE83E;" FontSize="15" Foreground="#10B981" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         <TextBlock x:Name="BatteryStateLabel" Text="Charging" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <TextBlock x:Name="BatteryText" Text="100%" Foreground="#10B981" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
                     </StackPanel>
@@ -251,9 +252,9 @@
                                 Visibility="Collapsed"
                                 IsHitTestVisible="False">
                         <Grid Width="28" Height="28" VerticalAlignment="Center">
-                            <Ellipse Width="28" Height="28" Fill="#111114"/>
-                            <FontIcon Glyph="&#xE189;" FontSize="13" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            <Ellipse x:Name="CollapsedAlbumArtEllipse" Width="28" Height="28" Visibility="Collapsed">
+                            <Ellipse Width="28" Height="28" Fill="#111114" AutomationProperties.AccessibilityView="Raw"/>
+                            <FontIcon Glyph="&#xE189;" FontSize="13" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            <Ellipse x:Name="CollapsedAlbumArtEllipse" Width="28" Height="28" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw">
                                 <Ellipse.Fill>
                                     <ImageBrush x:Name="CollapsedAlbumArtBrush" Stretch="UniformToFill"/>
                                 </Ellipse.Fill>
@@ -272,10 +273,10 @@
                                    MaxLines="1"/>
 
                         <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-                            <Rectangle Width="3" Height="15" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.35" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="3" Height="15" Fill="#34D399" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.7" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="3" Height="15" Fill="#38BDF8" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.95" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="3" Height="15" Fill="#A855F7" RadiusX="1.5" RadiusY="1.5"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.55" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="15" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.35" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="15" Fill="#34D399" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.7" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="15" Fill="#38BDF8" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.95" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="15" Fill="#A855F7" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.55" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
                         </StackPanel>
                     </StackPanel>
                 </Grid>
@@ -309,7 +310,7 @@
                             </Grid.ColumnDefinitions>
 
                             <Border Grid.Column="0" Width="40" Height="40" CornerRadius="20" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,14,0">
-                                <FontIcon x:Name="NotifBannerIcon" Glyph="&#xE7E7;" FontSize="18" Foreground="#38BDF8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <FontIcon x:Name="NotifBannerIcon" Glyph="&#xE7E7;" FontSize="18" Foreground="#38BDF8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             </Border>
 
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
@@ -323,21 +324,21 @@
                         </Grid>
                     </Button>
 
-                    <Button x:Name="DismissNotificationButton"
-                            Grid.Column="1"
-                            Click="DismissNotification_Click"
-                            AutomationProperties.Name="Dismiss notification"
-                            ToolTipService.ToolTip="Dismiss notification"
-                            Background="#22FFFFFF"
-                            BorderThickness="0"
-                            CornerRadius="14"
-                            Width="28"
-                            Height="28"
-                            Padding="0"
-                            VerticalAlignment="Center"
-                            Margin="10,0,0,0">
-                        <FontIcon Glyph="&#xE711;" FontSize="10" Foreground="#CBD5E1"/>
-                    </Button>
+                    <controls:AccessibleIconButton x:Name="DismissNotificationButton"
+                                                   Grid.Column="1"
+                                                   Click="DismissNotification_Click"
+                                                   AccessibleName="Dismiss notification"
+                                                   Glyph="&#xE711;"
+                                                   GlyphSize="10"
+                                                   GlyphForeground="#CBD5E1"
+                                                   Background="#22FFFFFF"
+                                                   BorderThickness="0"
+                                                   CornerRadius="14"
+                                                   Width="28"
+                                                   Height="28"
+                                                   Padding="0"
+                                                   VerticalAlignment="Center"
+                                                   Margin="10,0,0,0"/>
                 </Grid>
 
                 <!-- 3. EXPANDED DASHBOARD CONTENT -->
@@ -367,56 +368,56 @@
                         <StackPanel x:Name="NavStack" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Spacing="5">
                             <RadioButton x:Name="SpotifyTab" GroupName="ModuleTabs" IsChecked="True" Style="{StaticResource IslandTabButtonStyle}" Background="#291DB954" BorderBrush="#551DB954" BorderThickness="1" CornerRadius="16" Padding="11,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" AutomationProperties.Name="Media" ToolTipService.ToolTip="Media">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE189;" FontSize="15" Foreground="#1DB954" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE189;" FontSize="15" Foreground="#1DB954" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="SpotifyTabText" Text="Media" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Visible"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="SystemTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="System" AutomationProperties.Name="System" ToolTipService.ToolTip="System">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE9D9;" FontSize="15" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE9D9;" FontSize="15" Foreground="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="SystemTabText" Text="System" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="DataGuardTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="DataGuard" AutomationProperties.Name="Data Guard" ToolTipService.ToolTip="Data Guard">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#14B8A6" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#14B8A6" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="DataGuardTabText" Text="Guard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="CalendarTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" AutomationProperties.Name="Calendar" ToolTipService.ToolTip="Calendar">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE787;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE787;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="CalendarTabText" Text="Calendar" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="TasksTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Tasks" AutomationProperties.Name="Tasks" ToolTipService.ToolTip="Tasks">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE73A;" FontSize="15" Foreground="#A855F7" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE73A;" FontSize="15" Foreground="#A855F7" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="TasksTabText" Text="Tasks" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="ClipboardTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Clipboard" AutomationProperties.Name="Clipboard" ToolTipService.ToolTip="Clipboard">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE8C8;" FontSize="15" Foreground="#06B6D4" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="15" Foreground="#06B6D4" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="ClipboardTabText" Text="Clipboard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="ShelfTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Shelf" AutomationProperties.Name="Shelf" ToolTipService.ToolTip="Shelf">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE8F1;" FontSize="15" Foreground="#EC4899" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE8F1;" FontSize="15" Foreground="#EC4899" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="ShelfTabText" Text="Shelf" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
                             <RadioButton x:Name="PomodoroTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Pomodoro" AutomationProperties.Name="Focus" ToolTipService.ToolTip="Focus">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
-                                    <FontIcon Glyph="&#xE916;" FontSize="15" Foreground="#F59E0B" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE916;" FontSize="15" Foreground="#F59E0B" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="PomodoroTabText" Text="Focus" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
@@ -426,16 +427,12 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,0,0">
                             <Button x:Name="DragUnlockBadge" Click="QuickLockPosition_Click" KeyDown="DragUnlockBadge_KeyDown" Visibility="Collapsed" Background="#26F59E0B" BorderThickness="0" CornerRadius="12" Height="26" Padding="8,0" ToolTipService.ToolTip="Position unlocked — drag bar or use arrow keys to move, click to lock" AutomationProperties.Name="Position unlocked. Use arrow keys to move island, or press Enter to lock">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <FontIcon Glyph="&#xE785;" FontSize="11" Foreground="#FBBF24"/>
+                                    <FontIcon Glyph="&#xE785;" FontSize="11" Foreground="#FBBF24" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock Text="Move" Foreground="#FDE68A" FontSize="11" FontWeight="SemiBold"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="SettingsButton" Click="SettingsButton_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="SettingsButton_PointerEntered" PointerExited="SettingsButton_PointerExited" Background="Transparent" BorderThickness="0" CornerRadius="14" Width="30" Height="30" Padding="0" AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings">
-                                <FontIcon x:Name="SettingsIcon" Glyph="&#xE713;" FontSize="15" Foreground="#818CF8"/>
-                            </Button>
-                            <Button x:Name="CloseButton" Click="CloseButton_Click" KeyDown="TopNavItem_KeyDown" Background="#22FFFFFF" BorderThickness="0" CornerRadius="14" Width="28" Height="28" Padding="0" AutomationProperties.Name="Collapse Island" ToolTipService.ToolTip="Collapse Island">
-                                <FontIcon Glyph="&#xE711;" FontSize="10" Foreground="#CBD5E1"/>
-                            </Button>
+                            <controls:AccessibleIconButton x:Name="SettingsButton" Click="SettingsButton_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="SettingsButton_PointerEntered" PointerExited="SettingsButton_PointerExited" AccessibleName="Settings" Glyph="&#xE713;" GlyphSize="15" GlyphForeground="#818CF8" Background="Transparent" BorderThickness="0" CornerRadius="14" Width="30" Height="30" Padding="0"/>
+                            <controls:AccessibleIconButton x:Name="CloseButton" Click="CloseButton_Click" KeyDown="TopNavItem_KeyDown" AccessibleName="Collapse Island" Glyph="&#xE711;" GlyphSize="10" GlyphForeground="#CBD5E1" Background="#22FFFFFF" BorderThickness="0" CornerRadius="14" Width="28" Height="28" Padding="0"/>
                         </StackPanel>
                     </Grid>
 
@@ -453,14 +450,14 @@
 
                                 <Border Width="72" Height="72" CornerRadius="14" Background="#13161F" BorderBrush="#331DB954" BorderThickness="1" Grid.Column="0">
                                     <Grid CornerRadius="13">
-                                        <FontIcon Glyph="&#xE189;" FontSize="26" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <Image x:Name="AlbumArtImage" Stretch="UniformToFill" />
+                                        <FontIcon Glyph="&#xE189;" FontSize="26" Foreground="#1DB954" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <Image x:Name="AlbumArtImage" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw" />
                                     </Grid>
                                 </Border>
 
                                 <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center" Spacing="2">
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Ellipse x:Name="MediaSourceDot" Width="6" Height="6" Fill="#1DB954" VerticalAlignment="Center"/>
+                                        <Ellipse x:Name="MediaSourceDot" Width="6" Height="6" Fill="#1DB954" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="MediaSourceStatusText" Text="Ready • Click Play to launch Spotify" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock x:Name="MediaTitleText" Text="No Track Playing" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="19" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
@@ -470,15 +467,15 @@
                                 <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="6">
                                     <Button x:Name="PreferredMusicAppBtn" Click="PreferredMusicApp_Click" Background="#14231C" BorderThickness="0" CornerRadius="10" Height="24" Padding="8,0" HorizontalAlignment="Right" ToolTipService.ToolTip="Click to switch default music app launched by Play">
                                         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                            <FontIcon Glyph="&#xE8D6;" FontSize="10.5" Foreground="#1DB954" VerticalAlignment="Center"/>
+                                            <FontIcon Glyph="&#xE8D6;" FontSize="10.5" Foreground="#1DB954" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock x:Name="PreferredMusicAppText" Text="Spotify" Foreground="#A7F3D0" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
                                     <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Right">
-                                        <Rectangle Width="3.5" Height="14" Fill="#1DB954" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave1" ScaleY="0.5" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
-                                        <Rectangle Width="3.5" Height="18" Fill="#34D399" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave2" ScaleY="0.9" CenterY="9"/></Rectangle.RenderTransform></Rectangle>
-                                        <Rectangle Width="3.5" Height="12" Fill="#38BDF8" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave3" ScaleY="0.6" CenterY="6"/></Rectangle.RenderTransform></Rectangle>
-                                        <Rectangle Width="3.5" Height="16" Fill="#A855F7" RadiusX="1.75" RadiusY="1.75"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave4" ScaleY="0.75" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="14" Fill="#1DB954" RadiusX="1.75" RadiusY="1.75" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave1" ScaleY="0.5" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="18" Fill="#34D399" RadiusX="1.75" RadiusY="1.75" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave2" ScaleY="0.9" CenterY="9"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="12" Fill="#38BDF8" RadiusX="1.75" RadiusY="1.75" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave3" ScaleY="0.6" CenterY="6"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="3.5" Height="16" Fill="#A855F7" RadiusX="1.75" RadiusY="1.75" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="PanelWave4" ScaleY="0.75" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
@@ -497,21 +494,11 @@
 
                             <!-- Transport Controls -->
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="14">
-                                <Button x:Name="MediaShuffleBtn" Click="MediaShuffle_Click" Background="Transparent" BorderThickness="0" CornerRadius="19" Width="38" Height="38" Padding="0" VerticalAlignment="Center">
-                                    <FontIcon x:Name="MediaShuffleIcon" Glyph="&#xE8B1;" FontSize="14.5" Foreground="#94A3B8"/>
-                                </Button>
-                                <Button Background="#1E293B" BorderThickness="0" CornerRadius="20" Width="42" Height="42" Padding="0" Click="MediaPrev_Click" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE892;" FontSize="14.5" Foreground="White"/>
-                                </Button>
-                                <Button Background="#1DB954" BorderThickness="0" CornerRadius="17" Width="64" Height="44" Padding="0" Click="MediaPlayPause_Click" VerticalAlignment="Center">
-                                    <FontIcon x:Name="ExpandedPlayPauseIcon" Glyph="&#xE768;" FontSize="17" Foreground="#090D16"/>
-                                </Button>
-                                <Button Background="#1E293B" BorderThickness="0" CornerRadius="20" Width="42" Height="42" Padding="0" Click="MediaNext_Click" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE893;" FontSize="14.5" Foreground="White"/>
-                                </Button>
-                                <Button x:Name="MediaRepeatBtn" Click="MediaRepeat_Click" Background="Transparent" BorderThickness="0" CornerRadius="19" Width="38" Height="38" Padding="0" VerticalAlignment="Center">
-                                    <FontIcon x:Name="MediaRepeatIcon" Glyph="&#xE8EE;" FontSize="14.5" Foreground="#94A3B8"/>
-                                </Button>
+                                <controls:AccessibleIconButton x:Name="MediaShuffleBtn" Click="MediaShuffle_Click" AccessibleName="Shuffle off" Glyph="&#xE8B1;" GlyphSize="14.5" GlyphForeground="#94A3B8" Background="Transparent" BorderThickness="0" CornerRadius="19" Width="38" Height="38" Padding="0" VerticalAlignment="Center"/>
+                                <controls:AccessibleIconButton Click="MediaPrev_Click" AccessibleName="Previous track" Glyph="&#xE892;" GlyphSize="14.5" GlyphForeground="White" Background="#1E293B" BorderThickness="0" CornerRadius="20" Width="42" Height="42" Padding="0" VerticalAlignment="Center"/>
+                                <controls:AccessibleIconButton x:Name="MediaPlayPauseBtn" Click="MediaPlayPause_Click" AccessibleName="Play" Glyph="&#xE768;" GlyphSize="17" GlyphForeground="#090D16" Background="#1DB954" BorderThickness="0" CornerRadius="17" Width="64" Height="44" Padding="0" VerticalAlignment="Center"/>
+                                <controls:AccessibleIconButton Click="MediaNext_Click" AccessibleName="Next track" Glyph="&#xE893;" GlyphSize="14.5" GlyphForeground="White" Background="#1E293B" BorderThickness="0" CornerRadius="20" Width="42" Height="42" Padding="0" VerticalAlignment="Center"/>
+                                <controls:AccessibleIconButton x:Name="MediaRepeatBtn" Click="MediaRepeat_Click" AccessibleName="Repeat off" Glyph="&#xE8EE;" GlyphSize="14.5" GlyphForeground="#94A3B8" Background="Transparent" BorderThickness="0" CornerRadius="19" Width="38" Height="38" Padding="0" VerticalAlignment="Center"/>
                             </StackPanel>
 
                             <!-- Continue Listening / Recently Played History -->
@@ -535,19 +522,11 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                    <Button Click="CalendarPrev_Click" Background="#161F30" BorderThickness="0" Foreground="#38BDF8" Padding="8,4" CornerRadius="8">
-                                        <FontIcon Glyph="&#xE76B;" FontSize="12"/>
-                                    </Button>
+                                    <controls:AccessibleIconButton Click="CalendarPrev_Click" AccessibleName="Previous day" Glyph="&#xE76B;" GlyphSize="12" Background="#161F30" BorderThickness="0" Foreground="#38BDF8" Padding="8,4" CornerRadius="8"/>
                                     <Button Click="CalendarToday_Click" Content="Today" Background="#161F30" BorderThickness="0" Foreground="#E2E8F0" FontSize="12.5" FontWeight="SemiBold" Padding="10,4" CornerRadius="8"/>
-                                    <Button Click="CalendarNext_Click" Background="#161F30" BorderThickness="0" Foreground="#38BDF8" Padding="8,4" CornerRadius="8">
-                                        <FontIcon Glyph="&#xE76C;" FontSize="12"/>
-                                    </Button>
-                                    <Button x:Name="CalendarListViewBtn" Click="CalendarViewToggle_Click" Tag="List" Background="#2638BDF8" BorderThickness="0" CornerRadius="8" Width="32" Height="28" Padding="0" Margin="6,0,0,0">
-                                        <FontIcon x:Name="CalendarListViewIcon" Glyph="&#xE8FD;" FontSize="13" Foreground="#38BDF8"/>
-                                    </Button>
-                                    <Button x:Name="CalendarGridViewBtn" Click="CalendarViewToggle_Click" Tag="Grid" Background="Transparent" BorderThickness="0" CornerRadius="8" Width="32" Height="28" Padding="0">
-                                        <FontIcon x:Name="CalendarGridViewIcon" Glyph="&#xE787;" FontSize="13" Foreground="#64748B"/>
-                                    </Button>
+                                    <controls:AccessibleIconButton Click="CalendarNext_Click" AccessibleName="Next day" Glyph="&#xE76C;" GlyphSize="12" Background="#161F30" BorderThickness="0" Foreground="#38BDF8" Padding="8,4" CornerRadius="8"/>
+                                    <controls:AccessibleIconButton x:Name="CalendarListViewBtn" Click="CalendarViewToggle_Click" Tag="List" AccessibleName="Agenda list view" Glyph="&#xE8FD;" GlyphSize="13" GlyphForeground="#38BDF8" Background="#2638BDF8" BorderThickness="0" CornerRadius="8" Width="32" Height="28" Padding="0" Margin="6,0,0,0"/>
+                                    <controls:AccessibleIconButton x:Name="CalendarGridViewBtn" Click="CalendarViewToggle_Click" Tag="Grid" AccessibleName="Month grid view" Glyph="&#xE787;" GlyphSize="13" GlyphForeground="#64748B" Background="Transparent" BorderThickness="0" CornerRadius="8" Width="32" Height="28" Padding="0"/>
                                 </StackPanel>
                             </Grid>
 
@@ -559,8 +538,8 @@
                                         <ColumnDefinition Width="86"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="CalendarEventTitleBox" PlaceholderText="+ Add event (or paste Zoom/Meet link)" Background="#131824" BorderBrush="#2638BDF8" BorderThickness="1" Foreground="White" CornerRadius="12" Height="36" Padding="12,7" FontSize="13" KeyDown="CalendarEventInput_KeyDown"/>
-                                    <TextBox x:Name="CalendarEventTimeBox" Grid.Column="1" PlaceholderText="14:00" Background="#131824" BorderBrush="#2638BDF8" BorderThickness="1" Foreground="White" CornerRadius="12" Height="36" Padding="10,7" FontSize="13" KeyDown="CalendarEventInput_KeyDown"/>
+                                    <TextBox x:Name="CalendarEventTitleBox" AutomationProperties.Name="Event title" AutomationProperties.HelpText="Enter an event title or paste a Zoom or Meet link, then press Enter to add" PlaceholderText="+ Add event (or paste Zoom/Meet link)" Background="#131824" BorderBrush="#2638BDF8" BorderThickness="1" Foreground="White" CornerRadius="12" Height="36" Padding="12,7" FontSize="13" KeyDown="CalendarEventInput_KeyDown"/>
+                                    <TextBox x:Name="CalendarEventTimeBox" Grid.Column="1" AutomationProperties.Name="Event time" AutomationProperties.HelpText="Enter time in 24-hour format, for example 14:00" PlaceholderText="14:00" Background="#131824" BorderBrush="#2638BDF8" BorderThickness="1" Foreground="White" CornerRadius="12" Height="36" Padding="10,7" FontSize="13" KeyDown="CalendarEventInput_KeyDown"/>
                                     <Button Grid.Column="2" Content="Add" Click="AddCalendarEvent_Click" Background="#0284C7" Foreground="White" BorderThickness="0" CornerRadius="12" Height="36" Padding="14,0" FontSize="13" FontWeight="SemiBold"/>
                                 </Grid>
 
@@ -582,19 +561,17 @@
                                                         <ColumnDefinition Width="*"/>
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <Rectangle Width="4" Height="18" Fill="{Binding ColorBrush}" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                                    <Rectangle Width="4" Height="18" Fill="{Binding ColorBrush}" RadiusX="2" RadiusY="2" Margin="0,0,12,0" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                     <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                         <Button Loaded="DynamicButton_Loaded" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="12" Padding="10,4" Visibility="{Binding TagVisibility}" Tag="{Binding MeetingUrl}" ToolTipService.ToolTip="{Binding MeetingUrl}" Click="JoinMeeting_Click">
                                                             <StackPanel Orientation="Horizontal" Spacing="5">
-                                                                <FontIcon Glyph="&#xE714;" FontSize="11" Foreground="#38BDF8"/>
+                                                                <FontIcon Glyph="&#xE714;" FontSize="11" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
                                                                 <TextBlock Text="{Binding TagText}" Foreground="#38BDF8" FontSize="12" FontWeight="Bold"/>
                                                             </StackPanel>
                                                         </Button>
                                                         <TextBlock Text="{Binding TimeText}" Foreground="#94A3B8" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                                        <Button Loaded="DynamicButton_Loaded" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" Tag="{Binding Id}" Click="DeleteCalendarEvent_Click" Foreground="#94A3B8" VerticalAlignment="Center">
-                                                            <FontIcon Glyph="&#xE711;" FontSize="9"/>
-                                                        </Button>
+                                                        <controls:AccessibleIconButton Loaded="DynamicButton_Loaded" AccessibleName="{Binding DeleteAccessibleName}" Glyph="&#xE711;" GlyphSize="9" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" Tag="{Binding Id}" Click="DeleteCalendarEvent_Click" Foreground="#94A3B8" VerticalAlignment="Center"/>
                                                     </StackPanel>
                                                 </Grid>
                                             </Border>
@@ -621,10 +598,8 @@
                                     </Grid.ColumnDefinitions>
 
                                     <Grid Grid.Column="0">
-                                        <TextBox x:Name="TaskInputBox" PlaceholderText="+   New task (e.g. Call client at 4pm)" Background="#151324" BorderBrush="#33A855F7" BorderThickness="1" Foreground="White" CornerRadius="14" Height="38" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown" Padding="14,8,38,8" FontSize="13.5"/>
-                                        <Button x:Name="TaskTimeToggleBtn" Click="TaskTimeToggle_Click" Background="Transparent" Foreground="#A855F7" BorderThickness="0" CornerRadius="10" Height="30" Width="30" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" ToolTipService.ToolTip="Set Reminder Time">
-                                            <FontIcon Glyph="&#xE823;" FontSize="13"/>
-                                        </Button>
+                                        <TextBox x:Name="TaskInputBox" AutomationProperties.Name="New task" AutomationProperties.HelpText="Type a task title and optional time such as at 4pm, then press Enter to add" PlaceholderText="+   New task (e.g. Call client at 4pm)" Background="#151324" BorderBrush="#33A855F7" BorderThickness="1" Foreground="White" CornerRadius="14" Height="38" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown" Padding="14,8,38,8" FontSize="13.5"/>
+                                        <controls:AccessibleIconButton x:Name="TaskTimeToggleBtn" Click="TaskTimeToggle_Click" AccessibleName="Set reminder time" Glyph="&#xE823;" GlyphSize="13" Background="Transparent" Foreground="#A855F7" BorderThickness="0" CornerRadius="10" Height="30" Width="30" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                     </Grid>
 
                                     <Button Grid.Column="1" Content="Add" Click="AddTask_Click" Background="#9333EA" Foreground="White" BorderThickness="0" CornerRadius="14" Height="38" Padding="18,0" FontSize="13.5" FontWeight="SemiBold"/>
@@ -637,8 +612,8 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-                                        <FontIcon Glyph="&#xE823;" FontSize="13" Foreground="#C084FC"/>
-                                        <TimePicker x:Name="TaskTimePicker" Foreground="White" Background="Transparent" BorderThickness="0" ClockIdentifier="12HourClock"/>
+                                        <FontIcon Glyph="&#xE823;" FontSize="13" Foreground="#C084FC" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TimePicker x:Name="TaskTimePicker" AutomationProperties.Name="Task reminder time" AutomationProperties.HelpText="Choose a reminder time in 12-hour format" Foreground="White" Background="Transparent" BorderThickness="0" ClockIdentifier="12HourClock"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                         <Button Content="Clear" Click="TaskTimeCancel_Click" Background="Transparent" Foreground="#94A3B8" BorderThickness="0" CornerRadius="10" Height="28" Padding="10,0" FontSize="12"/>
@@ -667,26 +642,24 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
 
-                                                <ToggleButton IsChecked="{Binding IsCompleted, Mode=TwoWay}" Click="Task_Checked" Background="Transparent" BorderThickness="0" Padding="0" MinWidth="0" MinHeight="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                                                <ToggleButton IsChecked="{Binding IsCompleted, Mode=TwoWay}" Click="Task_Checked" AutomationProperties.Name="{Binding ToggleAccessibleName}" Background="Transparent" BorderThickness="0" Padding="0" MinWidth="0" MinHeight="0" Margin="0,0,12,0" VerticalAlignment="Center">
                                                     <Grid Width="20" Height="20">
-                                                        <Ellipse Width="18" Height="18" Stroke="#A855F7" StrokeThickness="2" Visibility="{Binding IncompleteVisibility}"/>
-                                                        <Ellipse Width="18" Height="18" Fill="#10B981" Visibility="{Binding StrikethroughVisibility}"/>
-                                                        <FontIcon Glyph="&#xE73E;" FontSize="10" Foreground="#090D16" Visibility="{Binding StrikethroughVisibility}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        <Ellipse Width="18" Height="18" Stroke="#A855F7" StrokeThickness="2" Visibility="{Binding IncompleteVisibility}" AutomationProperties.AccessibilityView="Raw"/>
+                                                        <Ellipse Width="18" Height="18" Fill="#10B981" Visibility="{Binding StrikethroughVisibility}" AutomationProperties.AccessibilityView="Raw"/>
+                                                        <FontIcon Glyph="&#xE73E;" FontSize="10" Foreground="#090D16" Visibility="{Binding StrikethroughVisibility}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                     </Grid>
                                                 </ToggleButton>
 
                                                 <Grid Grid.Column="1" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Title}" Foreground="{Binding TitleBrush}" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
-                                                    <Rectangle Height="1.3" Fill="#94A3B8" VerticalAlignment="Center" HorizontalAlignment="Stretch" Visibility="{Binding StrikethroughVisibility}"/>
+                                                    <Rectangle Height="1.3" Fill="#94A3B8" VerticalAlignment="Center" HorizontalAlignment="Stretch" Visibility="{Binding StrikethroughVisibility}" AutomationProperties.AccessibilityView="Raw"/>
                                                 </Grid>
 
                                                 <Border Grid.Column="2" Background="#22A855F7" CornerRadius="8" Padding="7,2" Margin="10,0,6,0" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding DisplayTime}" Foreground="#D8B4FE" FontSize="11.5" FontWeight="SemiBold"/>
                                                 </Border>
 
-                                                <Button Grid.Column="3" Loaded="DynamicButton_Loaded" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" Tag="{Binding Id}" Click="DeleteTask_Click" Foreground="#94A3B8" VerticalAlignment="Center">
-                                                    <FontIcon Glyph="&#xE711;" FontSize="9"/>
-                                                </Button>
+                                                <controls:AccessibleIconButton Grid.Column="3" Loaded="DynamicButton_Loaded" AccessibleName="{Binding DeleteAccessibleName}" Glyph="&#xE711;" GlyphSize="9" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" Tag="{Binding Id}" Click="DeleteTask_Click" Foreground="#94A3B8" VerticalAlignment="Center"/>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>
@@ -704,8 +677,8 @@
                                 </Grid.ColumnDefinitions>
 
                                 <Grid Grid.Column="0">
-                                    <TextBox x:Name="ClipboardSearchBox" PlaceholderText="Search text, images, or app name" TextChanged="ClipboardSearchBox_TextChanged" Background="#111C24" BorderBrush="#3306B6D4" BorderThickness="1" Foreground="White" CornerRadius="14" Height="38" VerticalAlignment="Center" Padding="36,8,12,8" FontSize="13.5"/>
-                                    <FontIcon Glyph="&#xE721;" FontSize="13" Foreground="#06B6D4" HorizontalAlignment="Left" Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                    <TextBox x:Name="ClipboardSearchBox" AutomationProperties.Name="Search clipboard history" AutomationProperties.HelpText="Filter clipboard items by text, image, or source application" PlaceholderText="Search text, images, or app name" TextChanged="ClipboardSearchBox_TextChanged" Background="#111C24" BorderBrush="#3306B6D4" BorderThickness="1" Foreground="White" CornerRadius="14" Height="38" VerticalAlignment="Center" Padding="36,8,12,8" FontSize="13.5"/>
+                                    <FontIcon Glyph="&#xE721;" FontSize="13" Foreground="#06B6D4" HorizontalAlignment="Left" Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
 
                                 <Button Grid.Column="1" Content="Clear" Click="ClearClipboard_Click" Background="#0891B2" Foreground="White" BorderThickness="0" CornerRadius="14" Height="38" Padding="16,0" FontSize="13.5" FontWeight="SemiBold"/>
@@ -743,12 +716,12 @@
                                                 <!-- Text/Link/Color Badge OR Copied Image Thumbnail -->
                                                 <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
                                                     <Border Background="{Binding BadgeBrush}" CornerRadius="7" Width="26" Height="26" Visibility="{Binding TextBadgeVisibility}" VerticalAlignment="Center">
-                                                        <FontIcon Glyph="{Binding BadgeGlyph}" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        <FontIcon Glyph="{Binding BadgeGlyph}" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                     </Border>
                                                     <Border Width="44" Height="28" CornerRadius="6" Background="#0B0C10" BorderBrush="#6606B6D4" BorderThickness="1" Visibility="{Binding ImageThumbnailVisibility}" VerticalAlignment="Center">
                                                         <Grid CornerRadius="5">
-                                                            <FontIcon Glyph="&#xEB9F;" FontSize="12" Foreground="#06B6D4" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                            <Image Source="{Binding ImagePreviewSource}" Stretch="UniformToFill"/>
+                                                            <FontIcon Glyph="&#xEB9F;" FontSize="12" Foreground="#06B6D4" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                            <Image Source="{Binding ImagePreviewSource}" Stretch="UniformToFill" AutomationProperties.Name="{Binding ThumbnailAccessibleName}" AutomationProperties.AccessibilityView="{Binding ThumbnailAccessibilityView}"/>
                                                         </Grid>
                                                     </Border>
                                                 </Grid>
@@ -778,15 +751,9 @@
 
                                                 <!-- Action Buttons with 3D Depth & Noise -->
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="8,0,0,0">
-                                                    <Button Loaded="DynamicButton_Loaded" Click="ToggleMaskClipboard_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Hide / Unmask" AutomationProperties.Name="Hide or unmask item">
-                                                        <FontIcon Glyph="&#xED1A;" FontSize="10" Foreground="#94A3B8"/>
-                                                    </Button>
-                                                    <Button Loaded="DynamicButton_Loaded" Click="TogglePinClipboard_Click" Tag="{Binding Id}" Background="{Binding PinBackground}" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Pin Item" AutomationProperties.Name="Pin item">
-                                                        <FontIcon Glyph="&#xE718;" FontSize="10" Foreground="{Binding PinForeground}"/>
-                                                    </Button>
-                                                    <Button Loaded="DynamicButton_Loaded" Click="DeleteClipboardItem_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Remove" AutomationProperties.Name="Remove clipboard item">
-                                                        <FontIcon Glyph="&#xE711;" FontSize="9" Foreground="#F87171"/>
-                                                    </Button>
+                                                    <controls:AccessibleIconButton Loaded="DynamicButton_Loaded" Click="ToggleMaskClipboard_Click" Tag="{Binding Id}" AccessibleName="{Binding MaskAccessibleName}" Glyph="&#xED1A;" GlyphSize="10" GlyphForeground="#94A3B8" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0"/>
+                                                    <controls:AccessibleIconButton Loaded="DynamicButton_Loaded" Click="TogglePinClipboard_Click" Tag="{Binding Id}" AccessibleName="{Binding PinAccessibleName}" Glyph="&#xE718;" GlyphSize="10" GlyphForeground="{Binding PinForeground}" Background="{Binding PinBackground}" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0"/>
+                                                    <controls:AccessibleIconButton Loaded="DynamicButton_Loaded" Click="DeleteClipboardItem_Click" Tag="{Binding Id}" AccessibleName="{Binding DeleteAccessibleName}" Glyph="&#xE711;" GlyphSize="9" GlyphForeground="#F87171" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="26" Height="26" Padding="0"/>
                                                     <TextBlock Text="{Binding TimeString}" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center" Margin="4,0,0,0" MaxLines="1"/>
                                                 </StackPanel>
                                             </Grid>
@@ -824,10 +791,13 @@
                                             <Grid CornerRadius="11">
                                                 <!-- Fallback file type badge behind thumbnail -->
                                                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="2">
-                                                    <FontIcon Glyph="&#xE8A5;" FontSize="22" Foreground="#EC4899"/>
+                                                    <FontIcon Glyph="&#xE8A5;" FontSize="22" Foreground="#EC4899" AutomationProperties.AccessibilityView="Raw"/>
                                                     <TextBlock Text="{Binding ExtensionLabel}" FontSize="10" FontWeight="Bold" Foreground="#F472B6" HorizontalAlignment="Center"/>
                                                 </StackPanel>
-                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                                <Image Source="{Binding Thumbnail}"
+                                                       Stretch="UniformToFill"
+                                                       AutomationProperties.Name="{Binding ThumbnailAccessibleName}"
+                                                       AutomationProperties.AccessibilityView="{Binding ThumbnailAccessibilityView}"/>
                                                 <Border Background="#CD0B0C10" VerticalAlignment="Bottom" Padding="6,3,6,3">
                                                     <TextBlock Text="{Binding FileName}"
                                                                Foreground="White"
@@ -838,20 +808,21 @@
                                                 </Border>
                                             </Grid>
                                         </Button>
-                                        <Button Loaded="DynamicButton_Loaded"
-                                                Click="RemoveShelfItem_Click"
-                                                AutomationProperties.Name="{Binding RemoveAutomationName}"
-                                                Background="#DC141C2E"
-                                                BorderThickness="0"
-                                                CornerRadius="10"
-                                                Width="22"
-                                                Height="22"
-                                                Padding="0"
-                                                HorizontalAlignment="Right"
-                                                VerticalAlignment="Top"
-                                                Margin="0,4,4,0">
-                                            <FontIcon Glyph="&#xE711;" FontSize="8" Foreground="#F87171"/>
-                                        </Button>
+                                        <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
+                                                                       Click="RemoveShelfItem_Click"
+                                                                       AccessibleName="{Binding RemoveAccessibleName}"
+                                                                       Glyph="&#xE711;"
+                                                                       GlyphSize="8"
+                                                                       GlyphForeground="#F87171"
+                                                                       Background="#DC141C2E"
+                                                                       BorderThickness="0"
+                                                                       CornerRadius="10"
+                                                                       Width="22"
+                                                                       Height="22"
+                                                                       Padding="0"
+                                                                       HorizontalAlignment="Right"
+                                                                       VerticalAlignment="Top"
+                                                                       Margin="0,4,4,0"/>
                                     </Grid>
                                 </DataTemplate>
 
@@ -873,7 +844,7 @@
                                             AutomationProperties.Name="Drop or add files to Shelf"
                                             Click="AddFilesToShelf_Click">
                                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
-                                            <FontIcon Glyph="&#xE710;" FontSize="18" Foreground="#EC4899"/>
+                                            <FontIcon Glyph="&#xE710;" FontSize="18" Foreground="#EC4899" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock Text="Drop / Add" FontSize="11.5" FontWeight="SemiBold" Foreground="#F472B6"/>
                                         </StackPanel>
                                     </Button>
@@ -890,7 +861,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#EC4899" VerticalAlignment="Center"/>
+                                    <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#EC4899" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="ShelfStatusText" Text="Drag files in — drag out copies anytime" Foreground="#F472B6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
@@ -950,7 +921,7 @@
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                                 <Button Click="AdjustFocusTime_Click" Tag="-5" Content="-5" Background="#2E2415" Foreground="White" BorderThickness="0" CornerRadius="8" Height="26" Padding="7,0" FontSize="11.5"/>
                                                 <Button Click="AdjustFocusTime_Click" Tag="-1" Content="-1" Background="#2E2415" Foreground="White" BorderThickness="0" CornerRadius="8" Height="26" Padding="7,0" FontSize="11.5"/>
-                                                <TextBox x:Name="CustomFocusMinutesBox" Text="25" KeyDown="CustomFocusMinutesBox_KeyDown" LostFocus="CustomFocusMinutesBox_LostFocus" Width="48" Height="26" Padding="4,2" FontSize="12" FontWeight="Bold" TextAlignment="Center" Background="#0B0C10" Foreground="#FBBF24" BorderBrush="#40F59E0B" BorderThickness="1" CornerRadius="8" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="CustomFocusMinutesBox" AutomationProperties.Name="Focus duration in minutes" AutomationProperties.HelpText="Enter a duration between 1 and 240 minutes" Text="25" KeyDown="CustomFocusMinutesBox_KeyDown" LostFocus="CustomFocusMinutesBox_LostFocus" Width="48" Height="26" Padding="4,2" FontSize="12" FontWeight="Bold" TextAlignment="Center" Background="#0B0C10" Foreground="#FBBF24" BorderBrush="#40F59E0B" BorderThickness="1" CornerRadius="8" VerticalAlignment="Center"/>
                                                 <TextBlock Text="min" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="2,0"/>
                                                 <Button Click="AdjustFocusTime_Click" Tag="1" Content="+1" Background="#2E2415" Foreground="White" BorderThickness="0" CornerRadius="8" Height="26" Padding="7,0" FontSize="11.5"/>
                                                 <Button Click="AdjustFocusTime_Click" Tag="5" Content="+5" Background="#2E2415" Foreground="White" BorderThickness="0" CornerRadius="8" Height="26" Padding="7,0" FontSize="11.5"/>
@@ -966,15 +937,9 @@
                                             </Grid.ColumnDefinitions>
 
                                             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                                <Button Click="StartTimer_Click" Background="#F59E0B" BorderThickness="0" CornerRadius="14" Width="64" Height="40" Padding="0">
-                                                    <FontIcon x:Name="PomodoroPlayPauseIcon" Glyph="&#xE768;" FontSize="17" Foreground="#0B0C10"/>
-                                                </Button>
-                                                <Button Click="ResetTimer_Click" Background="#26FFFFFF" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0" ToolTipService.ToolTip="Reset to Custom Time">
-                                                    <FontIcon Glyph="&#xE72C;" FontSize="15" Foreground="White"/>
-                                                </Button>
-                                                <Button Click="SkipTimer_Click" Background="#26FFFFFF" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0" ToolTipService.ToolTip="Skip Phase">
-                                                    <FontIcon Glyph="&#xE893;" FontSize="15" Foreground="White"/>
-                                                </Button>
+                                                <controls:AccessibleIconButton x:Name="PomodoroPlayPauseBtn" Click="StartTimer_Click" AccessibleName="Start focus timer" Glyph="&#xE768;" GlyphSize="17" GlyphForeground="#0B0C10" Background="#F59E0B" BorderThickness="0" CornerRadius="14" Width="64" Height="40" Padding="0"/>
+                                                <controls:AccessibleIconButton Click="ResetTimer_Click" AccessibleName="Reset to custom time" Glyph="&#xE72C;" GlyphSize="15" GlyphForeground="White" Background="#26FFFFFF" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0"/>
+                                                <controls:AccessibleIconButton Click="SkipTimer_Click" AccessibleName="Skip phase" Glyph="&#xE893;" GlyphSize="15" GlyphForeground="White" Background="#26FFFFFF" BorderThickness="0" CornerRadius="20" Width="40" Height="40" Padding="0"/>
                                             </StackPanel>
 
                                             <StackPanel x:Name="PomodoroSessionsPanel" Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
@@ -986,7 +951,7 @@
                                         </Grid>
                                     </Grid>
                                 </Border>
-                                <Ellipse Width="6" Height="6" Fill="#F59E0B" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-2,0,0"/>
+                                <Ellipse Width="6" Height="6" Fill="#F59E0B" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-2,0,0" AutomationProperties.AccessibilityView="Raw"/>
                             </Grid>
                         </StackPanel>
 
@@ -1005,7 +970,7 @@
                                     <StackPanel Spacing="5">
                                         <Grid>
                                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                                <FontIcon Glyph="&#xE950;" FontSize="12" Foreground="#22D3EE"/>
+                                                <FontIcon Glyph="&#xE950;" FontSize="12" Foreground="#22D3EE" AutomationProperties.AccessibilityView="Raw"/>
                                                 <TextBlock Text="CPU" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
                                             </StackPanel>
                                             <TextBlock x:Name="SysCpuText" Text="0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="Bold" HorizontalAlignment="Right"/>
@@ -1020,7 +985,7 @@
                                     <StackPanel Spacing="5">
                                         <Grid>
                                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                                <FontIcon x:Name="SysRamIcon" Glyph="&#xE964;" FontSize="12" Foreground="#A855F7"/>
+                                                <FontIcon x:Name="SysRamIcon" Glyph="&#xE964;" FontSize="12" Foreground="#A855F7" AutomationProperties.AccessibilityView="Raw"/>
                                                 <TextBlock Text="RAM" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
                                             </StackPanel>
                                             <TextBlock x:Name="SysRamPercentText" Text="0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="Bold" HorizontalAlignment="Right"/>
@@ -1034,7 +999,7 @@
                                 <Border Grid.Column="2" Background="#0C0D10" BorderBrush="#2610B981" BorderThickness="1" CornerRadius="14" Padding="11,9">
                                     <StackPanel Spacing="4">
                                         <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <FontIcon Glyph="&#xE774;" FontSize="12" Foreground="#10B981"/>
+                                            <FontIcon Glyph="&#xE774;" FontSize="12" Foreground="#10B981" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock Text="NETWORK" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
                                         </StackPanel>
                                         <TextBlock x:Name="SysNetDownText" Text="↓ 0 KB/s" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold"/>
@@ -1053,12 +1018,12 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                            <FontIcon Glyph="&#xE7F6;" FontSize="11.5" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                            <FontIcon Glyph="&#xE7F6;" FontSize="11.5" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock x:Name="SysAudioDeviceText" Text="Default Audio Output" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <Button x:Name="SysMicMuteBtn" Grid.Column="1" Click="SysMicMuteBtn_Click" Background="#162234" BorderThickness="0" CornerRadius="9" Height="24" Padding="8,0" ToolTipService.ToolTip="Mute / Unmute Microphone">
                                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                                <FontIcon x:Name="SysMicMuteIcon" Glyph="&#xE720;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center"/>
+                                                <FontIcon x:Name="SysMicMuteIcon" Glyph="&#xE720;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                 <TextBlock x:Name="SysMicMuteText" Text="Mic On" Foreground="#E2E8F0" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </Button>
@@ -1071,10 +1036,8 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="38"/>
                                         </Grid.ColumnDefinitions>
-                                        <Button x:Name="SysMuteBtn" Click="SysMuteBtn_Click" Background="#18FFFFFF" BorderThickness="0" CornerRadius="10" Width="30" Height="28" Padding="0" ToolTipService.ToolTip="Mute / Unmute">
-                                            <FontIcon x:Name="SysMuteIcon" Glyph="&#xE767;" FontSize="13" Foreground="#38BDF8"/>
-                                        </Button>
-                                        <Slider x:Name="SysVolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="SysVolumeSlider_ValueChanged"/>
+                                        <controls:AccessibleIconButton x:Name="SysMuteBtn" Click="SysMuteBtn_Click" AccessibleName="Mute audio" Glyph="&#xE767;" GlyphSize="13" GlyphForeground="#38BDF8" Background="#18FFFFFF" BorderThickness="0" CornerRadius="10" Width="30" Height="28" Padding="0"/>
+                                        <Slider x:Name="SysVolumeSlider" Grid.Column="1" AutomationProperties.Name="System volume" AutomationProperties.HelpText="Adjust system audio volume from 0 to 100 percent" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="SysVolumeSlider_ValueChanged"/>
                                         <TextBlock x:Name="SysVolumeText" Grid.Column="2" Text="50%" Foreground="#E2E8F0" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" TextAlignment="Right"/>
                                     </Grid>
 
@@ -1086,9 +1049,9 @@
                                             <ColumnDefinition Width="38"/>
                                         </Grid.ColumnDefinitions>
                                         <Border Background="#18FFFFFF" CornerRadius="10" Width="30" Height="28">
-                                            <FontIcon Glyph="&#xE706;" FontSize="13" Foreground="#FBBF24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <FontIcon Glyph="&#xE706;" FontSize="13" Foreground="#FBBF24" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         </Border>
-                                        <Slider x:Name="SysBrightnessSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="80" VerticalAlignment="Center" ValueChanged="SysBrightnessSlider_ValueChanged"/>
+                                        <Slider x:Name="SysBrightnessSlider" Grid.Column="1" AutomationProperties.Name="Screen brightness" AutomationProperties.HelpText="Adjust display brightness from 0 to 100 percent" Minimum="0" Maximum="100" Value="80" VerticalAlignment="Center" ValueChanged="SysBrightnessSlider_ValueChanged"/>
                                         <TextBlock x:Name="SysBrightnessText" Grid.Column="2" Text="80%" Foreground="#E2E8F0" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" TextAlignment="Right"/>
                                     </Grid>
                                 </StackPanel>
@@ -1104,21 +1067,21 @@
 
                                 <Border Grid.Column="0" Background="#0C0D10" BorderBrush="#2210B981" BorderThickness="1" CornerRadius="12" Padding="9,6">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon x:Name="SysWifiIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" VerticalAlignment="Center"/>
+                                        <FontIcon x:Name="SysWifiIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="SysWifiStatusText" Text="Wi-Fi Off" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
                                 <Border Grid.Column="1" Background="#0C0D10" BorderBrush="#2238BDF8" BorderThickness="1" CornerRadius="12" Padding="9,6">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon x:Name="SysEthIcon" Glyph="&#xE839;" FontSize="12" Foreground="#64748B" VerticalAlignment="Center"/>
+                                        <FontIcon x:Name="SysEthIcon" Glyph="&#xE839;" FontSize="12" Foreground="#64748B" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="SysEthernetStatusText" Text="Ethernet Off" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
                                 <Border Grid.Column="2" Background="#0C0D10" BorderBrush="#22818CF8" BorderThickness="1" CornerRadius="12" Padding="9,6">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon x:Name="SysBtIcon" Glyph="&#xE702;" FontSize="12" Foreground="#818CF8" VerticalAlignment="Center"/>
+                                        <FontIcon x:Name="SysBtIcon" Glyph="&#xE702;" FontSize="12" Foreground="#818CF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="SysBluetoothStatusText" Text="BT Idle" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
@@ -1145,7 +1108,7 @@
                                     </Grid.ColumnDefinitions>
 
                                     <Border Grid.Column="0" Width="34" Height="34" CornerRadius="10" Background="#2214B8A6" BorderBrush="#4014B8A6" BorderThickness="1" VerticalAlignment="Center">
-                                        <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#2DD4BF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#2DD4BF" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     </Border>
 
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
@@ -1172,13 +1135,13 @@
                                 </Grid.ColumnDefinitions>
 
                                 <Grid Grid.Column="0">
-                                    <TextBox x:Name="DataGuardSearchBox" PlaceholderText="Search apps..." TextChanged="DataGuardSearchBox_TextChanged" Background="#0D1416" BorderBrush="#3314B8A6" BorderThickness="1" Foreground="White" CornerRadius="12" Height="34" VerticalAlignment="Center" Padding="32,6,10,6" FontSize="12.5"/>
-                                    <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="#14B8A6" HorizontalAlignment="Left" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                    <TextBox x:Name="DataGuardSearchBox" AutomationProperties.Name="Search Data Guard apps" PlaceholderText="Search apps..." TextChanged="DataGuardSearchBox_TextChanged" Background="#0D1416" BorderBrush="#3314B8A6" BorderThickness="1" Foreground="White" CornerRadius="12" Height="34" VerticalAlignment="Center" Padding="32,6,10,6" FontSize="12.5"/>
+                                    <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="#14B8A6" HorizontalAlignment="Left" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
 
                                 <Button Grid.Column="1" Content="+ Add App" Click="DataGuardAddApp_Click" Background="#2614B8A6" BorderBrush="#5514B8A6" BorderThickness="1" Foreground="#99F6E4" CornerRadius="10" Height="34" Padding="10,0" FontSize="12" FontWeight="SemiBold"/>
                                 <Button Grid.Column="2" Click="DataGuardRefresh_Click" Background="#161A22" BorderThickness="0" Foreground="#CBD5E1" CornerRadius="10" Height="34" Padding="9,0" FontSize="12" ToolTipService.ToolTip="Refresh app list" AutomationProperties.Name="Refresh apps">
-                                    <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#CBD5E1"/>
+                                    <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#CBD5E1" AutomationProperties.AccessibilityView="Raw"/>
                                 </Button>
                                 <Button Grid.Column="3" Content="Uncheck All" Click="DataGuardClearAllowed_Click" Background="#161A22" BorderThickness="0" Foreground="#94A3B8" CornerRadius="10" Height="34" Padding="9,0" FontSize="11.5" ToolTipService.ToolTip="Uncheck all allowed apps"/>
                             </Grid>
@@ -1203,7 +1166,7 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
 
-                                                <CheckBox Grid.Column="0" MinWidth="0" Padding="0" VerticalAlignment="Center" IsChecked="{Binding IsAllowed, Mode=OneWay}" Tag="{Binding Id}" Click="DataGuardAppCheckBox_Click"/>
+                                                <CheckBox Grid.Column="0" MinWidth="0" Padding="0" VerticalAlignment="Center" IsChecked="{Binding IsAllowed, Mode=OneWay}" Tag="{Binding Id}" Click="DataGuardAppCheckBox_Click" AutomationProperties.Name="{Binding DisplayName}"/>
 
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                                     <TextBlock Text="{Binding DisplayName}" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
@@ -1211,7 +1174,7 @@
                                                 </StackPanel>
 
                                                 <Button Grid.Column="2" Loaded="DynamicButton_Loaded" Click="DataGuardRemoveApp_Click" Tag="{Binding Id}" Background="#1E293B" BorderThickness="0" CornerRadius="10" Width="24" Height="24" Padding="0" VerticalAlignment="Center" ToolTipService.ToolTip="Remove from list" AutomationProperties.Name="Remove app">
-                                                    <FontIcon Glyph="&#xE711;" FontSize="9" Foreground="#94A3B8"/>
+                                                    <FontIcon Glyph="&#xE711;" FontSize="9" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
                                                 </Button>
                                             </Grid>
                                         </Border>
@@ -1232,47 +1195,38 @@
                             <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="8" Padding="0,0,2,0">
                                     <!-- Position Drag & Lock -->
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,9">
-                                        <StackPanel Spacing="8">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Lock Island Position" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="Unlock to drag the island anywhere on screen, then lock it in place" Foreground="#94A3B8" FontSize="11.5"/>
+                                    <controls:SettingsToggleCard x:Name="LockPositionToggle"
+                                                                 Title="Lock Island Position"
+                                                                 Subtitle="Unlock to drag the island anywhere on screen, then lock it in place"
+                                                                 IsOn="True"
+                                                                 CardPadding="14,9"
+                                                                 Toggled="LockPositionToggle_Toggled">
+                                        <controls:SettingsToggleCard.FooterContent>
+                                            <StackPanel Spacing="8">
+                                                <Grid>
+                                                    <TextBlock x:Name="PositionCoordsText" Text="Anchored: Top Center" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center"/>
+                                                    <Button Click="ResetPosition_Click" Content="Reset to Top Center" Background="#1A1D29" Foreground="#C7D2FE" BorderThickness="0" CornerRadius="9" Height="26" Padding="10,0" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                                <StackPanel x:Name="PositionNudgeRow" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                                                    <TextBlock Text="Nudge:" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                    <Button Click="NudgePosition_Click" Tag="-20,0" Content="Left" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island left"/>
+                                                    <Button Click="NudgePosition_Click" Tag="0,-20" Content="Up" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island up"/>
+                                                    <Button Click="NudgePosition_Click" Tag="0,20" Content="Down" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island down"/>
+                                                    <Button Click="NudgePosition_Click" Tag="20,0" Content="Right" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island right"/>
                                                 </StackPanel>
-                                                <ToggleSwitch x:Name="LockPositionToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="LockPositionToggle_Toggled" VerticalAlignment="Center"/>
-                                            </Grid>
-                                            <Grid>
-                                                <TextBlock x:Name="PositionCoordsText" Text="Anchored: Top Center" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center"/>
-                                                <Button Click="ResetPosition_Click" Content="Reset to Top Center" Background="#1A1D29" Foreground="#C7D2FE" BorderThickness="0" CornerRadius="9" Height="26" Padding="10,0" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                                            </Grid>
-                                            <StackPanel x:Name="PositionNudgeRow" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
-                                                <TextBlock Text="Nudge:" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                                <Button Click="NudgePosition_Click" Tag="-20,0" Content="Left" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island left"/>
-                                                <Button Click="NudgePosition_Click" Tag="0,-20" Content="Up" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island up"/>
-                                                <Button Click="NudgePosition_Click" Tag="0,20" Content="Down" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island down"/>
-                                                <Button Click="NudgePosition_Click" Tag="20,0" Content="Right" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11" AutomationProperties.Name="Move island right"/>
                                             </StackPanel>
-                                        </StackPanel>
-                                    </Border>
+                                        </controls:SettingsToggleCard.FooterContent>
+                                    </controls:SettingsToggleCard>
 
                                     <!-- High RAM Alert Threshold -->
-                                    <Border Background="#0C0D12" BorderBrush="#26EF4444" BorderThickness="1" CornerRadius="14" Padding="14,9">
-                                        <StackPanel Spacing="8">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="High RAM Alert in Collapsed View" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                    <TextBlock x:Name="RamThresholdSubtext" Text="Warn in collapsed pill when RAM usage reaches 80%" Foreground="#94A3B8" FontSize="11.5"/>
-                                                </StackPanel>
-                                                <ToggleSwitch x:Name="RamAlertToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="RamAlertToggle_Toggled" VerticalAlignment="Center"/>
-                                            </Grid>
+                                    <controls:SettingsToggleCard x:Name="RamAlertToggle"
+                                                                 Title="High RAM Alert in Collapsed View"
+                                                                 Subtitle="Warn in collapsed pill when RAM usage reaches 80%"
+                                                                 IsOn="True"
+                                                                 CardBorderBrush="#26EF4444"
+                                                                 CardPadding="14,9"
+                                                                 Toggled="RamAlertToggle_Toggled">
+                                        <controls:SettingsToggleCard.FooterContent>
                                             <StackPanel Orientation="Horizontal" Spacing="6">
                                                 <TextBlock Text="Threshold:" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                                 <Button x:Name="RamThresh75Btn" Click="RamThreshold_Click" Tag="75" Content="75%" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11"/>
@@ -1280,94 +1234,46 @@
                                                 <Button x:Name="RamThresh85Btn" Click="RamThreshold_Click" Tag="85" Content="85%" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11"/>
                                                 <Button x:Name="RamThresh90Btn" Click="RamThreshold_Click" Tag="90" Content="90%" Background="#1A1D29" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="24" Padding="9,0" FontSize="11"/>
                                             </StackPanel>
-                                        </StackPanel>
-                                    </Border>
+                                        </controls:SettingsToggleCard.FooterContent>
+                                    </controls:SettingsToggleCard>
 
                                     <!-- Live System HUDs -->
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Collapsed System HUDs" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Show Volume, Brightness, Bluetooth, Ethernet &amp; Caps Lock in pill" Foreground="#94A3B8" FontSize="11.5"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="SystemHudsToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="SystemHudsToggle_Toggled" VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </Border>
+                                    <controls:SettingsToggleCard x:Name="SystemHudsToggle"
+                                                                 Title="Collapsed System HUDs"
+                                                                 Subtitle="Show Volume, Brightness, Bluetooth, Ethernet &amp; Caps Lock in pill"
+                                                                 IsOn="True"
+                                                                 Toggled="SystemHudsToggle_Toggled"/>
 
                                     <!-- Live Metrics in Idle Carousel -->
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Live RAM/CPU in Idle Carousel" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Cycle live RAM &amp; CPU stats alongside Time and Battery" Foreground="#94A3B8" FontSize="11.5"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="IdleMetricsToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="IdleMetricsToggle_Toggled" VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </Border>
+                                    <controls:SettingsToggleCard x:Name="IdleMetricsToggle"
+                                                                 Title="Live RAM/CPU in Idle Carousel"
+                                                                 Subtitle="Cycle live RAM &amp; CPU stats alongside Time and Battery"
+                                                                 IsOn="True"
+                                                                 Toggled="IdleMetricsToggle_Toggled"/>
 
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Switch Tabs on Icon Hover" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Switch between modules automatically just by hovering over top icons" Foreground="#94A3B8" FontSize="11.5"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="SwitchTabsOnHoverToggle" Grid.Column="1" IsOn="False" OnContent="" OffContent="" MinWidth="0" Toggled="SwitchTabsOnHoverToggle_Toggled" VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </Border>
+                                    <controls:SettingsToggleCard x:Name="SwitchTabsOnHoverToggle"
+                                                                 Title="Switch Tabs on Icon Hover"
+                                                                 Subtitle="Switch between modules automatically just by hovering over top icons"
+                                                                 IsOn="False"
+                                                                 Toggled="SwitchTabsOnHoverToggle_Toggled"/>
 
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Expand Island on Click" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Click pill to open instead of hover (click ✕ or outside to close)" Foreground="#94A3B8" FontSize="11.5"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="ExpandOnClickToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="ExpandOnClickToggle_Toggled" VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </Border>
+                                    <controls:SettingsToggleCard x:Name="ExpandOnClickToggle"
+                                                                 Title="Expand Island on Click"
+                                                                 Subtitle="Click pill to open instead of hover (click ✕ or outside to close)"
+                                                                 IsOn="True"
+                                                                 Toggled="ExpandOnClickToggle_Toggled"/>
 
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Always Show in Alt+Tab" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Keep IslandOS visible in the Windows task switcher even when collapsed" Foreground="#94A3B8" FontSize="11.5"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="AlwaysShowInAltTabToggle" Grid.Column="1" IsOn="False" OnContent="" OffContent="" MinWidth="0" Toggled="AlwaysShowInAltTabToggle_Toggled" VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </Border>
+                                    <controls:SettingsToggleCard x:Name="AlwaysShowInAltTabToggle"
+                                                                 Title="Always Show in Alt+Tab"
+                                                                 Subtitle="Keep IslandOS visible in the Windows task switcher even when collapsed"
+                                                                 IsOn="False"
+                                                                 Toggled="AlwaysShowInAltTabToggle_Toggled"/>
 
-                                    <Border Background="#0C0D12" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,8">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Auto-Expand on Notifications" Foreground="White" FontSize="13.5" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Briefly expand island to show incoming notifications then contract" Foreground="#94A3B8" FontSize="11.5"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="AutoNotificationToggle" Grid.Column="1" IsOn="True" OnContent="" OffContent="" MinWidth="0" Toggled="AutoNotificationToggle_Toggled" VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </Border>
+                                    <controls:SettingsToggleCard x:Name="AutoNotificationToggle"
+                                                                 Title="Auto-Expand on Notifications"
+                                                                 Subtitle="Briefly expand island to show incoming notifications then contract"
+                                                                 IsOn="True"
+                                                                 Toggled="AutoNotificationToggle_Toggled"/>
                                 </StackPanel>
                             </ScrollViewer>
                         </StackPanel>
