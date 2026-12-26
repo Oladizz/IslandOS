@@ -2268,11 +2268,6 @@ namespace IslandOS.UI
             SyncAudioWaveformState();
         }
 
-        private void MainWindow_Closed(object sender, WindowEventArgs args)
-        {
-            CleanupHardwareMonitors();
-        }
-
         private async void ExitApp_Click(object sender, RoutedEventArgs e)
         {
             if (_isExiting) return;
