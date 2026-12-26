@@ -1,8 +1,18 @@
 pub mod ocr;
-mod clipboard;
-mod hooks;
-mod audio;
-mod database;
 pub mod nlp_tasks;
+pub mod recorder_dsp;
+
+#[cfg(target_os = "windows")]
+mod clipboard;
+#[cfg(target_os = "windows")]
+mod hooks;
+#[cfg(target_os = "windows")]
+mod audio;
+#[cfg(target_os = "windows")]
+mod database;
+#[cfg(target_os = "windows")]
 mod shelf;
+#[cfg(target_os = "windows")]
 mod activity;
+#[cfg(target_os = "windows")]
+pub mod recorder;

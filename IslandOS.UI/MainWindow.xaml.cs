@@ -223,6 +223,15 @@ namespace IslandOS.UI
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
         private bool _isUpdatingDataGuardToggle = false;
 
+        // Screen Recorder State (Phase 1)
+        private ScreenRecorderController _recorderController;
+        private CameraOverlayWindow _cameraOverlay;
+        private DispatcherTimer _recorderTimer;
+        private List<CapturableWindowInfo> _capturableWindows = new();
+        private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
+        private bool _isRecordingActive = false;
+        private bool _recDotPulseOn = true;
+
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private bool _isExpanded = false;
@@ -554,6 +563,7 @@ namespace IslandOS.UI
 
                 _ = InitializePersistenceAndHydrateAsync();
                 InitializeDataGuard();
+                InitializeScreenRecorder();
                 UpdatePomodoroDotsUI();
 
                 SetupMediaSync();
@@ -702,7 +712,11 @@ namespace IslandOS.UI
             }
 
             FrameworkElement activeLayer;
-            if (_isOsdHudActive)
+            if (_isRecordingActive && CollapsedRecording != null)
+            {
+                activeLayer = CollapsedRecording;
+            }
+            else if (_isOsdHudActive)
             {
                 activeLayer = CollapsedOsdHud;
             }
@@ -725,10 +739,13 @@ namespace IslandOS.UI
 
             foreach (var layer in new FrameworkElement[]
             {
-                CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert
+                CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert, CollapsedRecording
             })
             {
-                AnimateLayer(layer, layer == activeLayer, 8);
+                if (layer != null)
+                {
+                    AnimateLayer(layer, layer == activeLayer, 8);
+                }
             }
 
             if (!_isExpanded && !_isNotificationShowing)
@@ -1208,6 +1225,13 @@ namespace IslandOS.UI
 
                 // Global Hotkey: Win + Shift + I
                 RegisterHotKey(_hwnd, 1, 0x000C, 0x49);
+                // Recorder Global Hotkeys: Ctrl + Shift + R / P / M / N / C / A (MOD_CONTROL=0x0002 | MOD_SHIFT=0x0004 = 0x0006)
+                RegisterHotKey(_hwnd, 2, 0x0006, 0x52); // Ctrl+Shift+R: Start/Stop Recording
+                RegisterHotKey(_hwnd, 3, 0x0006, 0x50); // Ctrl+Shift+P: Pause/Resume
+                RegisterHotKey(_hwnd, 4, 0x0006, 0x4D); // Ctrl+Shift+M: Toggle Mic
+                RegisterHotKey(_hwnd, 5, 0x0006, 0x4E); // Ctrl+Shift+N: Toggle Noise Cancellation
+                RegisterHotKey(_hwnd, 6, 0x0006, 0x43); // Ctrl+Shift+C: Toggle Camera
+                RegisterHotKey(_hwnd, 7, 0x0006, 0x41); // Ctrl+Shift+A: Toggle System Audio
                 _subclassProc = new SubclassProc(WindowProc);
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
 
@@ -1269,7 +1293,15 @@ namespace IslandOS.UI
         {
             if (uMsg == 0x0312) // WM_HOTKEY
             {
-                ToggleIslandVisibility(IslandActivationSource.KeyboardHotkey);
+                int hotkeyId = wParam.ToInt32();
+                if (hotkeyId == 1)
+                {
+                    ToggleIslandVisibility(IslandActivationSource.KeyboardHotkey);
+                }
+                else
+                {
+                    DispatcherQueue.TryEnqueue(() => HandleRecorderHotkey(hotkeyId));
+                }
             }
             else if (uMsg == WM_POWERBROADCAST && wParam == (IntPtr)PBT_POWERSETTINGCHANGE && lParam != IntPtr.Zero)
             {
@@ -1392,6 +1424,7 @@ namespace IslandOS.UI
                     case "Media": logicalW = 490; break;
                     case "System": logicalW = 510; break;
                     case "DataGuard": logicalW = 520; break;
+                    case "Record": logicalW = 520; break;
                     case "Calendar": logicalW = _isCalendarGridView ? 450 : 520; break;
                     case "Tasks": logicalW = 500; break;
                     case "Clipboard": logicalW = 520; break;
@@ -1415,7 +1448,11 @@ namespace IslandOS.UI
             }
             else
             {
-                if (_isOsdHudActive)
+                if (_isRecordingActive)
+                {
+                    _targetWidth = 346;
+                }
+                else if (_isOsdHudActive)
                 {
                     _targetWidth = 252;
                 }
@@ -1728,6 +1765,7 @@ namespace IslandOS.UI
                 "Media" => SpotifyTab,
                 "System" => SystemTab,
                 "DataGuard" => DataGuardTab,
+                "Record" => RecordTab,
                 "Calendar" => CalendarTab,
                 "Tasks" => TasksTab,
                 "Clipboard" => ClipboardTab,
@@ -1892,6 +1930,11 @@ namespace IslandOS.UI
 
         private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
         {
+            if (_isRecordingActive)
+            {
+                return;
+            }
+
             if (!string.IsNullOrWhiteSpace(targetTab))
             {
                 _activeTab = targetTab;
@@ -2025,7 +2068,7 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _cursorOutsideStartTick = 0;
-            if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive)
+            if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive && !_isRecordingActive)
             {
                 ExpandIsland(activationSource: IslandActivationSource.PointerHover);
             }
@@ -2082,6 +2125,11 @@ namespace IslandOS.UI
 
         private void CollapsedExpandButton_Click(object sender, RoutedEventArgs e)
         {
+            if (_isRecordingActive)
+            {
+                return;
+            }
+
             if (_suppressNextCollapsedClick)
             {
                 _suppressNextCollapsedClick = false;
@@ -2326,7 +2374,7 @@ namespace IslandOS.UI
 
             var navItems = new List<Control>
             {
-                SpotifyTab, SystemTab, DataGuardTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab
+                SpotifyTab, SystemTab, DataGuardTab, RecordTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab
             };
             if (DragUnlockBadge != null && DragUnlockBadge.Visibility == Visibility.Visible)
             {
@@ -2740,6 +2788,7 @@ namespace IslandOS.UI
                 "Media" => Windows.UI.Color.FromArgb(255, 29, 185, 84),     // Emerald Green
                 "System" => Windows.UI.Color.FromArgb(255, 34, 211, 238),   // Bright Cyan
                 "DataGuard" => Windows.UI.Color.FromArgb(255, 20, 184, 166), // Teal
+                "Record" => Windows.UI.Color.FromArgb(255, 239, 68, 68),     // Coral Red
                 "Calendar" => Windows.UI.Color.FromArgb(255, 56, 189, 248), // Sky Blue
                 "Tasks" => Windows.UI.Color.FromArgb(255, 168, 85, 247),    // Vivid Purple
                 "Clipboard" => Windows.UI.Color.FromArgb(255, 6, 182, 212), // Cyan
@@ -2755,6 +2804,7 @@ namespace IslandOS.UI
             MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
             SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
             DataGuardPanel.Visibility = tag == "DataGuard" ? Visibility.Visible : Visibility.Collapsed;
+            RecordPanel.Visibility = tag == "Record" ? Visibility.Visible : Visibility.Collapsed;
             CalendarPanel.Visibility = tag == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
             TasksPanel.Visibility = tag == "Tasks" ? Visibility.Visible : Visibility.Collapsed;
             ClipboardPanel.Visibility = tag == "Clipboard" ? Visibility.Visible : Visibility.Collapsed;
@@ -2762,7 +2812,7 @@ namespace IslandOS.UI
             PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
-            RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
+            RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             foreach (var tab in tabs)
             {
                 string tabTag = tab.Tag as string ?? "";
@@ -3878,9 +3928,30 @@ namespace IslandOS.UI
             }
             catch { }
 
+            try
+            {
+                _recorderTimer?.Stop();
+                _cameraOverlay?.Dispose();
+                _cameraOverlay = null;
+                if (_recorderController != null)
+                {
+                    _recorderController.Dispose();
+                    _recorderController = null;
+                }
+                _isRecordingActive = false;
+                if (_hwnd != IntPtr.Zero)
+                {
+                    ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
+                }
+            }
+            catch { }
+
             if (_hwnd != IntPtr.Zero)
             {
-                try { UnregisterHotKey(_hwnd, 1); } catch { }
+                for (int hkId = 1; hkId <= 7; hkId++)
+                {
+                    try { UnregisterHotKey(_hwnd, hkId); } catch { }
+                }
                 try
                 {
                     if (_subclassProc != null)
@@ -6952,6 +7023,574 @@ namespace IslandOS.UI
             _shelfThumbnailLoader.ClearCache();
             SaveShelf();
             UpdateShelfHeaderAndSize();
+        }
+
+        // ====================================================================
+        // 10B. SCREEN RECORDER MODULE (PHASE 1: PILL CONTROLS, RNNOISE, CAMERA, COMMANDS)
+        // ====================================================================
+        private void InitializeScreenRecorder()
+        {
+            try
+            {
+                _recorderController = new ScreenRecorderController();
+                _recorderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                _recorderTimer.Tick += RecorderTimer_Tick;
+
+                _recorderController.StartCommandPipeServer(commandText =>
+                {
+                    var tcs = new TaskCompletionSource<string>();
+                    DispatcherQueue.TryEnqueue(async () =>
+                    {
+                        try
+                        {
+                            string reply = await ExecuteRecorderCommandAsync(commandText);
+                            tcs.TrySetResult(reply);
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult($"Error: {ex.Message}");
+                        }
+                    });
+                    return tcs.Task;
+                });
+
+                SyncRecorderToggleVisuals();
+            }
+            catch { }
+        }
+
+        private void HandleRecorderHotkey(int hotkeyId)
+        {
+            switch (hotkeyId)
+            {
+                case 2: // Ctrl+Shift+R
+                    if (_isRecordingActive) StopScreenRecording();
+                    else StartScreenRecording();
+                    break;
+                case 3: // Ctrl+Shift+P
+                    if (_isRecordingActive) ToggleRecorderPause();
+                    break;
+                case 4: // Ctrl+Shift+M
+                    ToggleRecorderMic();
+                    break;
+                case 5: // Ctrl+Shift+N
+                    ToggleRecorderNoiseCancellation();
+                    break;
+                case 6: // Ctrl+Shift+C
+                    _ = ToggleRecorderCameraAsync();
+                    break;
+                case 7: // Ctrl+Shift+A
+                    ToggleRecorderSystemAudio();
+                    break;
+            }
+        }
+
+        private void RefreshCapturableWindows()
+        {
+            if (_recorderController == null || RecordWindowCombo == null) return;
+            _capturableWindows = _recorderController.EnumerateCapturableWindows(_hwnd);
+            RecordWindowCombo.ItemsSource = _capturableWindows;
+            if (_capturableWindows.Count > 0)
+            {
+                int existingIdx = _capturableWindows.FindIndex(w => w.Hwnd == _selectedCaptureHwnd);
+                RecordWindowCombo.SelectedIndex = existingIdx >= 0 ? existingIdx : 0;
+                _selectedCaptureHwnd = _capturableWindows[RecordWindowCombo.SelectedIndex].Hwnd;
+            }
+            else
+            {
+                _selectedCaptureHwnd = IntPtr.Zero;
+            }
+        }
+
+        private void StartScreenRecording()
+        {
+            if (_recorderController == null || _isRecordingActive) return;
+
+            IntPtr targetHwnd = IntPtr.Zero;
+            if (_recorderController.State.CaptureMode == RecorderCaptureMode.Window)
+            {
+                if (_selectedCaptureHwnd == IntPtr.Zero)
+                {
+                    RefreshCapturableWindows();
+                }
+                if (_selectedCaptureHwnd == IntPtr.Zero)
+                {
+                    if (RecordStatusText != null) RecordStatusText.Text = "No open window found — switched to Full Screen.";
+                    _recorderController.State.CaptureMode = RecorderCaptureMode.FullScreen;
+                }
+                else
+                {
+                    targetHwnd = _selectedCaptureHwnd;
+                }
+            }
+
+            // Hide IslandOS from the video capture so the compact Recording Pill stays usable on screen without appearing in the MP4.
+            ScreenRecorderController.SetExcludeFromCapture(_hwnd, true);
+
+            var (ok, outputPath, error) = _recorderController.StartRecording(targetHwnd, fps: 30);
+            if (!ok)
+            {
+                ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
+                if (RecordStatusText != null) RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Could not start recording." : error;
+                return;
+            }
+
+            _isRecordingActive = true;
+            _recDotPulseOn = true;
+            if (RecPillTimerText != null) RecPillTimerText.Text = "00:00";
+
+            // Collapse dashboard into the compact Recording Controls Pill (pill will not expand while recording).
+            if (_isExpanded)
+            {
+                CollapseIsland();
+            }
+
+            SyncRecorderToggleVisuals();
+            UpdateCollapsedState();
+            _recorderTimer?.Start();
+        }
+
+        private void StopScreenRecording()
+        {
+            if (_recorderController == null || !_isRecordingActive) return;
+
+            _recorderTimer?.Stop();
+            var (ok, outputPath, error) = _recorderController.StopRecording();
+            _isRecordingActive = false;
+
+            // Close front camera bubble if it was open for the recording
+            if (_cameraOverlay != null)
+            {
+                _cameraOverlay.Dispose();
+                _cameraOverlay = null;
+                _recorderController.State.CameraEnabled = false;
+            }
+
+            ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
+
+            SyncRecorderToggleVisuals();
+            UpdateCollapsedState();
+
+            if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
+            {
+                if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(outputPath);
+                if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
+                if (RecordStatusText != null) RecordStatusText.Text = ok
+                    ? $"Saved MP4: {Path.GetFileName(outputPath)}"
+                    : $"Saved with warning: {error}";
+                ShowNotificationBanner("RECORDING SAVED", Path.GetFileName(outputPath), "Saved to Videos\\IslandOS", "\uE7C8");
+            }
+            else if (RecordStatusText != null)
+            {
+                RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Recording stopped." : error;
+            }
+        }
+
+        private void ToggleRecorderPause()
+        {
+            if (_recorderController == null || !_isRecordingActive) return;
+            _recorderController.SetPaused(!_recorderController.State.IsPaused);
+            SyncRecorderToggleVisuals();
+        }
+
+        private void ToggleRecorderMic()
+        {
+            if (_recorderController == null) return;
+            _recorderController.SetMicEnabled(!_recorderController.State.MicEnabled);
+            SyncRecorderToggleVisuals();
+        }
+
+        private void ToggleRecorderNoiseCancellation()
+        {
+            if (_recorderController == null) return;
+            _recorderController.SetNoiseCancellationEnabled(!_recorderController.State.NoiseCancellationEnabled);
+            SyncRecorderToggleVisuals();
+        }
+
+        private void ToggleRecorderSystemAudio()
+        {
+            if (_recorderController == null) return;
+            _recorderController.SetSystemAudioEnabled(!_recorderController.State.SystemAudioEnabled);
+            SyncRecorderToggleVisuals();
+        }
+
+        private async Task<string> SetRecorderCameraAsync(bool enable)
+        {
+            if (_recorderController == null) return "Recorder unavailable.";
+
+            if (!enable)
+            {
+                _cameraOverlay?.Dispose();
+                _cameraOverlay = null;
+                _recorderController.State.CameraEnabled = false;
+                SyncRecorderToggleVisuals();
+                return "Camera OFF";
+            }
+
+            if (_cameraOverlay != null && _cameraOverlay.IsOpen)
+            {
+                _recorderController.State.CameraEnabled = true;
+                SyncRecorderToggleVisuals();
+                return "Camera ON";
+            }
+
+            var overlay = new CameraOverlayWindow();
+            var (ok, err) = await overlay.StartAsync();
+            if (!ok)
+            {
+                overlay.Dispose();
+                _recorderController.State.CameraEnabled = false;
+                if (RecordStatusText != null) RecordStatusText.Text = err;
+                SyncRecorderToggleVisuals();
+                return err;
+            }
+
+            _cameraOverlay = overlay;
+            _recorderController.State.CameraEnabled = true;
+            SyncRecorderToggleVisuals();
+            return "Camera ON";
+        }
+
+        private Task<string> ToggleRecorderCameraAsync()
+        {
+            bool next = !(_recorderController?.State.CameraEnabled ?? false);
+            return SetRecorderCameraAsync(next);
+        }
+
+        private void RecorderTimer_Tick(object sender, object e)
+        {
+            if (!_isRecordingActive || _recorderController == null)
+            {
+                _recorderTimer?.Stop();
+                return;
+            }
+
+            var elapsed = _recorderController.RefreshElapsed();
+            if (RecPillTimerText != null)
+            {
+                RecPillTimerText.Text = _recorderController.State.IsPaused
+                    ? "PAUSED"
+                    : ScreenRecorderPathHelper.FormatDuration(elapsed);
+            }
+
+            if (RecPillDot != null)
+            {
+                if (_recorderController.State.IsPaused)
+                {
+                    RecPillDot.Fill = GetCachedBrush(255, 245, 158, 11); // Amber when paused
+                    RecPillDot.Opacity = 1.0;
+                }
+                else
+                {
+                    _recDotPulseOn = !_recDotPulseOn;
+                    RecPillDot.Fill = GetCachedBrush(255, 239, 68, 68);
+                    RecPillDot.Opacity = _recDotPulseOn ? 1.0 : 0.35;
+                }
+            }
+        }
+
+        private void SyncRecorderToggleVisuals()
+        {
+            if (_recorderController == null) return;
+            var s = _recorderController.State;
+
+            // Pause button on Recording Pill
+            if (RecPillPauseIcon != null)
+            {
+                RecPillPauseIcon.Glyph = s.IsPaused ? "\uE768" : "\uE769";
+                RecPillPauseIcon.Foreground = s.IsPaused
+                    ? GetCachedBrush(255, 251, 191, 36)
+                    : GetCachedBrush(255, 255, 255, 255);
+            }
+
+            // Mic (Pill + Panel)
+            if (RecPillMicBtn != null && RecPillMicIcon != null)
+            {
+                RecPillMicBtn.Background = s.MicEnabled ? GetCachedBrush(0x26, 0x10, 0xB9, 0x81) : GetCachedBrush(0x26, 0xEF, 0x44, 0x44);
+                RecPillMicIcon.Glyph = s.MicEnabled ? "\uE720" : "\uEC54";
+                RecPillMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 248, 113, 113);
+            }
+            if (RecordOptMicBtn != null && RecordOptMicIcon != null && RecordOptMicText != null)
+            {
+                RecordOptMicBtn.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordOptMicIcon.Glyph = s.MicEnabled ? "\uE720" : "\uEC54";
+                RecordOptMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptMicText.Text = s.MicEnabled ? "Mic On" : "Mic Off";
+                RecordOptMicText.Foreground = s.MicEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+            }
+
+            // Noise Cancellation (Pill + Panel)
+            if (RecPillNcBtn != null && RecPillNcText != null)
+            {
+                RecPillNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x26, 0x06, 0xB6, 0xD4) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
+                RecPillNcText.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 148, 163, 184);
+            }
+            if (RecordOptNcBtn != null && RecordOptNcIcon != null && RecordOptNcText != null)
+            {
+                RecordOptNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x22, 0x06, 0xB6, 0xD4) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordOptNcIcon.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptNcText.Text = s.NoiseCancellationEnabled ? "NC On" : "NC Off";
+                RecordOptNcText.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+            }
+
+            // System Audio (Pill + Panel)
+            if (RecPillSysAudioBtn != null && RecPillSysAudioIcon != null)
+            {
+                RecPillSysAudioBtn.Background = s.SystemAudioEnabled ? GetCachedBrush(0x26, 0x38, 0xBD, 0xF8) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
+                RecPillSysAudioIcon.Glyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
+                RecPillSysAudioIcon.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 148, 163, 184);
+            }
+            if (RecordOptSysAudioBtn != null && RecordOptSysAudioIcon != null && RecordOptSysAudioText != null)
+            {
+                RecordOptSysAudioBtn.Background = s.SystemAudioEnabled ? GetCachedBrush(0x22, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordOptSysAudioIcon.Glyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
+                RecordOptSysAudioIcon.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptSysAudioText.Text = s.SystemAudioEnabled ? "Audio On" : "Audio Off";
+                RecordOptSysAudioText.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+            }
+
+            // Camera (Pill + Panel)
+            if (RecPillCamBtn != null && RecPillCamIcon != null)
+            {
+                RecPillCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x26, 0xEC, 0x48, 0x99) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
+                RecPillCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 148, 163, 184);
+            }
+            if (RecordOptCamBtn != null && RecordOptCamIcon != null && RecordOptCamText != null)
+            {
+                RecordOptCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x22, 0xEC, 0x48, 0x99) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordOptCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptCamText.Text = s.CameraEnabled ? "Cam On" : "Cam Off";
+                RecordOptCamText.Foreground = s.CameraEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+            }
+        }
+
+        private async Task<string> ExecuteRecorderCommandAsync(string input)
+        {
+            var cmd = ScreenRecorderCommandParser.Parse(input);
+            if (!cmd.IsValid)
+            {
+                if (RecordStatusText != null) RecordStatusText.Text = cmd.ErrorMessage;
+                return cmd.ErrorMessage;
+            }
+
+            if (_recorderController == null) return "Recorder not initialized.";
+
+            string feedback;
+            switch (cmd.Action)
+            {
+                case RecorderCommandAction.Start:
+                    if (cmd.CaptureMode.HasValue)
+                    {
+                        SetRecorderCaptureMode(cmd.CaptureMode.Value);
+                    }
+                    StartScreenRecording();
+                    feedback = _isRecordingActive ? "Recording started." : _recorderController.State.StatusMessage;
+                    break;
+
+                case RecorderCommandAction.Stop:
+                    StopScreenRecording();
+                    feedback = _recorderController.State.StatusMessage;
+                    break;
+
+                case RecorderCommandAction.ToggleStartStop:
+                    if (_isRecordingActive) StopScreenRecording();
+                    else StartScreenRecording();
+                    feedback = _isRecordingActive ? "Recording started." : _recorderController.State.StatusMessage;
+                    break;
+
+                case RecorderCommandAction.Pause:
+                    if (_isRecordingActive) _recorderController.SetPaused(true);
+                    SyncRecorderToggleVisuals();
+                    feedback = _isRecordingActive ? "Recording paused." : "Not currently recording.";
+                    break;
+
+                case RecorderCommandAction.Resume:
+                    if (_isRecordingActive) _recorderController.SetPaused(false);
+                    SyncRecorderToggleVisuals();
+                    feedback = _isRecordingActive ? "Recording resumed." : "Not currently recording.";
+                    break;
+
+                case RecorderCommandAction.TogglePause:
+                    ToggleRecorderPause();
+                    feedback = _isRecordingActive
+                        ? (_recorderController.State.IsPaused ? "Recording paused." : "Recording resumed.")
+                        : "Not currently recording.";
+                    break;
+
+                case RecorderCommandAction.SetMic:
+                    _recorderController.SetMicEnabled(cmd.BoolValue ?? true);
+                    SyncRecorderToggleVisuals();
+                    feedback = _recorderController.State.MicEnabled ? "Mic ON" : "Mic OFF";
+                    break;
+
+                case RecorderCommandAction.ToggleMic:
+                    ToggleRecorderMic();
+                    feedback = _recorderController.State.MicEnabled ? "Mic ON" : "Mic OFF";
+                    break;
+
+                case RecorderCommandAction.SetNoiseCancellation:
+                    _recorderController.SetNoiseCancellationEnabled(cmd.BoolValue ?? true);
+                    SyncRecorderToggleVisuals();
+                    feedback = _recorderController.State.NoiseCancellationEnabled ? "Noise Cancellation ON" : "Noise Cancellation OFF";
+                    break;
+
+                case RecorderCommandAction.ToggleNoiseCancellation:
+                    ToggleRecorderNoiseCancellation();
+                    feedback = _recorderController.State.NoiseCancellationEnabled ? "Noise Cancellation ON" : "Noise Cancellation OFF";
+                    break;
+
+                case RecorderCommandAction.SetSystemAudio:
+                    _recorderController.SetSystemAudioEnabled(cmd.BoolValue ?? true);
+                    SyncRecorderToggleVisuals();
+                    feedback = _recorderController.State.SystemAudioEnabled ? "System Audio ON" : "System Audio OFF";
+                    break;
+
+                case RecorderCommandAction.ToggleSystemAudio:
+                    ToggleRecorderSystemAudio();
+                    feedback = _recorderController.State.SystemAudioEnabled ? "System Audio ON" : "System Audio OFF";
+                    break;
+
+                case RecorderCommandAction.SetCamera:
+                    feedback = await SetRecorderCameraAsync(cmd.BoolValue ?? true);
+                    break;
+
+                case RecorderCommandAction.ToggleCamera:
+                    feedback = await ToggleRecorderCameraAsync();
+                    break;
+
+                case RecorderCommandAction.OpenFolder:
+                    OpenRecordingsFolder();
+                    feedback = "Opened Videos\\IslandOS.";
+                    break;
+
+                case RecorderCommandAction.Status:
+                {
+                    var st = _recorderController.State;
+                    feedback = st.IsRecording
+                        ? $"Recording ({ScreenRecorderPathHelper.FormatDuration(st.Elapsed)}) | Paused={st.IsPaused} | Mic={st.MicEnabled} | NC={st.NoiseCancellationEnabled} | Audio={st.SystemAudioEnabled} | Cam={st.CameraEnabled}"
+                        : $"Idle | Mic={st.MicEnabled} | NC={st.NoiseCancellationEnabled} | Audio={st.SystemAudioEnabled} | Cam={st.CameraEnabled}";
+                    break;
+                }
+
+                case RecorderCommandAction.Help:
+                    feedback = "Commands: start [screen|window], stop, pause, resume, mic on/off, nc on/off, audio on/off, cam on/off, folder, status";
+                    break;
+
+                default:
+                    feedback = "Unknown command.";
+                    break;
+            }
+
+            if (RecordStatusText != null) RecordStatusText.Text = feedback;
+            return feedback;
+        }
+
+        private void SetRecorderCaptureMode(RecorderCaptureMode mode)
+        {
+            if (_recorderController == null) return;
+            _recorderController.State.CaptureMode = mode;
+            bool isWindow = mode == RecorderCaptureMode.Window;
+
+            if (RecordModeScreenBtn != null)
+            {
+                RecordModeScreenBtn.Background = !isWindow ? GetCachedBrush(0x33, 0xEF, 0x44, 0x44) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordModeScreenBtn.Foreground = !isWindow ? GetCachedBrush(255, 252, 165, 165) : GetCachedBrush(255, 148, 163, 184);
+            }
+            if (RecordModeWindowBtn != null)
+            {
+                RecordModeWindowBtn.Background = isWindow ? GetCachedBrush(0x33, 0xEF, 0x44, 0x44) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordModeWindowBtn.Foreground = isWindow ? GetCachedBrush(255, 252, 165, 165) : GetCachedBrush(255, 148, 163, 184);
+            }
+            if (RecordWindowCombo != null) RecordWindowCombo.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
+            if (RecordRefreshWindowsBtn != null) RecordRefreshWindowsBtn.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
+
+            if (isWindow)
+            {
+                RefreshCapturableWindows();
+            }
+        }
+
+        private void OpenRecordingsFolder()
+        {
+            try
+            {
+                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "IslandOS");
+                Directory.CreateDirectory(folder);
+                Process.Start(new ProcessStartInfo { FileName = folder, UseShellExecute = true });
+            }
+            catch { }
+        }
+
+        private void RecordStart_Click(object sender, RoutedEventArgs e) => StartScreenRecording();
+        private void RecPillStop_Click(object sender, RoutedEventArgs e) => StopScreenRecording();
+        private void RecPillPause_Click(object sender, RoutedEventArgs e) => ToggleRecorderPause();
+        private void RecPillMic_Click(object sender, RoutedEventArgs e) => ToggleRecorderMic();
+        private void RecPillNc_Click(object sender, RoutedEventArgs e) => ToggleRecorderNoiseCancellation();
+        private void RecPillSysAudio_Click(object sender, RoutedEventArgs e) => ToggleRecorderSystemAudio();
+        private async void RecPillCam_Click(object sender, RoutedEventArgs e) => await ToggleRecorderCameraAsync();
+
+        private void RecordModeScreen_Click(object sender, RoutedEventArgs e) => SetRecorderCaptureMode(RecorderCaptureMode.FullScreen);
+        private void RecordModeWindow_Click(object sender, RoutedEventArgs e) => SetRecorderCaptureMode(RecorderCaptureMode.Window);
+        private void RecordRefreshWindows_Click(object sender, RoutedEventArgs e) => RefreshCapturableWindows();
+
+        private void RecordWindowCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (RecordWindowCombo?.SelectedItem is CapturableWindowInfo info)
+            {
+                _selectedCaptureHwnd = info.Hwnd;
+                if (_recorderController != null)
+                {
+                    _recorderController.State.TargetWindowTitle = info.Title;
+                }
+            }
+        }
+
+        private async void RecordCommandBox_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Enter && RecordCommandBox != null)
+            {
+                e.Handled = true;
+                string text = RecordCommandBox.Text;
+                RecordCommandBox.Text = "";
+                await ExecuteRecorderCommandAsync(text);
+            }
+        }
+
+        private async void RecordRunCommand_Click(object sender, RoutedEventArgs e)
+        {
+            if (RecordCommandBox == null) return;
+            string text = RecordCommandBox.Text;
+            RecordCommandBox.Text = "";
+            await ExecuteRecorderCommandAsync(text);
+        }
+
+        private void RecordOpenLastVideo_Click(object sender, RoutedEventArgs e)
+        {
+            string path = _recorderController?.State.LastOutputPath;
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                try { Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true }); } catch { }
+            }
+        }
+
+        private void RecordOpenFolder_Click(object sender, RoutedEventArgs e) => OpenRecordingsFolder();
+
+        private void RecordAddToShelf_Click(object sender, RoutedEventArgs e)
+        {
+            string path = _recorderController?.State.LastOutputPath;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            try
+            {
+                EnsureShelfHydrated();
+                var added = _shelfController.AddFiles(new[] { path });
+                if (added.Count > 0)
+                {
+                    SaveShelf();
+                    UpdateShelfHeaderAndSize();
+                    if (RecordStatusText != null) RecordStatusText.Text = "Added recording to Shelf!";
+                }
+            }
+            catch { }
         }
 
         // ====================================================================

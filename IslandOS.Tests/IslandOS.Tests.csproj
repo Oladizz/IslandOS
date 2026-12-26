@@ -18,6 +18,7 @@
     <Compile Include="..\IslandOS.UI\DataGuardStore.cs" Link="DataGuardStore.cs" />
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
+    <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
   </ItemGroup>
 

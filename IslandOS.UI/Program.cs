@@ -33,6 +33,17 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (args != null && args.Length >= 2 &&
+                (string.Equals(args[0], ScreenRecorderCommandParser.CliFlag, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(args[0], ScreenRecorderCommandParser.LegacyCliFlag, StringComparison.OrdinalIgnoreCase)))
+            {
+                string cmdText = string.Join(" ", args, 1, args.Length - 1);
+                var result = ScreenRecorderController.SendCliCommandAsync(cmdText).GetAwaiter().GetResult();
+                try { Console.WriteLine(result.Response); } catch { }
+                Environment.ExitCode = result.Ok ? 0 : 1;
+                return;
+            }
+
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string logDir = Path.Combine(appData, "IslandOS");
             string logFile = Path.Combine(logDir, "islandos.log");

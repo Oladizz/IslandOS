@@ -279,6 +279,43 @@
                             <Rectangle Width="3" Height="15" Fill="#A855F7" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.55" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
                         </StackPanel>
                     </StackPanel>
+
+                    <!-- Active Screen Recording Controls Pill (Stays compact; never expands dashboard during recording) -->
+                    <StackPanel x:Name="CollapsedRecording"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Opacity="0"
+                                Visibility="Collapsed">
+                        <Ellipse x:Name="RecPillDot" Width="8" Height="8" Fill="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        <TextBlock x:Name="RecPillTimerText"
+                                   Text="00:00"
+                                   Foreground="White"
+                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                   FontSize="12.5"
+                                   FontWeight="Bold"
+                                   MinWidth="40"
+                                   VerticalAlignment="Center"/>
+                        <Button x:Name="RecPillPauseBtn" Click="RecPillPause_Click" Background="#22FFFFFF" BorderThickness="0" CornerRadius="13" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Pause / Resume (Ctrl+Shift+P)" AutomationProperties.Name="Pause or resume recording">
+                            <FontIcon x:Name="RecPillPauseIcon" Glyph="&#xE769;" FontSize="11" Foreground="White" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                        <Button x:Name="RecPillMicBtn" Click="RecPillMic_Click" Background="#2610B981" BorderThickness="0" CornerRadius="13" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Toggle Mic (Ctrl+Shift+M)" AutomationProperties.Name="Toggle microphone">
+                            <FontIcon x:Name="RecPillMicIcon" Glyph="&#xE720;" FontSize="11" Foreground="#34D399" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                        <Button x:Name="RecPillNcBtn" Click="RecPillNc_Click" Background="#2606B6D4" BorderThickness="0" CornerRadius="13" Height="26" Padding="7,0" ToolTipService.ToolTip="Toggle RNNoise Noise Cancellation (Ctrl+Shift+N)" AutomationProperties.Name="Toggle noise cancellation">
+                            <TextBlock x:Name="RecPillNcText" Text="NC" Foreground="#22D3EE" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button x:Name="RecPillSysAudioBtn" Click="RecPillSysAudio_Click" Background="#2638BDF8" BorderThickness="0" CornerRadius="13" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Toggle System Audio (Ctrl+Shift+A)" AutomationProperties.Name="Toggle system audio">
+                            <FontIcon x:Name="RecPillSysAudioIcon" Glyph="&#xE767;" FontSize="11" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                        <Button x:Name="RecPillCamBtn" Click="RecPillCam_Click" Background="#1FFFFFFF" BorderThickness="0" CornerRadius="13" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Toggle Front Camera (Ctrl+Shift+C)" AutomationProperties.Name="Toggle camera">
+                            <FontIcon x:Name="RecPillCamIcon" Glyph="&#xE714;" FontSize="11" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                        <Button x:Name="RecPillStopBtn" Click="RecPillStop_Click" Background="#EF4444" BorderThickness="0" CornerRadius="13" Width="28" Height="26" Padding="0" ToolTipService.ToolTip="Stop Recording (Ctrl+Shift+R)" AutomationProperties.Name="Stop recording">
+                            <FontIcon Glyph="&#xE71A;" FontSize="10" Foreground="White" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <!-- 2. AUTO-EXPANDING NOTIFICATION BANNER STATE -->
@@ -384,6 +421,13 @@
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE83D;" FontSize="15" Foreground="#14B8A6" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="DataGuardTabText" Text="Guard" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </RadioButton>
+
+                            <RadioButton x:Name="RecordTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Record" AutomationProperties.Name="Screen Recorder" ToolTipService.ToolTip="Screen Recorder">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon Glyph="&#xE7C8;" FontSize="15" Foreground="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="RecordTabText" Text="Record" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
@@ -1186,6 +1230,117 @@
 
                             <!-- Footer Reassurance -->
                             <TextBlock Text="DNS, DHCP &amp; loopback stay allowed automatically so selected apps always work." Foreground="#64748B" FontSize="11" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- 7C. SCREEN RECORDER PANEL (Phase 1: Screen/Window + Mic/System Audio + RNNoise + Camera + Commands) -->
+                        <StackPanel x:Name="RecordPanel" Visibility="Collapsed" Spacing="10">
+                            <!-- Header & Primary Start Button -->
+                            <Border Background="#0C0D10" BorderBrush="#26EF4444" BorderThickness="1" CornerRadius="14" Padding="12,9">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE7C8;" FontSize="14" Foreground="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                            <TextBlock Text="Screen Recorder" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                            <Border Background="#2606B6D4" CornerRadius="8" Padding="6,1" VerticalAlignment="Center">
+                                                <TextBlock Text="RNNoise" Foreground="#22D3EE" FontSize="10" FontWeight="Bold"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="RecordStatusText" Text="Ready — saves MP4 to Videos\IslandOS. Pill stays compact while recording." Foreground="#94A3B8" FontSize="11" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button x:Name="RecordStartBtn" Grid.Column="1" Click="RecordStart_Click" Background="#EF4444" Foreground="White" BorderThickness="0" CornerRadius="12" Height="36" Padding="14,0" FontSize="12.5" FontWeight="Bold" VerticalAlignment="Center" ToolTipService.ToolTip="Start Recording (Ctrl+Shift+R)">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Ellipse Width="8" Height="8" Fill="White" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                            <TextBlock Text="Record" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <!-- Capture Source: Full Screen or Window -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="RecordModeScreenBtn" Grid.Column="0" Click="RecordModeScreen_Click" Content="Full Screen" Background="#33EF4444" Foreground="#FCA5A5" BorderBrush="#66EF4444" BorderThickness="1" CornerRadius="10" Height="32" Padding="10,0" FontSize="11.5" FontWeight="SemiBold"/>
+                                <Button x:Name="RecordModeWindowBtn" Grid.Column="1" Click="RecordModeWindow_Click" Content="Window" Background="#161A22" Foreground="#94A3B8" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="10" Height="32" Padding="10,0" FontSize="11.5" FontWeight="SemiBold"/>
+                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged"/>
+                                <Button x:Name="RecordRefreshWindowsBtn" Grid.Column="3" Visibility="Collapsed" Click="RecordRefreshWindows_Click" Background="#161A22" BorderThickness="0" CornerRadius="10" Width="32" Height="32" Padding="0" ToolTipService.ToolTip="Refresh open windows" AutomationProperties.Name="Refresh open windows">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#CBD5E1" AutomationProperties.AccessibilityView="Raw"/>
+                                </Button>
+                            </Grid>
+
+                            <!-- Recording Toggles: Mic, Noise Cancel, System Audio, Camera -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="RecordOptMicBtn" Grid.Column="0" Click="RecPillMic_Click" HorizontalAlignment="Stretch" Background="#2210B981" BorderBrush="#4D10B981" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="Microphone (Ctrl+Shift+M)">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptMicIcon" Glyph="&#xE720;" FontSize="12" Foreground="#34D399" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptMicText" Text="Mic On" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="RecordOptNcBtn" Grid.Column="1" Click="RecPillNc_Click" HorizontalAlignment="Stretch" Background="#2206B6D4" BorderBrush="#4D06B6D4" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="RNNoise Noise Cancellation (Ctrl+Shift+N)">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptNcIcon" Glyph="&#xE9D2;" FontSize="12" Foreground="#22D3EE" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptNcText" Text="NC On" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="RecordOptSysAudioBtn" Grid.Column="2" Click="RecPillSysAudio_Click" HorizontalAlignment="Stretch" Background="#2238BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="System Audio (Ctrl+Shift+A)">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptSysAudioIcon" Glyph="&#xE767;" FontSize="12" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptSysAudioText" Text="Audio On" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="RecordOptCamBtn" Grid.Column="3" Click="RecPillCam_Click" HorizontalAlignment="Stretch" Background="#161A22" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="Front Camera Bubble (Ctrl+Shift+C)">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptCamIcon" Glyph="&#xE714;" FontSize="12" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptCamText" Text="Cam Off" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <!-- Quick Command Bar (also works via CLI command flag) -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="RecordCommandBox" Grid.Column="0" PlaceholderText="Command: start, pause, mic off, nc on, cam on, folder..." KeyDown="RecordCommandBox_KeyDown" Background="#0D1214" BorderBrush="#26EF4444" BorderThickness="1" Foreground="White" CornerRadius="10" Height="34" Padding="10,6" FontSize="12"/>
+                                <Button Grid.Column="1" Click="RecordRunCommand_Click" Content="Run" Background="#1E293B" Foreground="White" BorderThickness="0" CornerRadius="10" Height="34" Padding="12,0" FontSize="12" FontWeight="SemiBold"/>
+                            </Grid>
+
+                            <!-- Last Saved Recording Card -->
+                            <Border x:Name="RecordLastFileCard" Visibility="Collapsed" Background="#0C1412" BorderBrush="#3310B981" BorderThickness="1" CornerRadius="12" Padding="10,8">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock Text="LAST RECORDING" Foreground="#34D399" FontSize="9.5" FontWeight="Bold" CharacterSpacing="40"/>
+                                        <TextBlock x:Name="RecordLastFileNameText" Text="" Foreground="White" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <Button Click="RecordOpenLastVideo_Click" Content="Play" Background="#2610B981" Foreground="#A7F3D0" BorderThickness="0" CornerRadius="8" Height="26" Padding="9,0" FontSize="11" FontWeight="SemiBold"/>
+                                        <Button Click="RecordOpenFolder_Click" Content="Folder" Background="#1E293B" Foreground="#E2E8F0" BorderThickness="0" CornerRadius="8" Height="26" Padding="9,0" FontSize="11"/>
+                                        <Button Click="RecordAddToShelf_Click" Content="+ Shelf" Background="#26EC4899" Foreground="#F9A8D4" BorderThickness="0" CornerRadius="8" Height="26" Padding="9,0" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- Global Hotkeys Footer -->
+                            <TextBlock Text="Hotkeys: Ctrl+Shift+R Start/Stop • P Pause • M Mic • N Noise Cancel • C Cam • A Audio" Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"/>
                         </StackPanel>
 
                         <!-- 8. SETTINGS PANEL -->
