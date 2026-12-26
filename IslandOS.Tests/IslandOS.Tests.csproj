@@ -1,10 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>IslandOS.Tests</RootNamespace>
-    <Nullable>disable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +16,7 @@
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardStore.cs" Link="DataGuardStore.cs" />
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
+    <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
   </ItemGroup>
 

@@ -1,0 +1,108 @@
+using System;
+
+namespace IslandOS.UI
+{
+    /// <summary>
+    /// Physical pixel bounds for the rounded pill GDI clip region inside the fixed canvas window.
+    /// </summary>
+    internal readonly record struct PillRegionBounds(
+        int Left,
+        int Top,
+        int Width,
+        int Height,
+        int CornerDiameterPx);
+
+    /// <summary>
+    /// Pure layout and GDI region math helpers decoupled from WinUI / Win32 APIs for testability.
+    /// </summary>
+    internal static class IslandLayoutMath
+    {
+        public const double MinPillWidthDip = 96;
+        public const double MinPillHeightDip = 32;
+        public const double MinPillRadiusDip = 14;
+        public const double DefaultCanvasLogicalWidth = 580;
+        public const double DefaultCanvasLogicalHeight = 480;
+
+        public const double ExpandedHeightPaddingDip = 4;
+        public const double MinExpandedHeightDip = 120;
+        public const double MaxExpandedHeightDip = 455;
+        public const double ExpandedHeightDeltaThresholdDip = 0.5;
+
+        public static PillRegionBounds ComputePillRegionBounds(
+            double widthDip,
+            double heightDip,
+            double radiusDip,
+            double dpiScale,
+            int canvasWidthPx,
+            double canvasLogicalW = DefaultCanvasLogicalWidth,
+            double canvasLogicalH = DefaultCanvasLogicalHeight)
+        {
+            double scale = dpiScale > 0 ? dpiScale : 1.0;
+            double wDip = Math.Clamp(widthDip, MinPillWidthDip, canvasLogicalW);
+            double hDip = Math.Clamp(heightDip, MinPillHeightDip, canvasLogicalH);
+            double rDip = Math.Clamp(radiusDip, MinPillRadiusDip, Math.Min(wDip, hDip) / 2.0);
+
+            int pillW = Math.Max(80, (int)Math.Round(wDip * scale));
+            int pillH = Math.Max(32, (int)Math.Round(hDip * scale));
+            int rPx = Math.Max(16, (int)Math.Round(rDip * 2 * scale));
+
+            int leftInCanvas = (canvasWidthPx - pillW) / 2;
+            int topInCanvas = 0;
+
+            return new PillRegionBounds(leftInCanvas, topInCanvas, pillW, pillH, rPx);
+        }
+
+        public static bool ShouldUpdateGdiRegion(
+            int left,
+            int top,
+            int width,
+            int height,
+            int cornerDiameterPx,
+            int lastLeft,
+            int lastTop,
+            int lastWidth,
+            int lastHeight,
+            int lastCornerDiameterPx)
+        {
+            return left != lastLeft
+                || top != lastTop
+                || width != lastWidth
+                || height != lastHeight
+                || cornerDiameterPx != lastCornerDiameterPx;
+        }
+
+        public static double ClampExpandedHeight(double contentHeightWithMargin)
+        {
+            return Math.Clamp(
+                contentHeightWithMargin + ExpandedHeightPaddingDip,
+                MinExpandedHeightDip,
+                MaxExpandedHeightDip);
+        }
+
+        public static bool ShouldUpdateExpandedHeight(
+            double newHeight,
+            double currentTargetHeight,
+            double threshold = ExpandedHeightDeltaThresholdDip)
+        {
+            return Math.Abs(newHeight - currentTargetHeight) > threshold;
+        }
+
+        public static bool ShouldApplyExpandedSizeChanged(
+            bool isExpanded,
+            bool isExpandedContentVisible,
+            double newContentHeight,
+            double verticalMargin,
+            double currentTargetHeight,
+            out double clampedTargetHeight)
+        {
+            if (!isExpanded || !isExpandedContentVisible)
+            {
+                clampedTargetHeight = currentTargetHeight;
+                return false;
+            }
+
+            clampedTargetHeight = ClampExpandedHeight(newContentHeight + verticalMargin);
+            return ShouldUpdateExpandedHeight(clampedTargetHeight, currentTargetHeight);
+        }
+    }
+}

@@ -1,0 +1,172 @@
+using IslandOS.UI;
+using Xunit;
+
+namespace IslandOS.Tests
+{
+    public sealed class IslandLayoutMathTests
+    {
+        [Fact]
+        public void ShouldUpdateGdiRegion_ReturnsFalse_WhenAllFiveValuesMatch()
+        {
+            bool shouldUpdate = IslandLayoutMath.ShouldUpdateGdiRegion(
+                left: 221, top: 0, width: 138, height: 42, cornerDiameterPx: 42,
+                lastLeft: 221, lastTop: 0, lastWidth: 138, lastHeight: 42, lastCornerDiameterPx: 42);
+
+            Assert.False(shouldUpdate);
+        }
+
+        [Fact]
+        public void ShouldUpdateGdiRegion_ReturnsTrue_WhenCacheIsSentinelInitialized()
+        {
+            bool shouldUpdate = IslandLayoutMath.ShouldUpdateGdiRegion(
+                left: 221, top: 0, width: 138, height: 42, cornerDiameterPx: 42,
+                lastLeft: -1, lastTop: -1, lastWidth: -1, lastHeight: -1, lastCornerDiameterPx: -1);
+
+            Assert.True(shouldUpdate);
+        }
+
+        [Theory]
+        [InlineData(220, 0, 138, 42, 42)] // Left changed
+        [InlineData(221, 1, 138, 42, 42)] // Top changed
+        [InlineData(221, 0, 139, 42, 42)] // Width changed
+        [InlineData(221, 0, 138, 43, 42)] // Height changed
+        [InlineData(221, 0, 138, 42, 44)] // Corner diameter changed
+        public void ShouldUpdateGdiRegion_ReturnsTrue_WhenAnyTupleValueDiffers(
+            int left, int top, int width, int height, int cornerDiameterPx)
+        {
+            bool shouldUpdate = IslandLayoutMath.ShouldUpdateGdiRegion(
+                left, top, width, height, cornerDiameterPx,
+                lastLeft: 221, lastTop: 0, lastWidth: 138, lastHeight: 42, lastCornerDiameterPx: 42);
+
+            Assert.True(shouldUpdate);
+        }
+
+        [Fact]
+        public void ComputePillRegionBounds_SkipsUpdateForSubPixelSpringTail()
+        {
+            // During the final frames of spring settling, sub-pixel DIP changes round to the same physical pixels.
+            var frame1 = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 500.12, heightDip: 320.08, radiusDip: 24.04, dpiScale: 1.0, canvasWidthPx: 580);
+            var frame2 = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 500.02, heightDip: 320.01, radiusDip: 24.01, dpiScale: 1.0, canvasWidthPx: 580);
+
+            Assert.Equal(frame1, frame2);
+            Assert.False(IslandLayoutMath.ShouldUpdateGdiRegion(
+                frame2.Left, frame2.Top, frame2.Width, frame2.Height, frame2.CornerDiameterPx,
+                frame1.Left, frame1.Top, frame1.Width, frame1.Height, frame1.CornerDiameterPx));
+        }
+
+        [Fact]
+        public void ComputePillRegionBounds_ScalesAndCentersCorrectlyAcrossDpi()
+        {
+            // At 150% DPI, canvas width = round(580 * 1.5) = 870, pill width = round(500 * 1.5) = 750.
+            var bounds = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 500, heightDip: 300, radiusDip: 24, dpiScale: 1.5, canvasWidthPx: 870);
+
+            Assert.Equal(60, bounds.Left);
+            Assert.Equal(0, bounds.Top);
+            Assert.Equal(750, bounds.Width);
+            Assert.Equal(450, bounds.Height);
+            Assert.Equal(72, bounds.CornerDiameterPx);
+        }
+
+        [Fact]
+        public void ComputePillRegionBounds_ClampsDimensionsAndRadius()
+        {
+            var small = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 40, heightDip: 10, radiusDip: 30, dpiScale: 1.0, canvasWidthPx: 580);
+
+            Assert.Equal(96, small.Width);
+            Assert.Equal(32, small.Height);
+            // Radius clamped to min(96, 32)/2 = 16 -> diameter 32
+            Assert.Equal(32, small.CornerDiameterPx);
+
+            var large = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 900, heightDip: 700, radiusDip: 5, dpiScale: 1.0, canvasWidthPx: 580);
+
+            Assert.Equal(580, large.Width);
+            Assert.Equal(480, large.Height);
+            Assert.Equal(0, large.Left);
+            // Radius clamped to min 14 -> diameter 28
+            Assert.Equal(28, large.CornerDiameterPx);
+        }
+
+        [Theory]
+        [InlineData(50, 120)]    // Below minimum -> clamped to 120
+        [InlineData(116, 120)]   // Boundary (116 + 4 = 120)
+        [InlineData(250, 254)]   // Normal (+4 padding)
+        [InlineData(451, 455)]   // Upper boundary (451 + 4 = 455)
+        [InlineData(600, 455)]   // Above maximum -> clamped to 455
+        public void ClampExpandedHeight_AppliesPaddingAndBounds(double inputHeight, double expected)
+        {
+            Assert.Equal(expected, IslandLayoutMath.ClampExpandedHeight(inputHeight));
+        }
+
+        [Theory]
+        [InlineData(250.0, 250.0, false)]
+        [InlineData(250.49, 250.0, false)]
+        [InlineData(250.5, 250.0, false)]
+        [InlineData(249.5, 250.0, false)]
+        [InlineData(250.51, 250.0, true)]
+        [InlineData(249.49, 250.0, true)]
+        public void ShouldUpdateExpandedHeight_RespectsHalfDipThreshold(
+            double newHeight, double currentTargetHeight, bool expected)
+        {
+            Assert.Equal(expected, IslandLayoutMath.ShouldUpdateExpandedHeight(newHeight, currentTargetHeight));
+        }
+
+        [Fact]
+        public void ShouldApplyExpandedSizeChanged_IgnoresCollapsedOrHiddenState()
+        {
+            bool collapsedResult = IslandLayoutMath.ShouldApplyExpandedSizeChanged(
+                isExpanded: false,
+                isExpandedContentVisible: true,
+                newContentHeight: 300,
+                verticalMargin: 32,
+                currentTargetHeight: 200,
+                out double collapsedTarget);
+
+            Assert.False(collapsedResult);
+            Assert.Equal(200, collapsedTarget);
+
+            bool hiddenResult = IslandLayoutMath.ShouldApplyExpandedSizeChanged(
+                isExpanded: true,
+                isExpandedContentVisible: false,
+                newContentHeight: 300,
+                verticalMargin: 32,
+                currentTargetHeight: 200,
+                out double hiddenTarget);
+
+            Assert.False(hiddenResult);
+            Assert.Equal(200, hiddenTarget);
+        }
+
+        [Fact]
+        public void ShouldApplyExpandedSizeChanged_SkipsSubHalfDipDeltaAndAppliesRealGrowth()
+        {
+            // Initial measure: contentHeight = 200, verticalMargin = 32 -> 200 + 32 + 4 = 236
+            bool subThreshold = IslandLayoutMath.ShouldApplyExpandedSizeChanged(
+                isExpanded: true,
+                isExpandedContentVisible: true,
+                newContentHeight: 200.4,
+                verticalMargin: 32,
+                currentTargetHeight: 236,
+                out double sameTarget);
+
+            Assert.False(subThreshold);
+            Assert.Equal(236.4, sameTarget, precision: 3);
+
+            // Adding a task item grows content by 44 DIPs -> 244 + 32 + 4 = 280
+            bool grown = IslandLayoutMath.ShouldApplyExpandedSizeChanged(
+                isExpanded: true,
+                isExpandedContentVisible: true,
+                newContentHeight: 244,
+                verticalMargin: 32,
+                currentTargetHeight: 236,
+                out double newTarget);
+
+            Assert.True(grown);
+            Assert.Equal(280, newTarget);
+        }
+    }
+}

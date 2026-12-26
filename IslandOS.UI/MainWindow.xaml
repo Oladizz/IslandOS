@@ -8,7 +8,7 @@
     Title="IslandOS">
 
     <!-- The window is a fixed-size transparent canvas clipped by a window region.
-         Only RootBorder/RootGrid sizes animate (no per-frame window resize = smooth on low-end PCs). -->
+         Only the GDI clip region updates per frame during spring transitions (no per-frame XAML layout or window resize). -->
     <Grid x:Name="RootLayout"
           Background="#000000"
           PointerEntered="Island_PointerEntered"
@@ -126,9 +126,9 @@
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
-                      Height="40"
+                      Height="42"
                       Padding="14,0"
-                      VerticalAlignment="Center"
+                      VerticalAlignment="Top"
                       HorizontalAlignment="Stretch"
                       Background="Transparent"
                       PointerPressed="CollapsedContent_PointerPressed"
