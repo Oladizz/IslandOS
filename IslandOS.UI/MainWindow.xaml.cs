@@ -45,6 +45,7 @@ namespace IslandOS.UI
         private DispatcherTimer _idleCarouselTimer;
         private DispatcherTimer _minuteClockTimer;
         private DispatcherTimer _idleMaintenanceTimer;
+        private DispatcherTimer _clipboardSearchDebounceTimer;
 
         // Pomodoro / Focus State (User Customizable!)
         private int _customFocusMinutes = 25;
@@ -295,7 +296,8 @@ namespace IslandOS.UI
         private bool _shelfPruneInFlight = false;
         private ObservableCollection<TaskItem> _tasksList = new ObservableCollection<TaskItem>();
         private List<ClipboardItem> _allClipboardItems = new List<ClipboardItem>();
-        private ObservableCollection<ClipboardItem> _filteredClipboardHistory = new ObservableCollection<ClipboardItem>();
+        private BatchObservableCollection<ClipboardItem> _filteredClipboardHistory = new BatchObservableCollection<ClipboardItem>();
+        private readonly List<ClipboardItem> _clipboardFilterBuffer = new List<ClipboardItem>();
         private List<PersistedCalendarEvent> _allCalendarEvents = new List<PersistedCalendarEvent>();
         private ObservableCollection<CalendarEventItem> _calendarList = new ObservableCollection<CalendarEventItem>();
 
@@ -521,6 +523,9 @@ namespace IslandOS.UI
 
                 _idleMaintenanceTimer = new DispatcherTimer { Interval = IdleTimerPolicy.IdleMaintenanceInterval };
                 _idleMaintenanceTimer.Tick += IdleMaintenanceTimer_Tick;
+
+                _clipboardSearchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+                _clipboardSearchDebounceTimer.Tick += ClipboardSearchDebounceTimer_Tick;
 
                 _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
@@ -5223,6 +5228,7 @@ namespace IslandOS.UI
                 }
 
                 SaveClipboardHistory();
+                _clipboardSearchDebounceTimer?.Stop();
                 RefreshClipboardFilter();
                 if (_isExpanded && _activeTab == "Clipboard") RecalculateTargetSize();
             });
@@ -5461,22 +5467,27 @@ namespace IslandOS.UI
 
         private void RefreshClipboardFilter()
         {
+            _clipboardSearchDebounceTimer?.Stop();
             string query = ClipboardSearchBox?.Text?.Trim() ?? "";
-            _filteredClipboardHistory.Clear();
-
-            IEnumerable<ClipboardItem> source = _allClipboardItems
-                .OrderByDescending(c => c.IsPinned);
-
-            if (!string.IsNullOrWhiteSpace(query))
+            _clipboardFilterBuffer.Clear();
+            bool hasQuery = !string.IsNullOrWhiteSpace(query);
+            for (int i = 0; i < _allClipboardItems.Count; i++)
             {
-                source = source.Where(c =>
-                    ClipboardSecurityHelper.MatchesSearchQuery(c.Text, c.SourceApp, c.IsImage, c.IsMasked, query));
+                var item = _allClipboardItems[i];
+                if (item.IsPinned && (!hasQuery || ClipboardSecurityHelper.MatchesSearchQuery(item.Text, item.SourceApp, item.IsImage, item.IsMasked, query)))
+                {
+                    _clipboardFilterBuffer.Add(item);
+                }
             }
-
-            foreach (var item in source)
+            for (int i = 0; i < _allClipboardItems.Count; i++)
             {
-                _filteredClipboardHistory.Add(item);
+                var item = _allClipboardItems[i];
+                if (!item.IsPinned && (!hasQuery || ClipboardSecurityHelper.MatchesSearchQuery(item.Text, item.SourceApp, item.IsImage, item.IsMasked, query)))
+                {
+                    _clipboardFilterBuffer.Add(item);
+                }
             }
+            _filteredClipboardHistory.ReplaceAll(_clipboardFilterBuffer);
 
             if (ClipboardEmptyStateText != null && ClipboardListView != null)
             {
@@ -5485,11 +5496,18 @@ namespace IslandOS.UI
             }
         }
 
+        private void ClipboardSearchDebounceTimer_Tick(object sender, object e)
+        {
+            _clipboardSearchDebounceTimer.Stop();
+            RefreshClipboardFilter();
+            RecalculateTargetSize();
+        }
+
         private void ClipboardSearchBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             if (!_isUiInitialized) return;
-            RefreshClipboardFilter();
-            RecalculateTargetSize();
+            _clipboardSearchDebounceTimer?.Stop();
+            _clipboardSearchDebounceTimer?.Start();
         }
 
         private void ClearClipboard_Click(object sender, RoutedEventArgs e)
@@ -5501,6 +5519,7 @@ namespace IslandOS.UI
                 DeleteOrphanedClipboardImage(item.ImagePath);
             }
             SaveClipboardHistory();
+            _clipboardSearchDebounceTimer?.Stop();
             RefreshClipboardFilter();
             RecalculateTargetSize();
         }
@@ -5611,6 +5630,7 @@ namespace IslandOS.UI
                 {
                     item.IsPinned = !item.IsPinned;
                     SaveClipboardHistory();
+                    _clipboardSearchDebounceTimer?.Stop();
                     RefreshClipboardFilter();
                 }
             }
@@ -5626,6 +5646,7 @@ namespace IslandOS.UI
                     _allClipboardItems.Remove(item);
                     DeleteOrphanedClipboardImage(item.ImagePath);
                     SaveClipboardHistory();
+                    _clipboardSearchDebounceTimer?.Stop();
                     RefreshClipboardFilter();
                     RecalculateTargetSize();
                 }
@@ -7068,10 +7089,26 @@ namespace IslandOS.UI
         public string ImageDimensions { get; set; }
     }
 
-    public class ClipboardItem : INotifyPropertyChanged
+    public class ClipboardItem : INotifyPropertyChanged, IClipboardFilterable
     {
         public string Id { get; set; } = Guid.NewGuid().ToString();
-        public string Text { get; set; } = "";
+
+        private string _text = "";
+        private string _cachedOneLineText;
+        public string Text
+        {
+            get => _text;
+            set
+            {
+                if (_text != value)
+                {
+                    _text = value;
+                    _cachedOneLineText = null;
+                    Notify(nameof(Text));
+                    Notify(nameof(DisplayText));
+                }
+            }
+        }
         public string SourceApp { get; set; } = "";
         public string TimeString { get; set; } = "";
         public bool IsImage { get; set; } = false;
@@ -7112,14 +7149,12 @@ namespace IslandOS.UI
 
         private static string FormatStrictlyOneLine(string raw)
         {
-            if (string.IsNullOrEmpty(raw)) return "";
-            string s = Regex.Replace(raw, @"[\r\n\t\v\f]+", " ").Trim();
-            s = Regex.Replace(s, @"\s{2,}", " ");
-            if (s.Length > 140)
-            {
-                s = s.Substring(0, 140) + "…";
-            }
-            return s;
+            return ClipboardTextFormatter.FormatStrictlyOneLine(raw);
+        }
+
+        private string GetCachedOneLineText()
+        {
+            return _cachedOneLineText ??= FormatStrictlyOneLine(_text);
         }
 
         public string DisplayText
@@ -7131,9 +7166,9 @@ namespace IslandOS.UI
                 {
                     return !string.IsNullOrWhiteSpace(ImageDimensions)
                         ? $"Copied Image ({ImageDimensions})"
-                        : (string.IsNullOrWhiteSpace(Text) ? "Copied Image" : FormatStrictlyOneLine(Text));
+                        : (string.IsNullOrWhiteSpace(Text) ? "Copied Image" : GetCachedOneLineText());
                 }
-                return FormatStrictlyOneLine(Text);
+                return GetCachedOneLineText();
             }
         }
 

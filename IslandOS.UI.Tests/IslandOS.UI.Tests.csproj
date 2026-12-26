@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>IslandOS.UI.Tests</RootNamespace>
+    <AssemblyName>IslandOS.UI.Tests</AssemblyName>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
@@ -8,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
     <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\WaveformVisibilitySelector.cs" Link="WaveformVisibilitySelector.cs" />
   </ItemGroup>
