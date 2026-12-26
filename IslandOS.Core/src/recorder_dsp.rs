@@ -8,12 +8,19 @@ pub const RECORDER_CHANNELS: u16 = 2;
 const RNNOISE_SCALE: f32 = 32_768.0;
 const INV_RNNOISE_SCALE: f32 = 1.0 / 32_768.0;
 
-/// Streaming 48 kHz mono neural noise suppressor backed by RNNoise (`nnnoiseless`).
+const VAD_SPEECH_THRESHOLD: f32 = 0.35;
+const VAD_HANGOVER_FRAMES: u32 = 18; // 180 ms smooth hangover so word endings stay natural
+const VAD_NOISE_FLOOR_GAIN: f32 = 0.04; // ~-28 dB quiet floor during non-speech pauses
+
+/// Streaming 48 kHz mono neural noise suppressor backed by RNNoise (`nnnoiseless`)
+/// with a gentle VAD soft-gate to suppress steady fan/room hum between words.
 pub struct AudioDenoiser {
     state: Box<DenoiseState<'static>>,
     pending: Vec<f32>,
     in_buf: [f32; RNNOISE_FRAME_SIZE],
     out_buf: [f32; RNNOISE_FRAME_SIZE],
+    hangover_frames: u32,
+    gate_gain: f32,
 }
 
 impl AudioDenoiser {
@@ -23,11 +30,13 @@ impl AudioDenoiser {
             pending: Vec::with_capacity(RNNOISE_FRAME_SIZE * 2),
             in_buf: [0.0; RNNOISE_FRAME_SIZE],
             out_buf: [0.0; RNNOISE_FRAME_SIZE],
+            hangover_frames: 0,
+            gate_gain: 1.0,
         }
     }
 
     /// Processes normalized `[-1.0, 1.0]` 48 kHz mono samples.
-    /// When `enabled` is true, chunks into 480-sample frames and runs RNNoise.
+    /// When `enabled` is true, chunks into 480-sample frames and runs RNNoise + VAD soft-gate.
     /// When `enabled` is false, flushes any buffered samples and passes audio straight through.
     pub fn process_chunk(&mut self, input: &[f32], enabled: bool, output: &mut Vec<f32>) {
         if !enabled {
@@ -35,6 +44,8 @@ impl AudioDenoiser {
                 output.extend_from_slice(&self.pending);
                 self.pending.clear();
             }
+            self.gate_gain = 1.0;
+            self.hangover_frames = 0;
             output.extend_from_slice(input);
             return;
         }
@@ -45,9 +56,22 @@ impl AudioDenoiser {
             for i in 0..RNNOISE_FRAME_SIZE {
                 self.in_buf[i] = self.pending[offset + i].clamp(-1.0, 1.0) * RNNOISE_SCALE;
             }
-            let _vad = self.state.process_frame(&mut self.out_buf, &self.in_buf);
+            let vad = self.state.process_frame(&mut self.out_buf, &self.in_buf);
+            let target_gain = if vad >= VAD_SPEECH_THRESHOLD {
+                self.hangover_frames = VAD_HANGOVER_FRAMES;
+                1.0
+            } else if self.hangover_frames > 0 {
+                self.hangover_frames -= 1;
+                1.0
+            } else {
+                VAD_NOISE_FLOOR_GAIN
+            };
+
+            let coeff = if target_gain > self.gate_gain { 0.02 } else { 0.002 };
             for i in 0..RNNOISE_FRAME_SIZE {
-                output.push((self.out_buf[i] * INV_RNNOISE_SCALE).clamp(-1.0, 1.0));
+                self.gate_gain += (target_gain - self.gate_gain) * coeff;
+                let sample = (self.out_buf[i] * INV_RNNOISE_SCALE * self.gate_gain).clamp(-1.0, 1.0);
+                output.push(sample);
             }
             offset += RNNOISE_FRAME_SIZE;
         }
@@ -59,6 +83,8 @@ impl AudioDenoiser {
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.hangover_frames = 0;
+        self.gate_gain = 1.0;
     }
 }
 
@@ -66,6 +92,34 @@ impl Default for AudioDenoiser {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Encodes mono f32 samples in `[-1.0, 1.0]` into a standard 16-bit PCM WAV byte buffer.
+pub fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for &s in samples {
+        let i16_val = float_to_i16(s);
+        wav.extend_from_slice(&i16_val.to_le_bytes());
+    }
+    wav
 }
 
 /// Mixes `frame_count` stereo 48 kHz frames from optional system audio (interleaved stereo i16)
@@ -218,6 +272,16 @@ mod tests {
         assert_eq!(even_dimension(1), 2);
         assert_eq!(even_dimension(-50), 2);
         assert_eq!(pack_u64_attr(1920, 1080), (1920u64 << 32) | 1080u64);
+    }
+
+    #[test]
+    fn encode_mono_wav_16bit_produces_valid_riff_header() {
+        let wav = encode_mono_wav_16bit(&[0.0, 0.5, -0.5, 1.0], 48_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(wav.len(), 44 + 4 * 2);
     }
 
     fn rms(samples: &[f32]) -> f32 {

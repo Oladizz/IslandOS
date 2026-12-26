@@ -257,6 +257,64 @@ namespace IslandOS.UI
             }
         }
 
+        public void SetAudioMode(RecorderAudioMode mode)
+        {
+            switch (mode)
+            {
+                case RecorderAudioMode.Both:
+                    SetSystemAudioEnabled(true);
+                    SetMicEnabled(true);
+                    break;
+                case RecorderAudioMode.SystemOnly:
+                    SetSystemAudioEnabled(true);
+                    SetMicEnabled(false);
+                    break;
+                case RecorderAudioMode.MicOnly:
+                    SetSystemAudioEnabled(false);
+                    SetMicEnabled(true);
+                    break;
+                case RecorderAudioMode.Silent:
+                    SetSystemAudioEnabled(false);
+                    SetMicEnabled(false);
+                    break;
+            }
+        }
+
+        public RecorderAudioMode GetCurrentAudioMode()
+        {
+            lock (_lock)
+            {
+                if (State.SystemAudioEnabled && State.MicEnabled) return RecorderAudioMode.Both;
+                if (State.SystemAudioEnabled && !State.MicEnabled) return RecorderAudioMode.SystemOnly;
+                if (!State.SystemAudioEnabled && State.MicEnabled) return RecorderAudioMode.MicOnly;
+                return RecorderAudioMode.Silent;
+            }
+        }
+
+        public Task<(bool Ok, string WavPath, string Error)> RunMicNoiseTestAsync(int durationMs = 4000)
+        {
+            bool ncEnabled = State.NoiseCancellationEnabled;
+            string wavPath = Path.Combine(Path.GetTempPath(), $"IslandOS-MicTest-{(ncEnabled ? "NC" : "RAW")}.wav");
+            return Task.Run(() =>
+            {
+                try
+                {
+                    int rc = NativeInterop.islandos_recorder_test_mic(wavPath, (uint)Math.Clamp(durationMs, 1000, 8000), ncEnabled ? 1 : 0);
+                    if (rc != 0)
+                    {
+                        string err = NativeInterop.GetRecorderLastError();
+                        if (string.IsNullOrWhiteSpace(err)) err = $"Mic test failed (code {rc}).";
+                        return (false, "", err);
+                    }
+                    return (true, wavPath, "");
+                }
+                catch (Exception ex)
+                {
+                    return (false, "", ex.Message);
+                }
+            });
+        }
+
         public TimeSpan RefreshElapsed()
         {
             if (!State.IsRecording) return State.Elapsed;

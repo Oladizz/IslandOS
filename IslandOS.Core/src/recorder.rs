@@ -880,3 +880,131 @@ pub extern "C" fn islandos_recorder_get_last_error(buf: *mut u8, max_len: usize)
     }
     0
 }
+
+/// Captures `duration_ms` (1000..=8000 ms) from the default WASAPI microphone,
+/// runs it through the live RNNoise AudioDenoiser when `nc_enabled != 0`,
+/// and writes a 48 kHz 16-bit mono WAV file to `output_wav_utf8` for instant playback testing.
+#[no_mangle]
+pub extern "C" fn islandos_recorder_test_mic(
+    output_wav_utf8: *const c_char,
+    duration_ms: u32,
+    nc_enabled: i32,
+) -> i32 {
+    clear_last_error();
+
+    if output_wav_utf8.is_null() {
+        set_last_error("Test WAV path is null.");
+        return -1;
+    }
+
+    let output_path = match unsafe { CStr::from_ptr(output_wav_utf8) }.to_str() {
+        Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => {
+            set_last_error("Invalid UTF-8 test WAV path.");
+            return -2;
+        }
+    };
+
+    let dur_ms = duration_ms.clamp(1000, 8000);
+    let use_nc = nc_enabled != 0;
+
+    let result = (|| -> Result<(), String> {
+        let com_ok = create_com_guard();
+        let capture_res = unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| format!("Audio enumerator error: {e}"))?;
+            let device: IMMDevice = enumerator
+                .GetDefaultAudioEndpoint(eCapture, eConsole)
+                .map_err(|e| format!("No default microphone found: {e}"))?;
+            let audio_client: IAudioClient = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("Mic activation error: {e}"))?;
+
+            let fmt = WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
+                nChannels: 1,
+                nSamplesPerSec: RECORDER_SAMPLE_RATE,
+                nAvgBytesPerSec: RECORDER_SAMPLE_RATE * 4,
+                nBlockAlign: 4,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+
+            let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            audio_client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &fmt, None)
+                .map_err(|e| format!("Mic initialize error: {e}"))?;
+
+            let capture_client: IAudioCaptureClient = audio_client
+                .GetService()
+                .map_err(|e| format!("Mic capture service error: {e}"))?;
+            audio_client
+                .Start()
+                .map_err(|e| format!("Mic start error: {e}"))?;
+
+            let mut denoiser = AudioDenoiser::new();
+            let mut recorded = Vec::with_capacity((RECORDER_SAMPLE_RATE as usize) * (dur_ms as usize) / 1000);
+            let deadline = Instant::now() + Duration::from_millis(dur_ms as u64);
+
+            while Instant::now() < deadline {
+                let mut packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+                if packet_len == 0 {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+
+                while packet_len > 0 && Instant::now() < deadline {
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut num_frames: u32 = 0;
+                    let mut buf_flags: u32 = 0;
+
+                    if capture_client
+                        .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
+                        .is_err()
+                    {
+                        break;
+                    }
+
+                    let frame_count = num_frames as usize;
+                    let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
+                        || data_ptr.is_null();
+
+                    if silent {
+                        let zeros = vec![0.0f32; frame_count];
+                        denoiser.process_chunk(&zeros, use_nc, &mut recorded);
+                    } else {
+                        let raw = std::slice::from_raw_parts(data_ptr as *const f32, frame_count);
+                        denoiser.process_chunk(raw, use_nc, &mut recorded);
+                    }
+
+                    let _ = capture_client.ReleaseBuffer(num_frames);
+                    packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+                }
+            }
+
+            let _ = audio_client.Stop();
+            Ok::<Vec<f32>, String>(recorded)
+        };
+
+        if com_ok {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+
+        let samples = capture_res?;
+        let wav_bytes = crate::recorder_dsp::encode_mono_wav_16bit(&samples, RECORDER_SAMPLE_RATE);
+        std::fs::write(&output_path, &wav_bytes)
+            .map_err(|e| format!("Failed to write test WAV: {e}"))?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            set_last_error(err);
+            -3
+        }
+    }
+}

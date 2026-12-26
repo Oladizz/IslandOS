@@ -18,7 +18,9 @@ using WinRT.Interop;
 namespace IslandOS.UI
 {
     /// <summary>
-    /// Lightweight borderless, always-on-top, draggable front-camera preview bubble.
+    /// Lightweight borderless, always-on-top, draggable circular front-camera preview bubble.
+    /// Uses WS_POPUP + DWMWA_WINDOW_CORNER_PREFERENCE=DWMWCP_DONOTROUND + DWMWA_BORDER_COLOR=NONE
+    /// + DPI-scaled CreateEllipticRgn so Windows 11 never draws a square outer DWM border.
     /// Because it is NOT marked WDA_EXCLUDEFROMCAPTURE, toggling it ON automatically includes
     /// the webcam bubble in screen recordings, and toggling it OFF removes it cleanly.
     /// </summary>
@@ -32,9 +34,52 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int GetSystemMetrics(int nIndex);
 
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr hWndInsertAfter,
+            int X,
+            int Y,
+            int cx,
+            int cy,
+            uint uFlags);
+
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd,
+            int dwAttribute,
+            ref int pvAttribute,
+            int cbAttribute);
+
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd,
+            int dwAttribute,
+            ref uint pvAttribute,
+            int cbAttribute);
+
         [DllImport("gdi32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr CreateEllipticRgn(int x1, int y1, int x2, int y2);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool DeleteObject(IntPtr hObject);
 
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -47,7 +92,30 @@ namespace IslandOS.UI
             public int Y;
         }
 
-        private const int BubbleSizePx = 188;
+        private const int GWL_STYLE = -16;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_CAPTION = 0x00C00000;
+        private const int WS_THICKFRAME = 0x00040000;
+        private const int WS_BORDER = 0x00800000;
+        private const int WS_DLGFRAME = 0x00400000;
+        private const int WS_SYSMENU = 0x00080000;
+        private const int WS_POPUP = unchecked((int)0x80000000);
+        private const int WS_VISIBLE = 0x10000000;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_APPWINDOW = 0x00040000;
+
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWCP_DONOTROUND = 1;
+        private const int DWMWA_BORDER_COLOR = 34;
+        private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
+
+        private const int BubbleLogicalSize = 188;
 
         private Window _window;
         private AppWindow _appWindow;
@@ -120,11 +188,11 @@ namespace IslandOS.UI
 
                 var rootBorder = new Border
                 {
-                    Width = BubbleSizePx,
-                    Height = BubbleSizePx,
-                    CornerRadius = new CornerRadius(BubbleSizePx / 2.0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    CornerRadius = new CornerRadius(BubbleLogicalSize / 2.0),
                     BorderThickness = new Thickness(3),
-                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 239, 68, 68)),
+                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(230, 239, 68, 68)),
                     Background = new SolidColorBrush(Colors.Black),
                     Child = _playerElement
                 };
@@ -153,21 +221,28 @@ namespace IslandOS.UI
                 }
                 _appWindow.IsShownInSwitchers = false;
 
+                StripDwmOuterFrame();
+
+                double dpiScale = GetDpiScale();
+                int physSize = Math.Max(120, (int)Math.Round(BubbleLogicalSize * dpiScale));
                 int screenW = Math.Max(800, GetSystemMetrics(0));
                 int screenH = Math.Max(600, GetSystemMetrics(1));
+                int marginRight = (int)Math.Round(28 * dpiScale);
+                int marginBottom = (int)Math.Round(76 * dpiScale);
+
                 _appWindow.MoveAndResize(new RectInt32(
-                    screenW - BubbleSizePx - 28,
-                    screenH - BubbleSizePx - 76,
-                    BubbleSizePx,
-                    BubbleSizePx));
+                    screenW - physSize - marginRight,
+                    screenH - physSize - marginBottom,
+                    physSize,
+                    physSize));
 
-                IntPtr rgn = CreateEllipticRgn(0, 0, BubbleSizePx, BubbleSizePx);
-                if (rgn != IntPtr.Zero)
-                {
-                    SetWindowRgn(_hwnd, rgn, true);
-                }
-
+                ApplyCircularClipRegion(physSize);
                 _window.Activate();
+
+                // Re-apply after Activate so Windows 11 DWM cannot restore a square border/frame.
+                StripDwmOuterFrame();
+                ApplyCircularClipRegion(physSize);
+
                 return (true, "");
             }
             catch (UnauthorizedAccessException)
@@ -179,6 +254,62 @@ namespace IslandOS.UI
             {
                 Dispose();
                 return (false, $"Camera error: {ex.Message}");
+            }
+        }
+
+        private double GetDpiScale()
+        {
+            if (_hwnd == IntPtr.Zero) return 1.0;
+            try
+            {
+                uint dpi = GetDpiForWindow(_hwnd);
+                if (dpi > 0) return dpi / 96.0;
+            }
+            catch { }
+            return 1.0;
+        }
+
+        private void StripDwmOuterFrame()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            try
+            {
+                int style = GetWindowLong(_hwnd, GWL_STYLE);
+                int cleanStyle = (style & ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU)) | WS_POPUP | WS_VISIBLE;
+                if (style != cleanStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_STYLE, cleanStyle);
+                }
+
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                int cleanExStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+                if (exStyle != cleanExStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_EXSTYLE, cleanExStyle);
+                }
+
+                int cornerPref = DWMWCP_DONOTROUND;
+                DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
+
+                uint borderColor = DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(_hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(uint));
+
+                SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            catch { }
+        }
+
+        private void ApplyCircularClipRegion(int physSize)
+        {
+            if (_hwnd == IntPtr.Zero || physSize <= 0) return;
+            IntPtr rgn = CreateEllipticRgn(0, 0, physSize + 1, physSize + 1);
+            if (rgn != IntPtr.Zero)
+            {
+                if (SetWindowRgn(_hwnd, rgn, true) == 0)
+                {
+                    DeleteObject(rgn);
+                }
             }
         }
 

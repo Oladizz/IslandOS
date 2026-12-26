@@ -10,6 +10,14 @@ namespace IslandOS.UI
         Window = 1
     }
 
+    public enum RecorderAudioMode
+    {
+        Both = 0,
+        SystemOnly = 1,
+        MicOnly = 2,
+        Silent = 3
+    }
+
     public enum RecorderCommandAction
     {
         None = 0,
@@ -23,8 +31,10 @@ namespace IslandOS.UI
         ToggleMic,
         SetSystemAudio,
         ToggleSystemAudio,
+        SetAudioMode,
         SetNoiseCancellation,
         ToggleNoiseCancellation,
+        TestMic,
         SetCamera,
         ToggleCamera,
         OpenFolder,
@@ -37,6 +47,7 @@ namespace IslandOS.UI
         public RecorderCommandAction Action { get; init; }
         public bool? BoolValue { get; init; }
         public RecorderCaptureMode? CaptureMode { get; init; }
+        public RecorderAudioMode? AudioMode { get; init; }
         public string RawText { get; init; } = "";
         public bool IsValid { get; init; }
         public string ErrorMessage { get; init; } = "";
@@ -45,13 +56,15 @@ namespace IslandOS.UI
             RecorderCommandAction action,
             string rawText,
             bool? boolValue = null,
-            RecorderCaptureMode? captureMode = null)
+            RecorderCaptureMode? captureMode = null,
+            RecorderAudioMode? audioMode = null)
         {
             return new RecorderCommand
             {
                 Action = action,
                 BoolValue = boolValue,
                 CaptureMode = captureMode,
+                AudioMode = audioMode,
                 RawText = rawText ?? "",
                 IsValid = true
             };
@@ -172,13 +185,43 @@ namespace IslandOS.UI
                     return RecorderCommand.Ok(RecorderCommandAction.Resume, raw, boolValue: false);
 
                 case "mute":
+                    if (second == "all")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.Silent);
                     return RecorderCommand.Ok(RecorderCommandAction.SetMic, raw, boolValue: false);
 
                 case "unmute":
                     return RecorderCommand.Ok(RecorderCommandAction.SetMic, raw, boolValue: true);
 
+                case "both":
+                    return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.Both);
+
+                case "silent":
+                    return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.Silent);
+
+                case "no":
+                    if (second == "audio" || second == "sound")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.Silent);
+                    return RecorderCommand.Invalid(raw, $"Unknown command '{raw}'.");
+
+                case "pc":
+                    if (second == "only")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.SystemOnly);
+                    return RecorderCommand.Invalid(raw, $"Try 'pc only' or 'system only'.");
+
+                case "voice":
+                    if (second == "only")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.MicOnly);
+                    return RecorderCommand.Invalid(raw, $"Try 'voice only' or 'mic only'.");
+
+                case "test":
+                    if (second == "" || second == "mic" || second == "nc" || second == "noise" || second == "denoise")
+                        return RecorderCommand.Ok(RecorderCommandAction.TestMic, raw);
+                    return RecorderCommand.Invalid(raw, $"Unknown test target '{second}'. Try 'test mic' or 'test nc'.");
+
                 case "mic":
                 case "microphone":
+                    if (second == "only")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.MicOnly);
                     return ParseOnOffOrToggle(raw, second, RecorderCommandAction.SetMic, RecorderCommandAction.ToggleMic);
 
                 case "cam":
@@ -191,6 +234,8 @@ namespace IslandOS.UI
                 case "denoise":
                 case "rnnoise":
                 {
+                    if (second == "test")
+                        return RecorderCommand.Ok(RecorderCommandAction.TestMic, raw);
                     string stateToken = (second == "cancel" || second == "cancellation") ? third : second;
                     return ParseOnOffOrToggle(raw, stateToken, RecorderCommandAction.SetNoiseCancellation, RecorderCommandAction.ToggleNoiseCancellation);
                 }
@@ -199,6 +244,14 @@ namespace IslandOS.UI
                 case "sys":
                 case "system":
                 {
+                    if (second == "only" || (second == "sound" && third == "only") || (second == "audio" && third == "only"))
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.SystemOnly);
+                    if (second == "both")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.Both);
+                    if (second == "mic")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.MicOnly);
+                    if (second == "silent" || second == "none")
+                        return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.Silent);
                     string stateToken = (second == "audio" || second == "sound") ? third : second;
                     return ParseOnOffOrToggle(raw, stateToken, RecorderCommandAction.SetSystemAudio, RecorderCommandAction.ToggleSystemAudio);
                 }

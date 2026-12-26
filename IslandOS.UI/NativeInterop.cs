@@ -73,6 +73,13 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         private static extern UIntPtr islandos_recorder_get_last_error(byte[] buf, UIntPtr maxLen);
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
+        public static extern int islandos_recorder_test_mic(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outputWavUtf8,
+            uint durationMs,
+            int ncEnabled);
+
         public static string GetRecorderLastError()
         {
             byte[] buf = new byte[512];

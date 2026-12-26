@@ -1331,6 +1331,22 @@
                                 </Button>
                             </Grid>
 
+                            <!-- Quick Audio Source Presets & Live Noise Cancellation Test -->
+                            <Grid ColumnSpacing="5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="RecordAudioBothBtn" Grid.Column="0" Click="RecordAudioMode_Click" Tag="Both" Content="Both" HorizontalAlignment="Stretch" Background="#2638BDF8" Foreground="#E0F2FE" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="9" Height="28" Padding="4,0" FontSize="10.5" FontWeight="SemiBold" ToolTipService.ToolTip="Record both PC system sound and microphone"/>
+                                <Button x:Name="RecordAudioSysOnlyBtn" Grid.Column="1" Click="RecordAudioMode_Click" Tag="SystemOnly" Content="System Only" HorizontalAlignment="Stretch" Background="#161A22" Foreground="#94A3B8" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="9" Height="28" Padding="4,0" FontSize="10.5" FontWeight="SemiBold" ToolTipService.ToolTip="Record PC system sound only (no outside/mic sound)"/>
+                                <Button x:Name="RecordAudioMicOnlyBtn" Grid.Column="2" Click="RecordAudioMode_Click" Tag="MicOnly" Content="Mic Only" HorizontalAlignment="Stretch" Background="#161A22" Foreground="#94A3B8" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="9" Height="28" Padding="4,0" FontSize="10.5" FontWeight="SemiBold" ToolTipService.ToolTip="Record microphone only (no PC system sound)"/>
+                                <Button x:Name="RecordAudioSilentBtn" Grid.Column="3" Click="RecordAudioMode_Click" Tag="Silent" Content="Silent" HorizontalAlignment="Stretch" Background="#161A22" Foreground="#94A3B8" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="9" Height="28" Padding="4,0" FontSize="10.5" FontWeight="SemiBold" ToolTipService.ToolTip="Record video with no audio"/>
+                                <Button x:Name="RecordTestNcBtn" Grid.Column="4" Click="RecordTestNc_Click" Content="Test NC (4s)" Background="#2206B6D4" Foreground="#67E8F9" BorderBrush="#4D06B6D4" BorderThickness="1" CornerRadius="9" Height="28" Padding="9,0" FontSize="10.5" FontWeight="Bold" ToolTipService.ToolTip="Record 4 seconds of mic audio using the current NC On/Off setting and play it back"/>
+                            </Grid>
+
                             <!-- Quick Command Bar (also works via CLI command flag) -->
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>

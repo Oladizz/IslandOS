@@ -143,6 +143,51 @@ namespace IslandOS.Tests
             Assert.Contains("RegisterHotKey(_hwnd, 7, 0x0006, 0x41)", codeBehind);
             Assert.Contains("ScreenRecorderCommandParser.CliFlag", programCs);
             Assert.Contains("ScreenRecorderController.SendCliCommandAsync", programCs);
+
+            // Audio mode presets and Test NC button exist
+            Assert.Contains("x:Name=\"RecordAudioBothBtn\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioSysOnlyBtn\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioMicOnlyBtn\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioSilentBtn\"", xaml);
+            Assert.Contains("x:Name=\"RecordTestNcBtn\"", xaml);
+
+            // Camera overlay strips Windows 11 DWM square outer border
+            string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
+            Assert.Contains("DWMWA_WINDOW_CORNER_PREFERENCE", camCs);
+            Assert.Contains("DWMWA_BORDER_COLOR", camCs);
+            Assert.Contains("DWMWA_COLOR_NONE", camCs);
+            Assert.Contains("GetDpiForWindow", camCs);
+        }
+
+        [Theory]
+        [InlineData("system only", RecorderAudioMode.SystemOnly)]
+        [InlineData("sys only", RecorderAudioMode.SystemOnly)]
+        [InlineData("pc only", RecorderAudioMode.SystemOnly)]
+        [InlineData("system sound only", RecorderAudioMode.SystemOnly)]
+        [InlineData("mic only", RecorderAudioMode.MicOnly)]
+        [InlineData("voice only", RecorderAudioMode.MicOnly)]
+        [InlineData("both", RecorderAudioMode.Both)]
+        [InlineData("audio both", RecorderAudioMode.Both)]
+        [InlineData("silent", RecorderAudioMode.Silent)]
+        [InlineData("no audio", RecorderAudioMode.Silent)]
+        [InlineData("mute all", RecorderAudioMode.Silent)]
+        public void Parse_AudioModePresetCommands_ReturnsExpectedAudioMode(string input, RecorderAudioMode expectedMode)
+        {
+            var cmd = ScreenRecorderCommandParser.Parse(input);
+            Assert.True(cmd.IsValid, $"Expected valid command for '{input}', got error: {cmd.ErrorMessage}");
+            Assert.Equal(RecorderCommandAction.SetAudioMode, cmd.Action);
+            Assert.Equal(expectedMode, cmd.AudioMode);
+        }
+
+        [Theory]
+        [InlineData("test mic")]
+        [InlineData("test nc")]
+        [InlineData("nc test")]
+        public void Parse_TestMicCommands_ReturnsTestMicAction(string input)
+        {
+            var cmd = ScreenRecorderCommandParser.Parse(input);
+            Assert.True(cmd.IsValid);
+            Assert.Equal(RecorderCommandAction.TestMic, cmd.Action);
         }
     }
 }

@@ -3904,6 +3904,7 @@ namespace IslandOS.UI
             try { _animTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
             try { _appUpdateService?.Dispose(); } catch { }
+            try { _micTestPlayer?.Dispose(); _micTestPlayer = null; } catch { }
 
             try
             {
@@ -7399,6 +7400,123 @@ namespace IslandOS.UI
                 RecordOptCamText.Text = s.CameraEnabled ? "Cam On" : "Cam Off";
                 RecordOptCamText.Foreground = s.CameraEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
             }
+
+            // Quick Audio Mode Presets (Both / System Only / Mic Only / Silent)
+            var audioMode = _recorderController.GetCurrentAudioMode();
+            StyleAudioPresetBtn(RecordAudioBothBtn, audioMode == RecorderAudioMode.Both);
+            StyleAudioPresetBtn(RecordAudioSysOnlyBtn, audioMode == RecorderAudioMode.SystemOnly);
+            StyleAudioPresetBtn(RecordAudioMicOnlyBtn, audioMode == RecorderAudioMode.MicOnly);
+            StyleAudioPresetBtn(RecordAudioSilentBtn, audioMode == RecorderAudioMode.Silent);
+        }
+
+        private void StyleAudioPresetBtn(Button btn, bool active)
+        {
+            if (btn == null) return;
+            btn.Background = active
+                ? GetCachedBrush(0x26, 0x38, 0xBD, 0xF8)
+                : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+            btn.Foreground = active
+                ? GetCachedBrush(255, 224, 242, 254)
+                : GetCachedBrush(255, 148, 163, 184);
+            btn.BorderBrush = active
+                ? GetCachedBrush(0x4D, 0x38, 0xBD, 0xF8)
+                : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
+        }
+
+        private Windows.Media.Playback.MediaPlayer _micTestPlayer;
+        private bool _isMicTestRunning;
+
+        private void RecordAudioMode_Click(object sender, RoutedEventArgs e)
+        {
+            if (_recorderController == null) return;
+            if (sender is Button btn && btn.Tag is string tag &&
+                Enum.TryParse<RecorderAudioMode>(tag, ignoreCase: true, out var mode))
+            {
+                _recorderController.SetAudioMode(mode);
+                SyncRecorderToggleVisuals();
+                if (RecordStatusText != null)
+                {
+                    RecordStatusText.Text = FormatAudioModeStatus(mode);
+                }
+            }
+        }
+
+        private static string FormatAudioModeStatus(RecorderAudioMode mode) => mode switch
+        {
+            RecorderAudioMode.Both => "Audio: System Sound + Mic (Both)",
+            RecorderAudioMode.SystemOnly => "Audio: System Sound Only (no outside/mic sound)",
+            RecorderAudioMode.MicOnly => "Audio: Mic Only (no PC system sound)",
+            RecorderAudioMode.Silent => "Audio: Silent (no sound)",
+            _ => "Audio updated."
+        };
+
+        private async void RecordTestNc_Click(object sender, RoutedEventArgs e)
+        {
+            await RunMicNoiseTestFromUiAsync();
+        }
+
+        private async Task<string> RunMicNoiseTestFromUiAsync()
+        {
+            if (_recorderController == null) return "Recorder not initialized.";
+            if (_isRecordingActive)
+            {
+                string msg = "Stop recording before running the 4-second mic test.";
+                if (RecordStatusText != null) RecordStatusText.Text = msg;
+                return msg;
+            }
+            if (_isMicTestRunning) return "Mic test already running...";
+
+            _isMicTestRunning = true;
+            bool ncOn = _recorderController.State.NoiseCancellationEnabled;
+            string modeLabel = ncOn ? "NC ON (RNNoise)" : "NC OFF (Raw Mic)";
+            try
+            {
+                if (RecordTestNcBtn != null)
+                {
+                    RecordTestNcBtn.IsEnabled = false;
+                    RecordTestNcBtn.Content = "Speak (4s)...";
+                }
+                if (RecordStatusText != null)
+                {
+                    RecordStatusText.Text = $"Recording 4s mic test with {modeLabel} — speak now...";
+                }
+
+                var result = await _recorderController.RunMicNoiseTestAsync(4000);
+                if (!result.Ok)
+                {
+                    if (RecordStatusText != null) RecordStatusText.Text = result.Error;
+                    return result.Error;
+                }
+
+                if (RecordTestNcBtn != null) RecordTestNcBtn.Content = "Playing...";
+                if (RecordStatusText != null)
+                {
+                    RecordStatusText.Text = $"Playing back 4s test ({modeLabel}). Toggle NC and test again to compare!";
+                }
+
+                try
+                {
+                    _micTestPlayer?.Dispose();
+                    _micTestPlayer = new Windows.Media.Playback.MediaPlayer
+                    {
+                        AutoPlay = true,
+                        Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(result.WavPath))
+                    };
+                }
+                catch { }
+
+                await Task.Delay(4200);
+                return $"Played 4s mic test ({modeLabel}).";
+            }
+            finally
+            {
+                _isMicTestRunning = false;
+                if (RecordTestNcBtn != null)
+                {
+                    RecordTestNcBtn.Content = "Test NC (4s)";
+                    RecordTestNcBtn.IsEnabled = true;
+                }
+            }
         }
 
         private async Task<string> ExecuteRecorderCommandAsync(string input)
@@ -7487,6 +7605,19 @@ namespace IslandOS.UI
                     feedback = _recorderController.State.SystemAudioEnabled ? "System Audio ON" : "System Audio OFF";
                     break;
 
+                case RecorderCommandAction.SetAudioMode:
+                {
+                    var mode = cmd.AudioMode ?? RecorderAudioMode.Both;
+                    _recorderController.SetAudioMode(mode);
+                    SyncRecorderToggleVisuals();
+                    feedback = FormatAudioModeStatus(mode);
+                    break;
+                }
+
+                case RecorderCommandAction.TestMic:
+                    feedback = await RunMicNoiseTestFromUiAsync();
+                    break;
+
                 case RecorderCommandAction.SetCamera:
                     feedback = await SetRecorderCameraAsync(cmd.BoolValue ?? true);
                     break;
@@ -7510,7 +7641,7 @@ namespace IslandOS.UI
                 }
 
                 case RecorderCommandAction.Help:
-                    feedback = "Commands: start [screen|window], stop, pause, resume, mic on/off, nc on/off, audio on/off, cam on/off, folder, status";
+                    feedback = "Commands: start [screen|window], stop, pause, resume, both, system only, mic only, silent, nc on/off, test nc, cam on/off, folder, status";
                     break;
 
                 default:
