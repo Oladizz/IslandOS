@@ -1,0 +1,700 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace IslandOS.UI
+{
+    public sealed class UpdateStatusSnapshot
+    {
+        public UpdateStage Stage { get; init; } = UpdateStage.Idle;
+        public string CurrentVersion { get; init; } = "1.0.0";
+        public string AvailableVersion { get; init; } = "";
+        public string Message { get; init; } = "";
+        public int DownloadPercent { get; init; }
+        public bool IsInstalledCopy { get; init; }
+        public bool IsReadyToInstall => Stage == UpdateStage.ReadyToInstall;
+    }
+
+    /// <summary>
+    /// Background auto-updater for IslandOS.
+    /// - Fetches update.json from the GitHub "latest" release.
+    /// - Downloads IslandOS-Setup.exe to %LOCALAPPDATA%\IslandOS\Updates\ and verifies SHA-256.
+    /// - Supports both one-click "Restart & Update" and automatic apply on next launch.
+    /// - For portable zip copies (no unins000.exe), notifies the user without running Inno Setup.
+    /// </summary>
+    public sealed class AppUpdateService : IDisposable
+    {
+        private static readonly HttpClient SharedHttpClient = CreateHttpClient();
+        private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
+        private CancellationTokenSource _cts = new CancellationTokenSource();
+        private PendingUpdateState _pending;
+        private bool _autoUpdateEnabled = true;
+        private bool _disposed;
+
+        public event Action<UpdateStatusSnapshot> StatusChanged;
+
+        public UpdateStatusSnapshot CurrentStatus { get; private set; }
+
+        public Version CurrentVersion { get; }
+
+        public bool IsInstalledCopy { get; }
+
+        public bool AutoUpdateEnabled
+        {
+            get => _autoUpdateEnabled;
+            set => _autoUpdateEnabled = value;
+        }
+
+        public AppUpdateService()
+        {
+            CurrentVersion = GetCurrentAppVersion();
+            IsInstalledCopy = DetectInstalledCopy();
+            CurrentStatus = new UpdateStatusSnapshot
+            {
+                Stage = UpdateStage.Idle,
+                CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
+                Message = $"v{AppUpdatePolicy.FormatVersion(CurrentVersion)}",
+                IsInstalledCopy = IsInstalledCopy
+            };
+
+            LoadExistingPendingState();
+        }
+
+        private static HttpClient CreateHttpClient()
+        {
+            var handler = new HttpClientHandler
+            {
+                AllowAutoRedirect = true,
+                MaxAutomaticRedirections = 5
+            };
+            var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromMinutes(3)
+            };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd($"IslandOS/{AppUpdatePolicy.FormatVersion(GetCurrentAppVersion())}");
+            return client;
+        }
+
+        public static Version GetCurrentAppVersion()
+        {
+            try
+            {
+                var asm = Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
+                var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+                if (infoAttr != null && AppUpdatePolicy.TryParseVersion(infoAttr.InformationalVersion, out var parsedInfo))
+                {
+                    return parsedInfo;
+                }
+
+                var asmVer = asm.GetName().Version;
+                if (asmVer != null)
+                {
+                    return AppUpdatePolicy.Normalize(asmVer);
+                }
+            }
+            catch { }
+
+            return new Version(1, 0, 0, 0);
+        }
+
+        public static bool DetectInstalledCopy()
+        {
+            try
+            {
+                string baseDir = AppContext.BaseDirectory;
+                return !string.IsNullOrWhiteSpace(baseDir) &&
+                       File.Exists(Path.Combine(baseDir, "unins000.exe"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string GetUpdatesDirectory()
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(localAppData, "IslandOS", "Updates");
+        }
+
+        public static string GetPendingStatePath()
+        {
+            return Path.Combine(GetUpdatesDirectory(), "pending-update.json");
+        }
+
+        /// <summary>
+        /// Called at the very start of Program.Main before WinUI initializes.
+        /// If a verified newer installer is already downloaded and AutoUpdate is enabled,
+        /// launches Inno Setup silently with /RELAUNCH=1 and returns true so this process exits.
+        /// </summary>
+        public static bool TryApplyPendingUpdateOnLaunch()
+        {
+            try
+            {
+                if (!DetectInstalledCopy()) return false;
+                if (!ReadAutoUpdateSettingFromDisk()) return false;
+
+                var pending = ReadPendingStateFromDisk();
+                var currentVersion = GetCurrentAppVersion();
+
+                if (pending == null) return false;
+
+                // Clean up stale installers if we are already on that version or newer.
+                if (AppUpdatePolicy.TryParseVersion(pending.Version, out var pv) &&
+                    !AppUpdatePolicy.IsNewer(currentVersion, pv))
+                {
+                    CleanupStaleUpdates(pending.InstallerPath);
+                    return false;
+                }
+
+                if (!AppUpdatePolicy.ShouldInstallPendingOnLaunch(
+                    pending,
+                    currentVersion,
+                    isInstalledCopy: true,
+                    autoUpdateEnabled: true))
+                {
+                    return false;
+                }
+
+                if (!File.Exists(pending.InstallerPath))
+                {
+                    CleanupStaleUpdates(null);
+                    return false;
+                }
+
+                if (!VerifyFileSha256(pending.InstallerPath, pending.Sha256))
+                {
+                    CleanupStaleUpdates(pending.InstallerPath);
+                    return false;
+                }
+
+                // Persist attempt count BEFORE launching so a failed installer can never cause a restart loop.
+                pending.LaunchInstallAttempts++;
+                WritePendingStateToDisk(pending);
+
+                return LaunchInstallerProcess(pending.InstallerPath, relaunchAfterInstall: true);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool ReadAutoUpdateSettingFromDisk()
+        {
+            try
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                string settingsPath = Path.Combine(appData, "IslandOS", "settings.json");
+                if (!File.Exists(settingsPath)) return true;
+
+                string json = File.ReadAllText(settingsPath);
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("AutoUpdateEnabled", out var prop) &&
+                    (prop.ValueKind == JsonValueKind.True || prop.ValueKind == JsonValueKind.False))
+                {
+                    return prop.GetBoolean();
+                }
+            }
+            catch { }
+
+            return true;
+        }
+
+        private void LoadExistingPendingState()
+        {
+            try
+            {
+                var pending = ReadPendingStateFromDisk();
+                if (pending == null) return;
+
+                if (AppUpdatePolicy.TryParseVersion(pending.Version, out var pv))
+                {
+                    if (!AppUpdatePolicy.IsNewer(CurrentVersion, pv))
+                    {
+                        CleanupStaleUpdates(pending.InstallerPath);
+                        return;
+                    }
+
+                    if (IsInstalledCopy &&
+                        !string.IsNullOrWhiteSpace(pending.InstallerPath) &&
+                        File.Exists(pending.InstallerPath) &&
+                        VerifyFileSha256(pending.InstallerPath, pending.Sha256))
+                    {
+                        _pending = pending;
+                        PublishStatus(new UpdateStatusSnapshot
+                        {
+                            Stage = UpdateStage.ReadyToInstall,
+                            CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
+                            AvailableVersion = AppUpdatePolicy.FormatVersion(pv),
+                            Message = $"v{AppUpdatePolicy.FormatVersion(pv)} ready — restart to update",
+                            DownloadPercent = 100,
+                            IsInstalledCopy = IsInstalledCopy
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public void StartBackgroundChecks()
+        {
+            var token = _cts.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(AppUpdatePolicy.InitialCheckDelay, token).ConfigureAwait(false);
+                    while (!token.IsCancellationRequested)
+                    {
+                        if (_autoUpdateEnabled)
+                        {
+                            await CheckAndDownloadAsync(manual: false, token).ConfigureAwait(false);
+                        }
+                        await Task.Delay(AppUpdatePolicy.CheckInterval, token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch { }
+            }, token);
+        }
+
+        public async Task<UpdateStatusSnapshot> CheckAndDownloadAsync(bool manual, CancellationToken cancellationToken = default)
+        {
+            if (_disposed) return CurrentStatus;
+
+            if (!manual && !_autoUpdateEnabled)
+            {
+                return CurrentStatus;
+            }
+
+            if (!await _checkGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            {
+                return CurrentStatus;
+            }
+
+            try
+            {
+                string currentVerText = AppUpdatePolicy.FormatVersion(CurrentVersion);
+
+                if (manual)
+                {
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.Checking,
+                        CurrentVersion = currentVerText,
+                        Message = "Checking for updates...",
+                        IsInstalledCopy = IsInstalledCopy
+                    });
+                }
+
+                string manifestJson = await DownloadStringBoundedAsync(
+                    AppUpdatePolicy.ManifestUrl,
+                    AppUpdatePolicy.MaxManifestBytes,
+                    cancellationToken).ConfigureAwait(false);
+
+                var manifest = AppUpdatePolicy.ParseManifest(manifestJson, out var remoteVersion, out string parseErr);
+                if (manifest == null)
+                {
+                    if (manual)
+                    {
+                        PublishStatus(new UpdateStatusSnapshot
+                        {
+                            Stage = UpdateStage.Failed,
+                            CurrentVersion = currentVerText,
+                            Message = string.IsNullOrWhiteSpace(parseErr) ? "Could not read update info." : parseErr,
+                            IsInstalledCopy = IsInstalledCopy
+                        });
+                    }
+                    return CurrentStatus;
+                }
+
+                string remoteVerText = AppUpdatePolicy.FormatVersion(remoteVersion);
+                if (!AppUpdatePolicy.IsNewer(CurrentVersion, remoteVersion))
+                {
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.UpToDate,
+                        CurrentVersion = currentVerText,
+                        Message = $"v{currentVerText} • Up to date",
+                        IsInstalledCopy = IsInstalledCopy
+                    });
+                    return CurrentStatus;
+                }
+
+                // Portable zip build: notify only (do not silently run Inno Setup over a portable folder).
+                if (!IsInstalledCopy)
+                {
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.PortableNotifyOnly,
+                        CurrentVersion = currentVerText,
+                        AvailableVersion = remoteVerText,
+                        Message = $"v{remoteVerText} available (portable zip — open Releases to update)",
+                        IsInstalledCopy = false
+                    });
+                    return CurrentStatus;
+                }
+
+                // Already downloaded and verified this exact version?
+                if (_pending != null &&
+                    string.Equals(_pending.Sha256, manifest.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(_pending.InstallerPath) &&
+                    VerifyFileSha256(_pending.InstallerPath, manifest.Sha256))
+                {
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.ReadyToInstall,
+                        CurrentVersion = currentVerText,
+                        AvailableVersion = remoteVerText,
+                        Message = $"v{remoteVerText} ready — restart to update",
+                        DownloadPercent = 100,
+                        IsInstalledCopy = true
+                    });
+                    return CurrentStatus;
+                }
+
+                // Download installer to %LOCALAPPDATA%\IslandOS\Updates\
+                string updatesDir = GetUpdatesDirectory();
+                Directory.CreateDirectory(updatesDir);
+                string finalPath = Path.Combine(updatesDir, AppUpdatePolicy.BuildInstallerFileName(remoteVersion));
+                string tempPath = finalPath + ".tmp";
+
+                PublishStatus(new UpdateStatusSnapshot
+                {
+                    Stage = UpdateStage.Downloading,
+                    CurrentVersion = currentVerText,
+                    AvailableVersion = remoteVerText,
+                    Message = $"Downloading v{remoteVerText}...",
+                    DownloadPercent = 0,
+                    IsInstalledCopy = true
+                });
+
+                string actualSha256 = await DownloadInstallerAndHashAsync(
+                    manifest.InstallerUrl,
+                    tempPath,
+                    remoteVerText,
+                    currentVerText,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (!string.Equals(actualSha256, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFile(tempPath);
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.Failed,
+                        CurrentVersion = currentVerText,
+                        AvailableVersion = remoteVerText,
+                        Message = "Update checksum mismatch — download discarded.",
+                        IsInstalledCopy = true
+                    });
+                    return CurrentStatus;
+                }
+
+                File.Move(tempPath, finalPath, overwrite: true);
+
+                var newPending = new PendingUpdateState
+                {
+                    Version = remoteVerText,
+                    Sha256 = manifest.Sha256,
+                    InstallerPath = finalPath,
+                    DownloadedAtUtc = DateTime.UtcNow,
+                    LaunchInstallAttempts = 0
+                };
+                WritePendingStateToDisk(newPending);
+                _pending = newPending;
+
+                PublishStatus(new UpdateStatusSnapshot
+                {
+                    Stage = UpdateStage.ReadyToInstall,
+                    CurrentVersion = currentVerText,
+                    AvailableVersion = remoteVerText,
+                    Message = $"v{remoteVerText} ready — restart to update",
+                    DownloadPercent = 100,
+                    IsInstalledCopy = true
+                });
+
+                return CurrentStatus;
+            }
+            catch (OperationCanceledException)
+            {
+                return CurrentStatus;
+            }
+            catch
+            {
+                if (manual)
+                {
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.Failed,
+                        CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
+                        Message = "Could not reach GitHub Releases. Try again later.",
+                        IsInstalledCopy = IsInstalledCopy
+                    });
+                }
+                return CurrentStatus;
+            }
+            finally
+            {
+                _checkGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Re-verifies the downloaded installer and launches Inno Setup silently with /RELAUNCH=1.
+        /// Caller should exit IslandOS immediately when this returns true.
+        /// </summary>
+        public bool TryLaunchPendingUpdateNow(out string errorMessage)
+        {
+            errorMessage = "";
+            try
+            {
+                if (_pending == null || string.IsNullOrWhiteSpace(_pending.InstallerPath) || !File.Exists(_pending.InstallerPath))
+                {
+                    errorMessage = "No downloaded update is ready.";
+                    return false;
+                }
+
+                if (!VerifyFileSha256(_pending.InstallerPath, _pending.Sha256))
+                {
+                    CleanupStaleUpdates(_pending.InstallerPath);
+                    _pending = null;
+                    errorMessage = "Downloaded installer failed verification. Please check for updates again.";
+                    return false;
+                }
+
+                PublishStatus(new UpdateStatusSnapshot
+                {
+                    Stage = UpdateStage.Installing,
+                    CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
+                    AvailableVersion = _pending.Version,
+                    Message = $"Installing v{_pending.Version}...",
+                    DownloadPercent = 100,
+                    IsInstalledCopy = IsInstalledCopy
+                });
+
+                if (!LaunchInstallerProcess(_pending.InstallerPath, relaunchAfterInstall: true))
+                {
+                    errorMessage = "Could not start the installer.";
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = $"Update launch failed: {ex.Message}";
+                return false;
+            }
+        }
+
+        private static bool LaunchInstallerProcess(string installerPath, bool relaunchAfterInstall)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = installerPath,
+                UseShellExecute = false
+            };
+            foreach (string arg in AppUpdatePolicy.BuildInstallerArguments(relaunchAfterInstall))
+            {
+                psi.ArgumentList.Add(arg);
+            }
+            var proc = Process.Start(psi);
+            return proc != null;
+        }
+
+        private async Task<string> DownloadStringBoundedAsync(string url, long maxBytes, CancellationToken ct)
+        {
+            using var resp = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+
+            if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value > maxBytes)
+            {
+                throw new InvalidOperationException("Manifest exceeds size limit.");
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            var buf = new byte[8192];
+            int read;
+            while ((read = await stream.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + read > maxBytes)
+                {
+                    throw new InvalidOperationException("Manifest exceeds size limit.");
+                }
+                ms.Write(buf, 0, read);
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        private async Task<string> DownloadInstallerAndHashAsync(
+            string url,
+            string tempPath,
+            string remoteVerText,
+            string currentVerText,
+            CancellationToken ct)
+        {
+            using var resp = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+
+            long? totalBytes = resp.Content.Headers.ContentLength;
+            if (totalBytes.HasValue && totalBytes.Value > AppUpdatePolicy.MaxInstallerBytes)
+            {
+                throw new InvalidOperationException("Installer exceeds size limit.");
+            }
+
+            await using var input = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+            var buffer = new byte[65536];
+            long received = 0;
+            int lastReportedPct = -1;
+            int read;
+
+            while ((read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false)) > 0)
+            {
+                received += read;
+                if (received > AppUpdatePolicy.MaxInstallerBytes)
+                {
+                    throw new InvalidOperationException("Installer exceeds size limit.");
+                }
+
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                sha.AppendData(buffer, 0, read);
+
+                if (totalBytes.HasValue && totalBytes.Value > 0)
+                {
+                    int pct = (int)Math.Clamp((received * 100) / totalBytes.Value, 0, 100);
+                    if (pct >= lastReportedPct + 5)
+                    {
+                        lastReportedPct = pct;
+                        PublishStatus(new UpdateStatusSnapshot
+                        {
+                            Stage = UpdateStage.Downloading,
+                            CurrentVersion = currentVerText,
+                            AvailableVersion = remoteVerText,
+                            Message = $"Downloading v{remoteVerText}... {pct}%",
+                            DownloadPercent = pct,
+                            IsInstalledCopy = true
+                        });
+                    }
+                }
+            }
+
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+        }
+
+        private static bool VerifyFileSha256(string filePath, string expectedHex)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath) || !AppUpdatePolicy.IsValidSha256Hex(expectedHex))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var sha = SHA256.Create();
+                byte[] actual = sha.ComputeHash(fs);
+                byte[] expected = Convert.FromHexString(expectedHex);
+                return actual.Length == expected.Length && CryptographicOperations.FixedTimeEquals(actual, expected);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static PendingUpdateState ReadPendingStateFromDisk()
+        {
+            try
+            {
+                string path = GetPendingStatePath();
+                if (!File.Exists(path)) return null;
+                string json = File.ReadAllText(path);
+                return JsonSerializer.Deserialize<PendingUpdateState>(json);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void WritePendingStateToDisk(PendingUpdateState state)
+        {
+            try
+            {
+                string dir = GetUpdatesDirectory();
+                Directory.CreateDirectory(dir);
+                string path = GetPendingStatePath();
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(state));
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch { }
+        }
+
+        private static void CleanupStaleUpdates(string installerPath)
+        {
+            TryDeleteFile(GetPendingStatePath());
+            if (!string.IsNullOrWhiteSpace(installerPath))
+            {
+                TryDeleteFile(installerPath);
+            }
+
+            try
+            {
+                string dir = GetUpdatesDirectory();
+                if (Directory.Exists(dir))
+                {
+                    foreach (string file in Directory.GetFiles(dir, "IslandOS-Setup-*.exe*"))
+                    {
+                        TryDeleteFile(file);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch { }
+        }
+
+        private void PublishStatus(UpdateStatusSnapshot snapshot)
+        {
+            CurrentStatus = snapshot;
+            try
+            {
+                StatusChanged?.Invoke(snapshot);
+            }
+            catch { }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _cts.Cancel(); } catch { }
+            try { _cts.Dispose(); } catch { }
+            try { _checkGate.Dispose(); } catch { }
+        }
+    }
+}

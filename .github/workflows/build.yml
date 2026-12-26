@@ -47,11 +47,13 @@ jobs:
 
     - name: Build to generate PRI
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /t:Build /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true
+        $ver = "1.0.${{ github.run_number }}"
+        msbuild IslandOS.UI\IslandOS.UI.csproj /restore /t:Build /p:Configuration=Release /p:Platform=x64 /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:Version=$ver /p:AssemblyVersion=$ver.0 /p:FileVersion=$ver.0
 
     - name: Publish Self-Contained AppHost
       run: |
-        msbuild IslandOS.UI\IslandOS.UI.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:PublishDir=publish\
+        $ver = "1.0.${{ github.run_number }}"
+        msbuild IslandOS.UI\IslandOS.UI.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:WindowsPackageType=None /p:WindowsAppSDKSelfContained=true /p:PublishDir=publish\ /p:Version=$ver /p:AssemblyVersion=$ver.0 /p:FileVersion=$ver.0
 
     - name: Bundle Release Package
       run: |
@@ -101,15 +103,27 @@ jobs:
       uses: Minionguyjpro/Inno-Setup-Action@v1.2.2
       with:
         path: installer.iss
+        options: /DMyAppVersion=1.0.${{ github.run_number }}
 
     - name: Package Standalone Zip & Publish to GitHub Release
       shell: bash
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
+        APP_VERSION="1.0.${{ github.run_number }}"
         powershell -Command "Compress-Archive -Path 'IslandOS-Release\*' -DestinationPath 'IslandOS-Windows-App.zip' -Force"
+        INSTALLER_SHA256=$(powershell -Command "(Get-FileHash -Algorithm SHA256 'IslandOS-Installer\IslandOS-Setup.exe').Hash.ToLowerInvariant()" | tr -d '\r\n')
+        cat <<EOF > update.json
+        {
+          "version": "${APP_VERSION}",
+          "sha256": "${INSTALLER_SHA256}",
+          "installerUrl": "https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe",
+          "commit": "${{ github.sha }}"
+        }
+        EOF
+        cat update.json
         gh release delete latest --yes --cleanup-tag || true
-        gh release create latest "IslandOS-Installer/IslandOS-Setup.exe" "IslandOS-Windows-App.zip" --title "IslandOS Latest Build" --notes "Automated Windows build of IslandOS (commit ${{ github.sha }})"
+        gh release create latest "IslandOS-Installer/IslandOS-Setup.exe" "IslandOS-Windows-App.zip" "update.json" --title "IslandOS Latest Build (v${APP_VERSION})" --notes "Automated Windows build of IslandOS v${APP_VERSION} (commit ${{ github.sha }})"
 
     - name: Upload Setup Wizard (.exe)
       uses: actions/upload-artifact@v4

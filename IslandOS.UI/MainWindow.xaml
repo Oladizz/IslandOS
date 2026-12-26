@@ -173,6 +173,27 @@
                             </StackPanel>
                         </Button>
 
+                        <!-- Ready App Update Pill Badge -->
+                        <Button x:Name="CollapsedUpdateIndicator"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Visibility="Collapsed"
+                                Background="#3310B981"
+                                CornerRadius="9"
+                                Padding="6,1"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="CollapsedUpdateIndicator_Click"
+                                ToolTipService.ToolTip="Update downloaded — click to restart and install"
+                                AutomationProperties.Name="Update ready. Click to restart and install">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xE896;" FontSize="10" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <TextBlock x:Name="CollapsedUpdateText" Text="Update" Foreground="#A7F3D0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
                         <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" CornerRadius="9" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
                             <TextBlock x:Name="CollapsedPomodoroText" Text="25:00" Foreground="#FBBF24" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         </Border>
@@ -1429,6 +1450,56 @@
                                                                  Subtitle="Briefly expand island to show incoming notifications then contract"
                                                                  IsOn="True"
                                                                  Toggled="AutoNotificationToggle_Toggled"/>
+
+                                    <!-- Auto Updates -->
+                                    <controls:SettingsToggleCard x:Name="AutoUpdateToggle"
+                                                                 Title="Automatic Updates"
+                                                                 Subtitle="Download new builds in the background and install on restart"
+                                                                 IsOn="True"
+                                                                 CardBorderBrush="#2610B981"
+                                                                 CardPadding="14,9"
+                                                                 Toggled="AutoUpdateToggle_Toggled">
+                                        <controls:SettingsToggleCard.FooterContent>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="UpdateStatusText"
+                                                           Grid.Column="0"
+                                                           Text="v1.0.0"
+                                                           Foreground="#94A3B8"
+                                                           FontSize="11.5"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <Button x:Name="CheckUpdateBtn"
+                                                            Click="CheckUpdate_Click"
+                                                            Content="Check Now"
+                                                            Background="#1A1D29"
+                                                            Foreground="#E2E8F0"
+                                                            BorderThickness="0"
+                                                            CornerRadius="9"
+                                                            Height="26"
+                                                            Padding="10,0"
+                                                            FontSize="11.5"
+                                                            FontWeight="SemiBold"/>
+                                                    <Button x:Name="InstallUpdateBtn"
+                                                            Click="InstallUpdate_Click"
+                                                            Visibility="Collapsed"
+                                                            Content="Restart &amp; Update"
+                                                            Background="#2610B981"
+                                                            Foreground="#A7F3D0"
+                                                            BorderThickness="0"
+                                                            CornerRadius="9"
+                                                            Height="26"
+                                                            Padding="10,0"
+                                                            FontSize="11.5"
+                                                            FontWeight="Bold"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </controls:SettingsToggleCard.FooterContent>
+                                    </controls:SettingsToggleCard>
                                 </StackPanel>
                             </ScrollViewer>
                         </StackPanel>

@@ -232,6 +232,12 @@ namespace IslandOS.UI
         private bool _isRecordingActive = false;
         private bool _recDotPulseOn = true;
 
+        // Auto-Updater State
+        private AppUpdateService _appUpdateService;
+        private bool _autoUpdateEnabled = true;
+        private bool _updateReadyToInstall = false;
+        private bool _updateBannerShown = false;
+
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private bool _isExpanded = false;
@@ -564,6 +570,7 @@ namespace IslandOS.UI
                 _ = InitializePersistenceAndHydrateAsync();
                 InitializeDataGuard();
                 InitializeScreenRecorder();
+                InitializeAppUpdater();
                 UpdatePomodoroDotsUI();
 
                 SetupMediaSync();
@@ -707,6 +714,13 @@ namespace IslandOS.UI
             if (CollapsedDataGuardIndicator != null)
             {
                 CollapsedDataGuardIndicator.Visibility = _dataGuardController?.CurrentStatus.IsEnabled == true
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            }
+
+            if (CollapsedUpdateIndicator != null)
+            {
+                CollapsedUpdateIndicator.Visibility = (_updateReadyToInstall && !_isRecordingActive)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
@@ -1473,7 +1487,8 @@ namespace IslandOS.UI
                     int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
                     bool ramBadge = _ramAlertEnabled && _isRamHigh;
                     bool dataGuardBadge = _dataGuardController?.CurrentStatus.IsEnabled == true;
-                    int badgeCount = (pendingTasks > 0 ? 1 : 0) + (_isTimerRunning ? 1 : 0) + (ramBadge ? 1 : 0) + (dataGuardBadge ? 1 : 0);
+                    bool updateBadge = _updateReadyToInstall;
+                    int badgeCount = (pendingTasks > 0 ? 1 : 0) + (_isTimerRunning ? 1 : 0) + (ramBadge ? 1 : 0) + (dataGuardBadge ? 1 : 0) + (updateBadge ? 1 : 0);
                     _targetWidth = badgeCount >= 3 ? 318 : (badgeCount == 2 ? 262 : (badgeCount == 1 ? 205 : 142));
                 }
 
@@ -2219,6 +2234,12 @@ namespace IslandOS.UI
         private void CollapsedDataGuardIndicator_Click(object sender, RoutedEventArgs e)
         {
             ExpandIsland("DataGuard");
+        }
+
+        private void CollapsedUpdateIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isRecordingActive) return;
+            ExpandIsland("Settings");
         }
 
         private void CollapsedContent_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -3003,6 +3024,17 @@ namespace IslandOS.UI
             SyncActiveTimers();
         }
 
+        private void AutoUpdateToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (!_isUiInitialized || _isLoadingSettings) return;
+            _autoUpdateEnabled = AutoUpdateToggle.IsOn;
+            if (_appUpdateService != null)
+            {
+                _appUpdateService.AutoUpdateEnabled = _autoUpdateEnabled;
+            }
+            SaveSettings();
+        }
+
         private async Task LoadSettingsAsync()
         {
             PersistedSettings doc = null;
@@ -3032,6 +3064,7 @@ namespace IslandOS.UI
                         _ramAlertThreshold = Math.Clamp(doc.RamAlertThreshold, 50, 95);
                         _showSystemHuds = doc.ShowSystemHuds;
                         _showIdleMetrics = doc.ShowIdleMetrics;
+                        _autoUpdateEnabled = doc.AutoUpdateEnabled;
                         if (!string.IsNullOrWhiteSpace(doc.PreferredMusicApp))
                         {
                             _preferredMusicApp = doc.PreferredMusicApp;
@@ -3055,6 +3088,8 @@ namespace IslandOS.UI
                     RamAlertToggle.IsOn = _ramAlertEnabled;
                     SystemHudsToggle.IsOn = _showSystemHuds;
                     IdleMetricsToggle.IsOn = _showIdleMetrics;
+                    if (AutoUpdateToggle != null) AutoUpdateToggle.IsOn = _autoUpdateEnabled;
+                    if (_appUpdateService != null) _appUpdateService.AutoUpdateEnabled = _autoUpdateEnabled;
                     if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
                 }
                 finally
@@ -3101,6 +3136,7 @@ namespace IslandOS.UI
                     RamAlertThreshold = _ramAlertThreshold,
                     ShowSystemHuds = _showSystemHuds,
                     ShowIdleMetrics = _showIdleMetrics,
+                    AutoUpdateEnabled = _autoUpdateEnabled,
                     PreferredMusicApp = _preferredMusicApp
                 };
                 _jsonStore.ScheduleSave(_settingsDataPath, doc);
@@ -3867,6 +3903,7 @@ namespace IslandOS.UI
             try { _idleMaintenanceTimer?.Stop(); } catch { }
             try { _animTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
+            try { _appUpdateService?.Dispose(); } catch { }
 
             try
             {
@@ -8052,6 +8089,138 @@ namespace IslandOS.UI
         {
             ApplyDataGuardFilter();
         }
+        // ====================================================================
+        // 11. AUTO-UPDATER UI INTEGRATION
+        // ====================================================================
+        private void InitializeAppUpdater()
+        {
+            try
+            {
+                _appUpdateService = new AppUpdateService
+                {
+                    AutoUpdateEnabled = _autoUpdateEnabled
+                };
+                _appUpdateService.StatusChanged += OnAppUpdateStatusChanged;
+                ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
+                _appUpdateService.StartBackgroundChecks();
+            }
+            catch { }
+        }
+
+        private void OnAppUpdateStatusChanged(UpdateStatusSnapshot snapshot)
+        {
+            if (snapshot == null) return;
+            DispatcherQueue.TryEnqueue(() => ApplyUpdateStatusToUI(snapshot));
+        }
+
+        private void ApplyUpdateStatusToUI(UpdateStatusSnapshot snapshot)
+        {
+            if (snapshot == null) return;
+
+            bool ready = snapshot.Stage == UpdateStage.ReadyToInstall;
+            bool portableNotice = snapshot.Stage == UpdateStage.PortableNotifyOnly;
+            bool wasReady = _updateReadyToInstall;
+            _updateReadyToInstall = ready;
+
+            if (UpdateStatusText != null)
+            {
+                UpdateStatusText.Text = string.IsNullOrWhiteSpace(snapshot.Message)
+                    ? $"v{snapshot.CurrentVersion}"
+                    : snapshot.Message;
+            }
+
+            if (CheckUpdateBtn != null)
+            {
+                CheckUpdateBtn.IsEnabled = snapshot.Stage != UpdateStage.Checking &&
+                                           snapshot.Stage != UpdateStage.Downloading &&
+                                           snapshot.Stage != UpdateStage.Installing;
+            }
+
+            if (InstallUpdateBtn != null)
+            {
+                if (ready)
+                {
+                    InstallUpdateBtn.Content = "Restart & Update";
+                    InstallUpdateBtn.Visibility = Visibility.Visible;
+                }
+                else if (portableNotice)
+                {
+                    InstallUpdateBtn.Content = "Open Releases";
+                    InstallUpdateBtn.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    InstallUpdateBtn.Visibility = Visibility.Collapsed;
+                }
+            }
+
+            if (ready != wasReady)
+            {
+                UpdateCollapsedState();
+            }
+
+            if (ready && !_updateBannerShown && !_isRecordingActive)
+            {
+                _updateBannerShown = true;
+                ShowNotificationBanner(
+                    "UPDATE READY",
+                    $"IslandOS v{snapshot.AvailableVersion} downloaded",
+                    "Click Update in pill or Settings to restart & install",
+                    "\uE896");
+            }
+        }
+
+        private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+        {
+            if (_appUpdateService == null) return;
+            await _appUpdateService.CheckAndDownloadAsync(manual: true);
+        }
+
+        private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
+        {
+            if (_appUpdateService == null) return;
+            var status = _appUpdateService.CurrentStatus;
+
+            if (status.Stage == UpdateStage.PortableNotifyOnly)
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = $"https://github.com/{AppUpdatePolicy.Owner}/{AppUpdatePolicy.Repo}/releases/latest",
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
+                return;
+            }
+
+            if (_isRecordingActive)
+            {
+                if (UpdateStatusText != null)
+                {
+                    UpdateStatusText.Text = "Stop recording before restarting to install the update.";
+                }
+                return;
+            }
+
+            if (_appUpdateService.TryLaunchPendingUpdateNow(out string err))
+            {
+                _isExiting = true;
+                if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                CleanupHardwareMonitors();
+                try
+                {
+                    await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+                }
+                catch { }
+                Application.Current.Exit();
+            }
+            else if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+            {
+                UpdateStatusText.Text = err;
+            }
+        }
     }
 
     // ====================================================================
@@ -8072,6 +8241,7 @@ namespace IslandOS.UI
         public int RamAlertThreshold { get; set; } = 80;
         public bool ShowSystemHuds { get; set; } = true;
         public bool ShowIdleMetrics { get; set; } = true;
+        public bool AutoUpdateEnabled { get; set; } = true;
         public string PreferredMusicApp { get; set; } = "Spotify";
     }
 

@@ -44,6 +44,11 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (AppUpdateService.TryApplyPendingUpdateOnLaunch())
+            {
+                return;
+            }
+
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string logDir = Path.Combine(appData, "IslandOS");
             string logFile = Path.Combine(logDir, "islandos.log");

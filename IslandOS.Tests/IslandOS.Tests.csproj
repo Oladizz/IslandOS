@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\IslandOS.UI\AppUpdateModels.cs" Link="AppUpdateModels.cs" />
     <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
     <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardSecurityHelper.cs" Link="ClipboardSecurityHelper.cs" />

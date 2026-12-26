@@ -2,7 +2,9 @@
 ; No .NET or runtime prerequisites required.
 
 #define MyAppName "IslandOS"
+#ifndef MyAppVersion
 #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "Oladizz"
 #define MyAppURL "https://github.com/Oladizz/IslandOS"
 #define MyAppExeName "IslandOS.exe"
@@ -47,6 +49,13 @@ Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: st
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: ShouldRelaunchAfterSilentInstall
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+function ShouldRelaunchAfterSilentInstall(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
