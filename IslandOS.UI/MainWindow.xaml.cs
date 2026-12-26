@@ -8229,7 +8229,8 @@ namespace IslandOS.UI
             {
                 _appUpdateService = new AppUpdateService
                 {
-                    AutoUpdateEnabled = _autoUpdateEnabled
+                    AutoUpdateEnabled = _autoUpdateEnabled,
+                    IsDataGuardActive = () => _dataGuardController?.CurrentStatus.IsEnabled == true
                 };
                 _appUpdateService.StatusChanged += OnAppUpdateStatusChanged;
                 ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
@@ -8250,6 +8251,7 @@ namespace IslandOS.UI
 
             bool ready = snapshot.Stage == UpdateStage.ReadyToInstall;
             bool portableNotice = snapshot.Stage == UpdateStage.PortableNotifyOnly;
+            bool failed = snapshot.Stage == UpdateStage.Failed;
             bool wasReady = _updateReadyToInstall;
             _updateReadyToInstall = ready;
 
@@ -8274,7 +8276,7 @@ namespace IslandOS.UI
                     InstallUpdateBtn.Content = "Restart & Update";
                     InstallUpdateBtn.Visibility = Visibility.Visible;
                 }
-                else if (portableNotice)
+                else if (portableNotice || failed)
                 {
                     InstallUpdateBtn.Content = "Open Releases";
                     InstallUpdateBtn.Visibility = Visibility.Visible;
@@ -8312,7 +8314,7 @@ namespace IslandOS.UI
             if (_appUpdateService == null) return;
             var status = _appUpdateService.CurrentStatus;
 
-            if (status.Stage == UpdateStage.PortableNotifyOnly)
+            if (status.Stage == UpdateStage.PortableNotifyOnly || status.Stage == UpdateStage.Failed)
             {
                 try
                 {

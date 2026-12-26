@@ -31,7 +31,8 @@ namespace IslandOS.UI
     /// </summary>
     public sealed class AppUpdateService : IDisposable
     {
-        private static readonly HttpClient SharedHttpClient = CreateHttpClient();
+        private static readonly HttpClient SharedHttpClient = CreateHttpClient(useProxy: true);
+        private static readonly HttpClient DirectHttpClient = CreateHttpClient(useProxy: false);
         private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
         private CancellationTokenSource _cts = new CancellationTokenSource();
         private PendingUpdateState _pending;
@@ -39,6 +40,8 @@ namespace IslandOS.UI
         private bool _disposed;
 
         public event Action<UpdateStatusSnapshot> StatusChanged;
+
+        public Func<bool> IsDataGuardActive { get; set; }
 
         public UpdateStatusSnapshot CurrentStatus { get; private set; }
 
@@ -67,19 +70,37 @@ namespace IslandOS.UI
             LoadExistingPendingState();
         }
 
-        private static HttpClient CreateHttpClient()
+        private static HttpClient CreateHttpClient(bool useProxy)
         {
-            var handler = new HttpClientHandler
+            var handler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = true,
-                MaxAutomaticRedirections = 5
+                MaxAutomaticRedirections = 10,
+                UseProxy = useProxy,
+                ConnectTimeout = TimeSpan.FromSeconds(15),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
             };
             var client = new HttpClient(handler)
             {
                 Timeout = TimeSpan.FromMinutes(3)
             };
             client.DefaultRequestHeaders.UserAgent.ParseAdd($"IslandOS/{AppUpdatePolicy.FormatVersion(GetCurrentAppVersion())}");
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json, application/octet-stream, */*");
             return client;
+        }
+
+        private static async Task<HttpResponseMessage> SendWithFallbackAsync(string url, CancellationToken ct)
+        {
+            try
+            {
+                return await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException)
+            {
+                // Retry once bypassing any stale Windows system proxy / WPAD configuration.
+                return await DirectHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
         }
 
         public static Version GetCurrentAppVersion()
@@ -423,19 +444,20 @@ namespace IslandOS.UI
 
                 return CurrentStatus;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return CurrentStatus;
             }
-            catch
+            catch (Exception ex)
             {
                 if (manual)
                 {
+                    string reason = FormatUpdateError(ex);
                     PublishStatus(new UpdateStatusSnapshot
                     {
                         Stage = UpdateStage.Failed,
                         CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
-                        Message = "Could not reach GitHub Releases. Try again later.",
+                        Message = reason,
                         IsInstalledCopy = IsInstalledCopy
                     });
                 }
@@ -445,6 +467,40 @@ namespace IslandOS.UI
             {
                 _checkGate.Release();
             }
+        }
+
+        private string FormatUpdateError(Exception ex)
+        {
+            bool guardOn = false;
+            try { guardOn = IsDataGuardActive?.Invoke() == true; } catch { }
+
+            if (guardOn)
+            {
+                return "Blocked by Data Guard — allow IslandOS or turn off Data Guard to update.";
+            }
+
+            if (ex is TaskCanceledException)
+            {
+                return "Update check timed out. Check your internet connection.";
+            }
+
+            if (ex is HttpRequestException hre)
+            {
+                if (hre.StatusCode.HasValue)
+                {
+                    return $"GitHub returned HTTP {(int)hre.StatusCode.Value}.";
+                }
+                string detail = hre.InnerException?.Message ?? hre.Message;
+                if (!string.IsNullOrWhiteSpace(detail) && detail.Length > 72)
+                {
+                    detail = detail.Substring(0, 72) + "...";
+                }
+                return $"Update network error: {detail}";
+            }
+
+            string msg = ex?.Message ?? "Unknown error";
+            if (msg.Length > 72) msg = msg.Substring(0, 72) + "...";
+            return $"Update failed: {msg}";
         }
 
         /// <summary>
@@ -512,7 +568,7 @@ namespace IslandOS.UI
 
         private async Task<string> DownloadStringBoundedAsync(string url, long maxBytes, CancellationToken ct)
         {
-            using var resp = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var resp = await SendWithFallbackAsync(url, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
 
             if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value > maxBytes)
@@ -542,7 +598,7 @@ namespace IslandOS.UI
             string currentVerText,
             CancellationToken ct)
         {
-            using var resp = await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var resp = await SendWithFallbackAsync(url, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
 
             long? totalBytes = resp.Content.Headers.ContentLength;
