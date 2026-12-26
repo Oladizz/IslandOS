@@ -75,7 +75,7 @@ namespace IslandOS.UI
                         fullPath,
                         FileMode.Open,
                         FileAccess.Read,
-                        FileShare.Read,
+                        FileShare.ReadWrite | FileShare.Delete,
                         bufferSize: 4096,
                         useAsync: true);
 
@@ -314,7 +314,19 @@ namespace IslandOS.UI
                     await fs.FlushAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                File.Move(tempPath, fullPath, overwrite: true);
+                int[] retryDelaysMs = { 5, 10, 20, 30, 50, 75, 100, 150 };
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tempPath, fullPath, overwrite: true);
+                        break;
+                    }
+                    catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && attempt < retryDelaysMs.Length)
+                    {
+                        await Task.Delay(retryDelaysMs[attempt], cancellationToken).ConfigureAwait(false);
+                    }
+                }
             }
             catch
             {
