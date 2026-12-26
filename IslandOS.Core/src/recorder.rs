@@ -603,7 +603,7 @@ fn run_recording_session(
                     );
                 }
 
-                draw_cursor_on_dc(mem_dc, origin_x, origin_y);
+                draw_cursor_on_dc(HDC(mem_dc.0), origin_x, origin_y);
 
                 let pixel_bytes = std::slice::from_raw_parts(
                     bits_ptr as *const u8,
