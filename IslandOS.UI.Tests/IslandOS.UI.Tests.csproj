@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
+    <Compile Include="..\IslandOS.UI\WaveformVisibilitySelector.cs" Link="WaveformVisibilitySelector.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -108,7 +108,10 @@ namespace IslandOS.UI
         private bool _wasEthernetConnected = false;
         private string _lastEthernetName = "";
         private long _lastEthernetSpeedMbps = 0;
-        private bool _waveRunning = false;
+        private WaveformGroup _activeWaveformGroup = WaveformGroup.None;
+        private int _waveformGeneration = 0;
+        private WaveBarAnimator[] _collapsedWaveAnimators;
+        private WaveBarAnimator[] _expandedWaveAnimators;
 
         // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
         private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
@@ -540,7 +543,6 @@ namespace IslandOS.UI
                 UpdateCollapsedTimeText();
                 UpdateCollapsedState();
 
-                StartAudioWaveform();
                 SyncActiveTimers();
             }
             catch (Exception ex)
@@ -673,6 +675,7 @@ namespace IslandOS.UI
                 RecalculateTargetSize();
             }
 
+            SyncAudioWaveformState();
             SyncActiveTimers();
         }
 
@@ -854,6 +857,7 @@ namespace IslandOS.UI
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
+                SyncAudioWaveformState();
                 SyncActiveTimers();
 
                 _activeStiffness = OpenSpringStiffness;
@@ -933,6 +937,7 @@ namespace IslandOS.UI
             }
 
             RecalculateTargetSize();
+            SyncAudioWaveformState();
         }
 
         private void NotificationBanner_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1712,6 +1717,7 @@ namespace IslandOS.UI
                 UpdateWindowSwitcherVisibility(isExpanded: true);
                 SelectTabUI(_activeTab);
                 RecalculateTargetSize();
+                SyncAudioWaveformState();
 
                 if (shouldActivate)
                 {
@@ -1763,6 +1769,7 @@ namespace IslandOS.UI
             }
 
             AnimateContentFade(ExpandedContent, ExpandedContentTransform, show: true, durationMs: 210, delayMs: 35);
+            SyncAudioWaveformState();
             _ = ver;
         }
 
@@ -1799,6 +1806,7 @@ namespace IslandOS.UI
             CollapsedContentTransform.Y = -4;
             CollapsedContent.Visibility = Visibility.Visible;
             UpdateCollapsedState();
+            SyncAudioWaveformState();
             RecalculateTargetSize();
 
             AnimateContentFade(CollapsedContent, CollapsedContentTransform, show: true, durationMs: 190, delayMs: 55);
@@ -2022,6 +2030,7 @@ namespace IslandOS.UI
                 _instance._isHidden = false;
                 _instance._appWindow.Show();
                 _instance.ExpandIsland(activationSource: activationSource);
+                _instance.SyncAudioWaveformState();
             }
             else
             {
@@ -2041,6 +2050,7 @@ namespace IslandOS.UI
             _isHidden = false;
             _appWindow?.Show();
             ExpandIsland(activationSource: IslandActivationSource.PointerClick);
+            SyncAudioWaveformState();
         }
 
         private void MainWindow_Closed(object sender, WindowEventArgs args)
@@ -2592,6 +2602,7 @@ namespace IslandOS.UI
                 EnsureShelfHydrated();
             }
 
+            SyncAudioWaveformState();
             SyncActiveTimers();
         }
 
@@ -3638,6 +3649,7 @@ namespace IslandOS.UI
                 ExpandedPlayPauseIcon.Glyph = "\uE768";
                 ApplyIdleMediaFallback();
                 UpdateCollapsedState();
+                SyncAudioWaveformState();
                 return;
             }
 
@@ -3659,8 +3671,6 @@ namespace IslandOS.UI
                     var status = playbackInfo.PlaybackStatus;
                     _isMediaPlaying = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                     _isMediaActive = _isMediaPlaying || status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
-
-                    if (_isMediaPlaying) StartAudioWaveform();
 
                     ExpandedPlayPauseIcon.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
 
@@ -3685,6 +3695,8 @@ namespace IslandOS.UI
                     _isMediaPlaying = false;
                     MediaSourceStatusText.Text = $"{appName} • Connected";
                 }
+
+                SyncAudioWaveformState();
 
                 string trackKey = $"{title}|{artist}";
                 if (_isMediaPlaying && !string.IsNullOrEmpty(_lastMediaTrackKey) && _lastMediaTrackKey != trackKey && !_isExpanded)
@@ -4253,43 +4265,151 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private void StartAudioWaveform()
+        private sealed class WaveBarAnimator
         {
-            if (_waveRunning || !_isMediaPlaying) return;
-            _waveRunning = true;
-            AnimateWaveBar(Wave1);
-            AnimateWaveBar(Wave2);
-            AnimateWaveBar(Wave3);
-            AnimateWaveBar(Wave4);
-            AnimateWaveBar(PanelWave1);
-            AnimateWaveBar(PanelWave2);
-            AnimateWaveBar(PanelWave3);
-            AnimateWaveBar(PanelWave4);
+            public ScaleTransform Target { get; }
+            public Storyboard Storyboard { get; }
+            public DoubleAnimation Animation { get; }
+            public SineEase Easing { get; }
+            public WaveformGroup Group { get; }
+            public int Generation { get; set; }
+
+            public WaveBarAnimator(ScaleTransform target, WaveformGroup group)
+            {
+                Target = target;
+                Group = group;
+                Easing = new SineEase { EasingMode = EasingMode.EaseInOut };
+                Animation = new DoubleAnimation
+                {
+                    EasingFunction = Easing
+                };
+                Storyboard = new Storyboard();
+                Storyboard.SetTarget(Animation, Target);
+                Storyboard.SetTargetProperty(Animation, "ScaleY");
+                Storyboard.Children.Add(Animation);
+            }
         }
 
-        private void AnimateWaveBar(ScaleTransform wave)
+        private WaveformGroup DetermineActiveWaveformGroup()
         {
-            if (!_isMediaPlaying)
+            return WaveformVisibilitySelector.DetermineActiveWaveformGroup(
+                isMediaPlaying: _isMediaPlaying,
+                isHidden: _isHidden,
+                isExpanded: _isExpanded,
+                isNotificationShowing: _isNotificationShowing,
+                isOsdHudActive: _isOsdHudActive,
+                isDeviceAlertActive: _isDeviceAlertActive,
+                isBatteryAlertActive: _isBatteryAlertActive,
+                isMediaActive: _isMediaActive,
+                activeTab: _activeTab);
+        }
+
+        private void EnsureWaveBarAnimatorsInitialized()
+        {
+            if (_collapsedWaveAnimators != null && _expandedWaveAnimators != null) return;
+            if (Wave1 == null || Wave2 == null || Wave3 == null || Wave4 == null ||
+                PanelWave1 == null || PanelWave2 == null || PanelWave3 == null || PanelWave4 == null)
             {
-                _waveRunning = false;
-                wave.ScaleY = 0.25;
                 return;
             }
 
-            Storyboard sb = new Storyboard();
-            double targetScale = _rnd.NextDouble() * 0.78 + 0.22;
-            DoubleAnimation anim = new DoubleAnimation
+            _collapsedWaveAnimators = new[]
             {
-                To = targetScale,
-                Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(150, 270))),
-                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                CreateWaveBarAnimator(Wave1, WaveformGroup.Collapsed),
+                CreateWaveBarAnimator(Wave2, WaveformGroup.Collapsed),
+                CreateWaveBarAnimator(Wave3, WaveformGroup.Collapsed),
+                CreateWaveBarAnimator(Wave4, WaveformGroup.Collapsed)
             };
 
-            Storyboard.SetTarget(anim, wave);
-            Storyboard.SetTargetProperty(anim, "ScaleY");
-            sb.Children.Add(anim);
-            sb.Completed += (s, e) => AnimateWaveBar(wave);
-            sb.Begin();
+            _expandedWaveAnimators = new[]
+            {
+                CreateWaveBarAnimator(PanelWave1, WaveformGroup.Expanded),
+                CreateWaveBarAnimator(PanelWave2, WaveformGroup.Expanded),
+                CreateWaveBarAnimator(PanelWave3, WaveformGroup.Expanded),
+                CreateWaveBarAnimator(PanelWave4, WaveformGroup.Expanded)
+            };
+        }
+
+        private WaveBarAnimator CreateWaveBarAnimator(ScaleTransform target, WaveformGroup group)
+        {
+            var animator = new WaveBarAnimator(target, group);
+            animator.Storyboard.Completed += (s, e) => OnWaveBarCompleted(animator);
+            return animator;
+        }
+
+        private void SyncAudioWaveformState()
+        {
+            WaveformGroup targetGroup = DetermineActiveWaveformGroup();
+            if (targetGroup == _activeWaveformGroup)
+            {
+                return;
+            }
+
+            EnsureWaveBarAnimatorsInitialized();
+            if (_collapsedWaveAnimators == null || _expandedWaveAnimators == null)
+            {
+                return;
+            }
+
+            _waveformGeneration++;
+            StopWaveformGroup(_activeWaveformGroup);
+            _activeWaveformGroup = targetGroup;
+            StartWaveformGroup(targetGroup, _waveformGeneration);
+        }
+
+        private void StopWaveformGroup(WaveformGroup group)
+        {
+            WaveBarAnimator[] animators = group switch
+            {
+                WaveformGroup.Collapsed => _collapsedWaveAnimators,
+                WaveformGroup.Expanded => _expandedWaveAnimators,
+                _ => null
+            };
+
+            if (animators == null) return;
+
+            for (int i = 0; i < animators.Length; i++)
+            {
+                animators[i].Storyboard.Stop();
+                animators[i].Target.ScaleY = 0.25;
+            }
+        }
+
+        private void StartWaveformGroup(WaveformGroup group, int generation)
+        {
+            WaveBarAnimator[] animators = group switch
+            {
+                WaveformGroup.Collapsed => _collapsedWaveAnimators,
+                WaveformGroup.Expanded => _expandedWaveAnimators,
+                _ => null
+            };
+
+            if (animators == null) return;
+
+            for (int i = 0; i < animators.Length; i++)
+            {
+                StartWaveBarCycle(animators[i], generation);
+            }
+        }
+
+        private void StartWaveBarCycle(WaveBarAnimator animator, int generation)
+        {
+            animator.Generation = generation;
+            animator.Animation.To = _rnd.NextDouble() * 0.78 + 0.22;
+            animator.Animation.Duration = new Duration(TimeSpan.FromMilliseconds(_rnd.Next(150, 270)));
+            animator.Storyboard.Begin();
+        }
+
+        private void OnWaveBarCompleted(WaveBarAnimator animator)
+        {
+            if (animator.Generation != _waveformGeneration ||
+                _activeWaveformGroup != animator.Group ||
+                !_isMediaPlaying)
+            {
+                return;
+            }
+
+            StartWaveBarCycle(animator, _waveformGeneration);
         }
 
         // ====================================================================
