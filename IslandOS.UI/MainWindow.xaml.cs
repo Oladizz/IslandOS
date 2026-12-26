@@ -255,6 +255,8 @@ namespace IslandOS.UI
         private bool _isMediaActive = false;
         private bool _isMediaPlaying = false;
         private string _lastMediaTrackKey = "";
+        private string _loadedArtTrackKey = "";
+        private int _mediaUpdateVersion = 0;
         private Random _rnd = new Random();
 
         // Data Persistence Paths
@@ -3625,17 +3627,50 @@ namespace IslandOS.UI
             DispatcherQueue.TryEnqueue(() => AttachSession(sender.GetCurrentSession()));
         }
 
+        private void CurrentSession_MediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
+        {
+            DispatcherQueue.TryEnqueue(() => { if (sender == _currentSession) UpdateMedia(sender); });
+        }
+
+        private void CurrentSession_PlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
+        {
+            DispatcherQueue.TryEnqueue(() => { if (sender == _currentSession) UpdateMedia(sender); });
+        }
+
+        private void CurrentSession_TimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (sender == _currentSession && IsMediaPanelVisible) UpdateTimeline(sender);
+            });
+        }
+
         private void AttachSession(GlobalSystemMediaTransportControlsSession session)
         {
+            if (ReferenceEquals(session, _currentSession) && session != null)
+            {
+                return;
+            }
+
+            if (_currentSession != null)
+            {
+                try
+                {
+                    _currentSession.MediaPropertiesChanged -= CurrentSession_MediaPropertiesChanged;
+                    _currentSession.PlaybackInfoChanged -= CurrentSession_PlaybackInfoChanged;
+                    _currentSession.TimelinePropertiesChanged -= CurrentSession_TimelinePropertiesChanged;
+                }
+                catch { }
+            }
+
             _currentSession = session;
+            _loadedArtTrackKey = "";
+
             if (session != null)
             {
-                session.MediaPropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
-                session.PlaybackInfoChanged += (s, args) => DispatcherQueue.TryEnqueue(() => { if (s == _currentSession) UpdateMedia(s); });
-                session.TimelinePropertiesChanged += (s, args) => DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (s == _currentSession && IsMediaPanelVisible) UpdateTimeline(s);
-                });
+                session.MediaPropertiesChanged += CurrentSession_MediaPropertiesChanged;
+                session.PlaybackInfoChanged += CurrentSession_PlaybackInfoChanged;
+                session.TimelinePropertiesChanged += CurrentSession_TimelinePropertiesChanged;
             }
             UpdateMedia(session);
             if (IsMediaPanelVisible)
@@ -3646,10 +3681,13 @@ namespace IslandOS.UI
 
         private async void UpdateMedia(GlobalSystemMediaTransportControlsSession session)
         {
+            int updateVersion = ++_mediaUpdateVersion;
+
             if (session == null)
             {
                 _isMediaActive = false;
                 _isMediaPlaying = false;
+                _loadedArtTrackKey = "";
                 CollapsedTrackTitle.Text = "";
                 CollapsedAlbumArtBrush.ImageSource = null;
                 CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
@@ -3663,6 +3701,8 @@ namespace IslandOS.UI
             try
             {
                 var info = await session.TryGetMediaPropertiesAsync();
+                if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
+
                 var playbackInfo = session.GetPlaybackInfo();
                 string appName = GetFriendlyMediaAppName(session.SourceAppUserModelId);
 
@@ -3714,19 +3754,29 @@ namespace IslandOS.UI
 
                 UpdateCollapsedState();
 
+                if (trackKey == _loadedArtTrackKey && AlbumArtImage.Source != null)
+                {
+                    return;
+                }
+
                 string cachedThumbPath = "";
                 if (info?.Thumbnail != null)
                 {
                     using var stream = await info.Thumbnail.OpenReadAsync();
-                    var bmp1 = new BitmapImage();
-                    await bmp1.SetSourceAsync(stream);
-                    AlbumArtImage.Source = bmp1;
+                    if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
 
-                    stream.Seek(0);
-                    var bmp2 = new BitmapImage();
-                    await bmp2.SetSourceAsync(stream);
-                    CollapsedAlbumArtBrush.ImageSource = bmp2;
+                    var bmp = new BitmapImage
+                    {
+                        DecodePixelWidth = 72,
+                        DecodePixelType = DecodePixelType.Logical
+                    };
+                    await bmp.SetSourceAsync(stream);
+                    if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
+
+                    AlbumArtImage.Source = bmp;
+                    CollapsedAlbumArtBrush.ImageSource = bmp;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Visible;
+                    _loadedArtTrackKey = trackKey;
 
                     bool isDedicatedMusic = IsDedicatedMusicApp(session.SourceAppUserModelId, appName);
                     try
@@ -3736,16 +3786,21 @@ namespace IslandOS.UI
                             Directory.CreateDirectory(_mediaArtDir);
                             string safeHash = Math.Abs(trackKey.GetHashCode()).ToString("X8");
                             cachedThumbPath = Path.Combine(_mediaArtDir, $"{safeHash}.img");
-                            stream.Seek(0);
-                            using var netStream = stream.AsStreamForRead();
-                            using var fs = File.Create(cachedThumbPath);
-                            await netStream.CopyToAsync(fs);
+                            if (!File.Exists(cachedThumbPath))
+                            {
+                                stream.Seek(0);
+                                using var netStream = stream.AsStreamForRead();
+                                using var fs = File.Create(cachedThumbPath);
+                                await netStream.CopyToAsync(fs);
+                                if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
+                            }
                         }
                     }
                     catch { cachedThumbPath = ""; }
                 }
                 else
                 {
+                    _loadedArtTrackKey = "";
                     AlbumArtImage.Source = null;
                     CollapsedAlbumArtBrush.ImageSource = null;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
@@ -3758,7 +3813,10 @@ namespace IslandOS.UI
             }
             catch
             {
-                UpdateCollapsedState();
+                if (updateVersion == _mediaUpdateVersion)
+                {
+                    UpdateCollapsedState();
+                }
             }
         }
 
@@ -3864,18 +3922,31 @@ namespace IslandOS.UI
         {
             try
             {
+                string resolvedAppName = string.IsNullOrWhiteSpace(appName) ? _preferredMusicApp : appName;
                 var existing = _mediaHistory.FirstOrDefault(x =>
                     string.Equals(x.Title, title, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(x.Artist, artist, StringComparison.OrdinalIgnoreCase));
 
                 string thumbToKeep = !string.IsNullOrEmpty(thumbnailPath) ? thumbnailPath : (existing?.ThumbnailPath ?? "");
+                if (_mediaHistory.Count > 0)
+                {
+                    var top = _mediaHistory[0];
+                    if (string.Equals(top.Title, title, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(top.Artist, artist, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(top.AppName, resolvedAppName, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(top.ThumbnailPath ?? "", thumbToKeep, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                }
+
                 if (existing != null) _mediaHistory.Remove(existing);
 
                 _mediaHistory.Insert(0, new MediaHistoryItem
                 {
                     Title = title,
                     Artist = artist,
-                    AppName = string.IsNullOrWhiteSpace(appName) ? _preferredMusicApp : appName,
+                    AppName = resolvedAppName,
                     ThumbnailPath = thumbToKeep,
                     PlayedAtUtc = DateTime.UtcNow
                 });
@@ -3905,7 +3976,13 @@ namespace IslandOS.UI
 
                     if (!string.IsNullOrEmpty(last.ThumbnailPath) && File.Exists(last.ThumbnailPath))
                     {
-                        AlbumArtImage.Source = new BitmapImage(new Uri(last.ThumbnailPath));
+                        var bmp = new BitmapImage
+                        {
+                            DecodePixelWidth = 72,
+                            DecodePixelType = DecodePixelType.Logical
+                        };
+                        bmp.UriSource = new Uri(last.ThumbnailPath);
+                        AlbumArtImage.Source = bmp;
                     }
                     else
                     {
@@ -3957,9 +4034,15 @@ namespace IslandOS.UI
                     };
                     if (!string.IsNullOrEmpty(item.ThumbnailPath) && File.Exists(item.ThumbnailPath))
                     {
+                        var bmp = new BitmapImage
+                        {
+                            DecodePixelWidth = 28,
+                            DecodePixelType = DecodePixelType.Logical
+                        };
+                        bmp.UriSource = new Uri(item.ThumbnailPath);
                         artBorder.Child = new Image
                         {
-                            Source = new BitmapImage(new Uri(item.ThumbnailPath)),
+                            Source = bmp,
                             Stretch = Stretch.UniformToFill
                         };
                     }
