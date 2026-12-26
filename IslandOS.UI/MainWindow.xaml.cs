@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -93,6 +94,7 @@ namespace IslandOS.UI
         private POINT _dragStartCursor;
         private int _dragStartCanvasX, _dragStartCanvasY;
         private double _dragMovedDistance = 0;
+        private bool _suppressNextCollapsedClick = false;
 
         // Vsync-driven spring animation state (frame-rate independent, tuned separately for open vs close)
         private bool _isAnimating = false;
@@ -147,6 +149,7 @@ namespace IslandOS.UI
         private int _lastConfirmedBrightnessPercent = -1;
         private bool _suppressBrightnessSlider = false;
         private BrightnessWriteCoalescer _brightnessCoalescer;
+        private bool _suppressOsdSlider = false;
         private bool _lastCapsLockState = false;
         private bool _capsLockInitialized = false;
 
@@ -544,6 +547,7 @@ namespace IslandOS.UI
 
                 EnsureNoiseTextureAndTactileSound();
                 ApplyDepthAndNoiseToTree(RootLayout);
+                CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
 
                 _ = InitializePersistenceAndHydrateAsync();
                 InitializeDataGuard();
@@ -676,6 +680,7 @@ namespace IslandOS.UI
             {
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
+                AutomationProperties.SetName(CollapsedRamIndicator, $"High RAM warning: {_latestRamPercent}% used. Open System module");
                 bool critical = _latestRamPercent >= 90;
                 CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
                 CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
@@ -899,6 +904,10 @@ namespace IslandOS.UI
                 NotifBannerBody.Text = body ?? "";
                 NotifBannerBody.Visibility = string.IsNullOrWhiteSpace(body) ? Visibility.Collapsed : Visibility.Visible;
                 NotifBannerIcon.Glyph = glyph;
+                if (NotificationBannerActionButton != null)
+                {
+                    AutomationProperties.SetName(NotificationBannerActionButton, $"{NotifBannerApp.Text}: {NotifBannerTitle.Text}");
+                }
 
                 if (_isExpanded) return;
 
@@ -1059,15 +1068,6 @@ namespace IslandOS.UI
             _notificationVersion++;
             bool isKeyboard = sender is Control ctrl && ctrl.FocusState == FocusState.Keyboard;
             HideNotificationBanner(restorePreviousFocus: isKeyboard);
-        }
-
-        private void NotificationBanner_PointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            if (IsDescendantOf(e.OriginalSource as DependencyObject, DismissNotificationButton))
-            {
-                return;
-            }
-            ActivateNotificationBanner(IslandActivationSource.PointerClick);
         }
 
         // ====================================================================
@@ -1477,6 +1477,10 @@ namespace IslandOS.UI
             _canvasX = Math.Clamp(desiredX, minX, maxX);
             _canvasY = Math.Clamp(desiredY, minY, maxY);
 
+            double scale = _dpiScale > 0 ? _dpiScale : 1.0;
+            _customOffsetX = (_canvasX - baseCenterX) / scale;
+            _customOffsetY = (_canvasY - _screenY) / scale;
+
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
             StripDwmOuterFrame();
             InvalidateGdiRegionCache();
@@ -1488,7 +1492,7 @@ namespace IslandOS.UI
         {
             if (PositionCoordsText == null) return;
             bool isDefault = Math.Abs(_customOffsetX) < 2 && Math.Abs(_customOffsetY - 8) < 2;
-            string lockTag = _isPositionLocked ? "Locked" : "Unlocked (drag top bar)";
+            string lockTag = _isPositionLocked ? "Locked" : "Unlocked (drag or arrow keys)";
             PositionCoordsText.Text = isDefault
                 ? $"Top Center • {lockTag}"
                 : $"Offset ({_customOffsetX:F0}, {_customOffsetY:F0}) • {lockTag}";
@@ -1500,7 +1504,60 @@ namespace IslandOS.UI
             {
                 DragUnlockBadge.Visibility = _isPositionLocked ? Visibility.Collapsed : Visibility.Visible;
             }
+            if (PositionNudgeRow != null)
+            {
+                PositionNudgeRow.Visibility = _isPositionLocked ? Visibility.Collapsed : Visibility.Visible;
+            }
             UpdatePositionCoordsLabel();
+        }
+
+        private void NudgeIslandPosition(double dx, double dy)
+        {
+            if (_isPositionLocked) return;
+            _customOffsetX += dx;
+            _customOffsetY += dy;
+            PlaceCanvasWindow();
+            SaveSettings();
+        }
+
+        private void DragUnlockBadge_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (_isPositionLocked) return;
+            const double step = 20;
+            switch (e.Key)
+            {
+                case VirtualKey.Left:
+                    NudgeIslandPosition(-step, 0);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Right:
+                    NudgeIslandPosition(step, 0);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Up:
+                    NudgeIslandPosition(0, -step);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Down:
+                    NudgeIslandPosition(0, step);
+                    e.Handled = true;
+                    break;
+            }
+        }
+
+        private void NudgePosition_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isPositionLocked) return;
+            if (sender is Button btn && btn.Tag is string tag)
+            {
+                var parts = tag.Split(',');
+                if (parts.Length == 2 &&
+                    double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dx) &&
+                    double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dy))
+                {
+                    NudgeIslandPosition(dx, dy);
+                }
+            }
         }
 
         private void StartSpringAnimation()
@@ -1661,7 +1718,7 @@ namespace IslandOS.UI
             return false;
         }
 
-        private Button GetTabButtonForTag(string tag)
+        private Control GetTabButtonForTag(string tag)
         {
             return tag switch
             {
@@ -1904,6 +1961,17 @@ namespace IslandOS.UI
         private void CollapseIsland(bool restorePreviousFocus = false)
         {
             if (!_isExpanded) return;
+            bool shouldRestoreFocus = false;
+            try
+            {
+                var xamlRoot = this.Content?.XamlRoot;
+                if (xamlRoot != null && FocusManager.GetFocusedElement(xamlRoot) is DependencyObject focused)
+                {
+                    shouldRestoreFocus = IsDescendantOf(focused, ExpandedContent);
+                }
+            }
+            catch { }
+
             _isExpanded = false;
             _cursorOutsideStartTick = 0;
             _wasEscapePressedOutside = false;
@@ -1939,6 +2007,16 @@ namespace IslandOS.UI
             RecalculateTargetSize();
 
             AnimateContentFade(CollapsedContent, CollapsedContentTransform, show: true, durationMs: 190, delayMs: 55);
+            if (shouldRestoreFocus && !restorePreviousFocus)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_isExpanded && CollapsedContent.Visibility == Visibility.Visible)
+                    {
+                        CollapsedExpandButton?.Focus(FocusState.Programmatic);
+                    }
+                });
+            }
         }
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1991,24 +2069,36 @@ namespace IslandOS.UI
             BeginWindowDrag(TopNav, e);
         }
 
-        private void CollapsedContent_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private void CollapsedExpandButton_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
             if (!_isPositionLocked)
             {
                 BeginWindowDrag(CollapsedContent, e);
+            }
+        }
+
+        private void CollapsedExpandButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_suppressNextCollapsedClick)
+            {
+                _suppressNextCollapsedClick = false;
                 return;
             }
 
             if (!_isExpanded)
             {
+                var source = sender is Control ctrl && ctrl.FocusState == FocusState.Keyboard
+                    ? IslandActivationSource.KeyboardHotkey
+                    : IslandActivationSource.PointerClick;
+
                 if (_isDeviceAlertActive)
-                    ExpandIsland(_deviceAlertTargetTab);
+                    ExpandIsland(_deviceAlertTargetTab, source);
                 else if (_isMediaActive)
-                    ExpandIsland("Media");
+                    ExpandIsland("Media", source);
                 else if (_isOsdHudActive)
-                    ExpandIsland("System");
+                    ExpandIsland("System", source);
                 else
-                    ExpandIsland();
+                    ExpandIsland(activationSource: source);
             }
         }
 
@@ -2060,23 +2150,23 @@ namespace IslandOS.UI
 
             if (!wasClick)
             {
+                if (sender == CollapsedContent) _suppressNextCollapsedClick = true;
                 SaveSettings();
             }
             else if (sender == CollapsedContent && !_isExpanded)
             {
+                _suppressNextCollapsedClick = true;
                 ExpandIsland(_isDeviceAlertActive ? _deviceAlertTargetTab : null);
             }
         }
 
-        private void CollapsedRamIndicator_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private void CollapsedRamIndicator_Click(object sender, RoutedEventArgs e)
         {
-            e.Handled = true;
             ExpandIsland("System");
         }
 
-        private void CollapsedDataGuardIndicator_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private void CollapsedDataGuardIndicator_Click(object sender, RoutedEventArgs e)
         {
-            e.Handled = true;
             ExpandIsland("DataGuard");
         }
 
@@ -2110,13 +2200,10 @@ namespace IslandOS.UI
             }
         }
 
-        private void OsdHudBar_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private void OsdHudSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
         {
-            if (!_isOsdHudActive) return;
-            e.Handled = true;
-            double x = e.GetCurrentPoint(OsdHudBarTrack).Position.X;
-            double trackW = Math.Max(1, OsdHudBarTrack.ActualWidth > 0 ? OsdHudBarTrack.ActualWidth : OsdHudBarTrack.Width);
-            int pct = (int)Math.Clamp(Math.Round(x / trackW * 100.0), 0, 100);
+            if (_suppressOsdSlider || !_isOsdHudActive) return;
+            int pct = (int)Math.Clamp(Math.Round(e.NewValue), 0, 100);
 
             if (_activeOsdMode == "Volume")
             {
@@ -2239,7 +2326,7 @@ namespace IslandOS.UI
                 return;
             }
 
-            var navItems = new List<Button>
+            var navItems = new List<Control>
             {
                 SpotifyTab, SystemTab, DataGuardTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab
             };
@@ -2250,7 +2337,7 @@ namespace IslandOS.UI
             navItems.Add(SettingsButton);
             navItems.Add(CloseButton);
 
-            int currentIndex = navItems.IndexOf(sender as Button);
+            int currentIndex = navItems.IndexOf(sender as Control);
             if (currentIndex < 0 || navItems.Count == 0) return;
 
             int nextIndex = e.Key switch
@@ -2318,9 +2405,9 @@ namespace IslandOS.UI
 
         private void Tab_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button btn && btn.Tag is string tag)
+            if (sender is RadioButton tab && tab.Tag is string tag)
             {
-                if (btn.FocusState == FocusState.Pointer)
+                if (tab.FocusState == FocusState.Pointer)
                 {
                     _isKeyboardNavigatingTopNav = false;
                 }
@@ -2334,7 +2421,7 @@ namespace IslandOS.UI
 
         private void Tab_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            if (sender is Button btn && btn.Tag is string tag)
+            if (sender is RadioButton tab && tab.Tag is string tag)
             {
                 ScheduleHoverTabSwitch(tag);
             }
@@ -2342,7 +2429,7 @@ namespace IslandOS.UI
 
         private void Tab_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            if (sender is Button btn && btn.Tag is string tag)
+            if (sender is RadioButton tab && tab.Tag is string tag)
             {
                 CancelPendingHoverTabSwitch(tag);
             }
@@ -2508,7 +2595,7 @@ namespace IslandOS.UI
         private void ApplyDepthAndNoiseToTree(DependencyObject parent)
         {
             if (parent == null) return;
-            if (parent is Button btn)
+            if (parent is Button btn && !IslandStyling.GetSkipDepthStyling(btn))
             {
                 StyleButtonWithDepthAndNoise(btn);
             }
@@ -2528,6 +2615,10 @@ namespace IslandOS.UI
             {
                 ApplyDepthAndNoiseToTree(svContent);
             }
+            else if (parent is ContentControl cc && cc.Content is DependencyObject ccContent)
+            {
+                ApplyDepthAndNoiseToTree(ccContent);
+            }
         }
 
         private void DynamicButton_Loaded(object sender, RoutedEventArgs e)
@@ -2538,16 +2629,9 @@ namespace IslandOS.UI
             }
         }
 
-        private bool IsCustomStyledShellButton(Button btn)
-        {
-            return btn == SpotifyTab || btn == SystemTab || btn == DataGuardTab || btn == CalendarTab ||
-                   btn == TasksTab || btn == ClipboardTab || btn == ShelfTab ||
-                   btn == PomodoroTab || btn == NotificationBannerActionButton;
-        }
-
         private void StyleButtonWithDepthAndNoise(Button btn)
         {
-            if (btn == null || IsCustomStyledShellButton(btn)) return;
+            if (btn == null || IslandStyling.GetSkipDepthStyling(btn) || btn == NotificationBannerActionButton) return;
             int hash = btn.GetHashCode();
             if (!_styledButtonHashes.Add(hash)) return;
 
@@ -2672,12 +2756,14 @@ namespace IslandOS.UI
             PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
-            Button[] tabs = { SpotifyTab, SystemTab, DataGuardTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
+            RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             foreach (var tab in tabs)
             {
                 string tabTag = tab.Tag as string ?? "";
                 bool isSelected = tabTag == tag;
                 var tabColor = GetModuleAccentColor(tabTag);
+
+                tab.IsChecked = isSelected;
 
                 if (isSelected)
                 {
@@ -3207,25 +3293,35 @@ namespace IslandOS.UI
             _isOsdHudActive = true;
 
             int clamped = Math.Clamp(percent, 0, 100);
-            if (mode == "Volume")
+            _suppressOsdSlider = true;
+            try
             {
-                OsdHudLabel.Text = isMuted ? "Muted" : "Vol";
-                OsdHudIcon.Glyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
-                var brush = isMuted ? GetCachedBrush(255, 248, 113, 113) : GetCachedBrush(255, 56, 189, 248);
-                OsdHudIcon.Foreground = brush;
-                OsdHudBarFill.Background = brush;
-                OsdHudBarFill.Width = isMuted ? 0 : Math.Round(88.0 * clamped / 100.0);
-                OsdHudValueText.Text = isMuted ? "0%" : $"{clamped}%";
+                if (mode == "Volume")
+                {
+                    OsdHudLabel.Text = isMuted ? "Muted" : "Vol";
+                    OsdHudIcon.Glyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
+                    var brush = isMuted ? GetCachedBrush(255, 248, 113, 113) : GetCachedBrush(255, 56, 189, 248);
+                    OsdHudIcon.Foreground = brush;
+                    OsdHudSlider.Foreground = brush;
+                    OsdHudSlider.Value = isMuted ? 0 : clamped;
+                    AutomationProperties.SetName(OsdHudSlider, "Volume");
+                    OsdHudValueText.Text = isMuted ? "0%" : $"{clamped}%";
+                }
+                else
+                {
+                    OsdHudLabel.Text = "Bright";
+                    OsdHudIcon.Glyph = "\uE706";
+                    var brush = GetCachedBrush(255, 251, 191, 36);
+                    OsdHudIcon.Foreground = brush;
+                    OsdHudSlider.Foreground = brush;
+                    OsdHudSlider.Value = clamped;
+                    AutomationProperties.SetName(OsdHudSlider, "Brightness");
+                    OsdHudValueText.Text = $"{clamped}%";
+                }
             }
-            else
+            finally
             {
-                OsdHudLabel.Text = "Bright";
-                OsdHudIcon.Glyph = "\uE706";
-                var brush = GetCachedBrush(255, 251, 191, 36);
-                OsdHudIcon.Foreground = brush;
-                OsdHudBarFill.Background = brush;
-                OsdHudBarFill.Width = Math.Round(88.0 * clamped / 100.0);
-                OsdHudValueText.Text = $"{clamped}%";
+                _suppressOsdSlider = false;
             }
 
             UpdateCollapsedState();
@@ -4308,27 +4404,34 @@ namespace IslandOS.UI
                     Grid.SetColumn(playIcon, 2);
                     rowGrid.Children.Add(playIcon);
 
-                    var rowBorder = new Border
+                    var rowButton = new Button
                     {
+                        Style = Application.Current.Resources["IslandCardButtonStyle"] as Style,
                         Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255)),
                         CornerRadius = new CornerRadius(8),
                         Padding = new Thickness(7, 5, 10, 5),
-                        Child = rowGrid
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        Content = rowGrid
                     };
+                    IslandStyling.SetSkipDepthStyling(rowButton, true);
+                    string trackLabel = string.IsNullOrWhiteSpace(item.Artist)
+                        ? (item.Title ?? "Play track")
+                        : $"{item.Title} by {item.Artist}";
+                    AutomationProperties.SetName(rowButton, trackLabel);
 
                     var capturedItem = item;
                     bool capturedIsTop = isMostRecent;
-                    rowBorder.PointerEntered += (s, ev) =>
+                    rowButton.PointerEntered += (s, ev) =>
                     {
-                        rowBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(34, 29, 185, 84));
+                        rowButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(34, 29, 185, 84));
                     };
-                    rowBorder.PointerExited += (s, ev) =>
+                    rowButton.PointerExited += (s, ev) =>
                     {
-                        rowBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
+                        rowButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
                     };
-                    rowBorder.PointerPressed += async (s, ev) =>
+                    rowButton.Click += async (s, ev) =>
                     {
-                        ev.Handled = true;
                         if (capturedIsTop && _currentSession != null)
                         {
                             try { await _currentSession.TryPlayAsync(); } catch { }
@@ -4344,7 +4447,7 @@ namespace IslandOS.UI
                         }
                     };
 
-                    MediaHistoryPanel.Children.Add(rowBorder);
+                    MediaHistoryPanel.Children.Add(rowButton);
                 }
 
                 if (_isExpanded && _activeTab == "Media")
@@ -5739,37 +5842,33 @@ namespace IslandOS.UI
             RecalculateTargetSize();
         }
 
-        private async void ClipboardItem_PointerPressed(object sender, PointerRoutedEventArgs e)
+        private async void ClipboardListView_ItemClick(object sender, ItemClickEventArgs e)
         {
-            if (sender is Border b && b.Tag is string id)
+            if (e.ClickedItem is ClipboardItem item)
             {
-                var item = _allClipboardItems.FirstOrDefault(c => c.Id == id);
-                if (item != null)
+                try
                 {
-                    try
+                    _isSettingClipboardInternally = true;
+                    PlayTactileButtonClick();
+                    var package = new DataPackage();
+                    if (item.IsImage && !string.IsNullOrWhiteSpace(item.ImagePath) && File.Exists(item.ImagePath))
                     {
-                        _isSettingClipboardInternally = true;
-                        PlayTactileButtonClick();
-                        var package = new DataPackage();
-                        if (item.IsImage && !string.IsNullOrWhiteSpace(item.ImagePath) && File.Exists(item.ImagePath))
-                        {
-                            var storageFile = await StorageFile.GetFileFromPathAsync(item.ImagePath);
-                            package.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(storageFile));
-                            package.SetStorageItems(new IStorageItem[] { storageFile });
-                        }
-                        else
-                        {
-                            package.SetText(item.Text ?? "");
-                        }
-                        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
-                        Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
-                        try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
+                        var storageFile = await StorageFile.GetFileFromPathAsync(item.ImagePath);
+                        package.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(storageFile));
+                        package.SetStorageItems(new IStorageItem[] { storageFile });
                     }
-                    catch { }
-                    finally
+                    else
                     {
-                        _isSettingClipboardInternally = false;
+                        package.SetText(item.Text ?? "");
                     }
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
+                }
+                catch { }
+                finally
+                {
+                    _isSettingClipboardInternally = false;
                 }
             }
         }
@@ -6194,19 +6293,26 @@ namespace IslandOS.UI
                     bool isSelected = cellDate == _selectedCalendarDate.Date;
                     bool hasEvent = eventDates.Contains(cellDate);
 
-                    var cellBorder = new Border
+                    var cellButton = new Button
                     {
+                        Style = Application.Current.Resources["IslandCardButtonStyle"] as Style,
                         CornerRadius = new CornerRadius(9),
                         Width = 36,
                         Height = 30,
                         Margin = new Thickness(0, 2, 0, 2),
+                        Padding = new Thickness(0),
                         Background = isToday
                             ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 2, 132, 199))
                             : (isSelected
                                 ? new SolidColorBrush(Windows.UI.Color.FromArgb(55, 56, 189, 248))
                                 : new SolidColorBrush(Microsoft.UI.Colors.Transparent)),
-                        HorizontalAlignment = HorizontalAlignment.Center
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        VerticalContentAlignment = VerticalAlignment.Stretch
                     };
+                    IslandStyling.SetSkipDepthStyling(cellButton, true);
+                    AutomationProperties.SetName(cellButton, cellDate.ToString("D"));
+                    AutomationProperties.SetHelpText(cellButton, hasEvent ? "Has scheduled events" : "No scheduled events");
 
                     var dayText = new TextBlock
                     {
@@ -6242,8 +6348,8 @@ namespace IslandOS.UI
                         inner.Children.Add(dot);
                     }
 
-                    cellBorder.Child = inner;
-                    cellBorder.PointerPressed += (s, args) =>
+                    cellButton.Content = inner;
+                    cellButton.Click += (s, args) =>
                     {
                         _selectedCalendarDate = cellDate;
                         _isCalendarGridView = false;
@@ -6256,9 +6362,9 @@ namespace IslandOS.UI
                         RefreshCalendarUI();
                     };
 
-                    Grid.SetRow(cellBorder, r);
-                    Grid.SetColumn(cellBorder, c);
-                    SingleMonthGrid.Children.Add(cellBorder);
+                    Grid.SetRow(cellButton, r);
+                    Grid.SetColumn(cellButton, c);
+                    SingleMonthGrid.Children.Add(cellButton);
 
                     cur = cur.AddDays(1);
                 }
@@ -6683,11 +6789,6 @@ namespace IslandOS.UI
             }
         }
 
-        private void ShelfAddTile_PointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            AddFilesToShelf_Click(null, null);
-        }
-
         private async void ShelfCard_DragStarting(UIElement sender, DragStartingEventArgs args)
         {
             if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
@@ -6724,21 +6825,7 @@ namespace IslandOS.UI
             _lastExpandTick = Environment.TickCount64;
         }
 
-        private async void ShelfCard_PointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            if (sender is not FrameworkElement fe || fe.DataContext is not ShelfCardItem item || item.IsAddTile)
-            {
-                return;
-            }
-
-            var props = e.GetCurrentPoint(fe).Properties;
-            if (props.IsRightButtonPressed)
-            {
-                await LaunchShelfFileAsync(item.FilePath);
-            }
-        }
-
-        private async void ShelfCard_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+        private async void ShelfCard_Click(object sender, RoutedEventArgs e)
         {
             if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
             {
@@ -7534,6 +7621,8 @@ namespace IslandOS.UI
         public string FileName { get; private set; } = string.Empty;
         public string ExtensionLabel { get; private set; } = "FILE";
         public string ToolTipText { get; private set; } = string.Empty;
+        public string OpenAutomationName { get; private set; } = string.Empty;
+        public string RemoveAutomationName { get; private set; } = string.Empty;
 
         private BitmapImage _thumbnail;
         public BitmapImage Thumbnail
@@ -7564,7 +7653,9 @@ namespace IslandOS.UI
                 FilePath = path,
                 FileName = fileName,
                 ExtensionLabel = ext,
-                ToolTipText = $"{fileName}\nDrag out to copy anywhere • Click to open"
+                ToolTipText = $"{fileName}\nDrag out to copy anywhere • Click or press Enter to open",
+                OpenAutomationName = $"Open {fileName}",
+                RemoveAutomationName = $"Remove {fileName} from Shelf"
             };
         }
 
