@@ -248,8 +248,12 @@ namespace IslandOS.UI
         private TinyAsrService _tinyAsrService;
         private DispatcherTimer _voicePollTimer;
         private DispatcherTimer _textFocusTimer;
+        private DispatcherTimer _micMeterTimer;
         private VoiceTriggerMode _voiceTriggerMode = VoiceTriggerMode.HotkeyOnly;
         private bool _isVoiceListeningActive = false;
+        private bool _isMicTestRecording = false;
+        private DateTime _micTestDeadlineUtc = DateTime.MinValue;
+        private double _micWavePhase = 0.0;
         private bool _isExternalTextFocused = false;
         private IntPtr _lastAutoTriggeredHwnd = IntPtr.Zero;
         private string _assistantTranscriptBuffer = "";
@@ -423,6 +427,13 @@ namespace IslandOS.UI
         [DllImport("gdi32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
+
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode, EntryPoint = "PlaySoundW")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool PlaySoundFile(string pszSound, IntPtr hmod, uint fdwSound);
+
+        private const uint SND_SYNC = 0x0000;
+        private const uint SND_FILENAME = 0x00020000;
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
@@ -4088,9 +4099,12 @@ namespace IslandOS.UI
                 _voicePollTimer?.Stop();
                 _textFocusTimer?.Stop();
                 _topLineContrastTimer?.Stop();
+                _micMeterTimer?.Stop();
+                PlaySoundFile(null, IntPtr.Zero, 0);
                 _tinyAsrService?.Dispose();
                 _tinyAsrService = null;
                 _isVoiceListeningActive = false;
+                _isMicTestRecording = false;
             }
             catch { }
 
@@ -7513,6 +7527,10 @@ namespace IslandOS.UI
                 RecPillMicIcon.Glyph = s.MicEnabled ? "\uE720" : "\uEC54";
                 RecPillMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 248, 113, 113);
             }
+            if (RecPillMicMeter != null)
+            {
+                RecPillMicMeter.Visibility = s.MicEnabled ? Visibility.Visible : Visibility.Collapsed;
+            }
             if (RecordOptMicBtn != null && RecordOptMicIcon != null && RecordOptMicText != null)
             {
                 RecordOptMicBtn.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
@@ -7602,7 +7620,6 @@ namespace IslandOS.UI
                 : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
         }
 
-        private Windows.Media.Playback.MediaPlayer _micTestPlayer;
         private bool _isMicTestRunning;
 
         private void RecordAudioMode_Click(object sender, RoutedEventArgs e)
@@ -7647,78 +7664,100 @@ namespace IslandOS.UI
 
             _isMicTestRunning = true;
             bool ncOn = _recorderController.State.NoiseCancellationEnabled;
-            string modeLabel = ncOn ? "NC ON (RNNoise)" : "NC OFF (Raw Mic)";
+            string modeLabel = ncOn ? "NC ON" : "NC OFF";
             try
             {
-                // Release any previously open test WAV handle before recording a new test
-                try
-                {
-                    if (_micTestPlayer != null)
-                    {
-                        _micTestPlayer.Pause();
-                        _micTestPlayer.Source = null;
-                        _micTestPlayer.Dispose();
-                        _micTestPlayer = null;
-                    }
-                }
-                catch { }
+                try { PlaySoundFile(null, IntPtr.Zero, 0); } catch { }
 
+                // Stage 1: Recording (4s) with live animated mic bars + countdown
+                _isMicTestRecording = true;
+                _micTestDeadlineUtc = DateTime.UtcNow.AddMilliseconds(4000);
                 if (RecordTestNcBtn != null)
                 {
                     RecordTestNcBtn.IsEnabled = false;
-                    RecordTestNcBtn.Content = "Speak (4s)...";
+                    RecordTestNcBtn.Content = "Recording...";
                 }
-                if (RecordStatusText != null)
-                {
-                    RecordStatusText.Text = $"Recording 4s mic test with {modeLabel} — speak now...";
-                }
+                if (RecordMicTestBanner != null) RecordMicTestBanner.Visibility = Visibility.Visible;
+                if (RecordMicWaveBars != null) RecordMicWaveBars.Visibility = Visibility.Visible;
+                if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Collapsed;
+                if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 239, 68, 68);
+                if (RecordMicTestStageText != null) RecordMicTestStageText.Text = $"Recording ({modeLabel}) — 4.0s left, speak now...";
+                if (RecordStatusText != null) RecordStatusText.Text = $"Recording 4s mic test ({modeLabel}) — speak now...";
+                RecalculateTargetSize();
+                SyncVoiceAndTopLineTimers();
 
                 var result = await _recorderController.RunMicNoiseTestAsync(4000);
+                _isMicTestRecording = false;
+                SyncVoiceAndTopLineTimers();
+
                 if (!result.Ok)
                 {
+                    if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 245, 158, 11);
+                    if (RecordMicWaveBars != null) RecordMicWaveBars.Visibility = Visibility.Collapsed;
+                    if (RecordMicTestStageText != null) RecordMicTestStageText.Text = result.Error;
+                    if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Visible;
                     if (RecordStatusText != null) RecordStatusText.Text = result.Error;
                     return result.Error;
                 }
 
+                float peak = 0f;
+                try { peak = NativeInterop.islandos_recorder_get_last_test_peak(); } catch { }
+                int peakPct = (int)Math.Round(Math.Clamp(peak, 0f, 1f) * 100f);
+
+                // Stage 2: Playing back synchronously on background thread via Win32 PlaySoundW
                 if (RecordTestNcBtn != null) RecordTestNcBtn.Content = "Playing...";
-                if (RecordStatusText != null)
+                if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 16, 185, 129);
+                if (RecordMicWaveBars != null) RecordMicWaveBars.Visibility = Visibility.Collapsed;
+                if (RecordMicTestStageText != null) RecordMicTestStageText.Text = $"Playing back ({modeLabel} • Peak {peakPct}%)...";
+                if (RecordStatusText != null) RecordStatusText.Text = $"Playing back 4s test ({modeLabel})...";
+
+                bool played = await Task.Run(() =>
                 {
-                    RecordStatusText.Text = $"Playing back 4s test ({modeLabel}). Toggle NC and test again to compare!";
+                    try { return PlaySoundFile(result.WavPath, IntPtr.Zero, SND_FILENAME | SND_SYNC); }
+                    catch { return false; }
+                });
+
+                // Stage 3: Finished — report exact peak or warn if mic captured 0% silence
+                if (peak < 0.01f)
+                {
+                    string warn = "No mic sound detected (0%) — check Mic Mute or Windows Mic Privacy.";
+                    if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 245, 158, 11);
+                    if (RecordMicTestStageText != null) RecordMicTestStageText.Text = "No mic audio detected (0%)";
+                    if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Visible;
+                    if (RecordStatusText != null) RecordStatusText.Text = warn;
+                    return warn;
                 }
 
-                try
-                {
-                    _micTestPlayer = new Windows.Media.Playback.MediaPlayer
-                    {
-                        AutoPlay = true,
-                        Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(result.WavPath))
-                    };
-                }
-                catch { }
-
-                await Task.Delay(4200);
-                try
-                {
-                    if (_micTestPlayer != null)
-                    {
-                        _micTestPlayer.Pause();
-                        _micTestPlayer.Source = null;
-                        _micTestPlayer.Dispose();
-                        _micTestPlayer = null;
-                    }
-                }
-                catch { }
-                return $"Played 4s mic test ({modeLabel}).";
+                string doneMsg = played
+                    ? $"Finished playing ({modeLabel} • Peak {peakPct}%). Toggle NC to compare."
+                    : $"Recorded ({modeLabel} • Peak {peakPct}%), playback failed.";
+                if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 52, 211, 153);
+                if (RecordMicTestStageText != null) RecordMicTestStageText.Text = played
+                    ? $"Finished playing • Peak {peakPct}% ({modeLabel})"
+                    : $"Recorded (Peak {peakPct}%) — playback unavailable";
+                if (RecordStatusText != null) RecordStatusText.Text = doneMsg;
+                return doneMsg;
             }
             finally
             {
+                _isMicTestRecording = false;
                 _isMicTestRunning = false;
+                SyncVoiceAndTopLineTimers();
                 if (RecordTestNcBtn != null)
                 {
-                    RecordTestNcBtn.Content = "Test NC (4s)";
+                    RecordTestNcBtn.Content = "Test NC";
                     RecordTestNcBtn.IsEnabled = true;
                 }
             }
+        }
+
+        private void OpenMicPrivacySettings_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = "ms-settings:privacy-microphone", UseShellExecute = true });
+            }
+            catch { }
         }
 
         private async Task<string> ExecuteRecorderCommandAsync(string input)
@@ -8828,6 +8867,9 @@ namespace IslandOS.UI
             _topLineContrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
             _topLineContrastTimer.Tick += TopLineContrastTimer_Tick;
 
+            _micMeterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+            _micMeterTimer.Tick += MicMeterTimer_Tick;
+
             UpdateVoiceUi(_tinyAsrService.GetSnapshot());
             ApplyShellStyleButtonsUI();
             ApplyFocusUiMode();
@@ -9028,6 +9070,66 @@ namespace IslandOS.UI
             {
                 if (_isVoiceListeningActive && !_voicePollTimer.IsEnabled) _voicePollTimer.Start();
                 else if (!_isVoiceListeningActive && _voicePollTimer.IsEnabled) _voicePollTimer.Stop();
+            }
+
+            if (_micMeterTimer != null)
+            {
+                bool runMeter = !_isHidden && (_isVoiceListeningActive || _isMicTestRecording || (_isRecordingActive && (_recorderController?.State.MicEnabled ?? false)));
+                if (runMeter && !_micMeterTimer.IsEnabled) _micMeterTimer.Start();
+                else if (!runMeter && _micMeterTimer.IsEnabled) _micMeterTimer.Stop();
+            }
+        }
+
+        private void MicMeterTimer_Tick(object sender, object e)
+        {
+            float rawLevel = 0f;
+            try { rawLevel = NativeInterop.islandos_get_live_mic_level(); } catch { }
+            double lvl = Math.Clamp(rawLevel, 0f, 1f);
+            _micWavePhase += 0.55;
+
+            // Compute 5 lively wave scales that stay calm at 0.16 when quiet and bounce up to 1.0 when speaking
+            double b1 = Math.Clamp(0.16 + lvl * (0.55 + 0.25 * Math.Sin(_micWavePhase)), 0.14, 1.0);
+            double b2 = Math.Clamp(0.20 + lvl * (0.72 + 0.22 * Math.Sin(_micWavePhase + 1.1)), 0.16, 1.0);
+            double b3 = Math.Clamp(0.24 + lvl * (0.88 + 0.18 * Math.Sin(_micWavePhase + 2.2)), 0.18, 1.0);
+            double b4 = Math.Clamp(0.20 + lvl * (0.72 + 0.22 * Math.Sin(_micWavePhase + 3.3)), 0.16, 1.0);
+            double b5 = Math.Clamp(0.16 + lvl * (0.55 + 0.25 * Math.Sin(_micWavePhase + 4.4)), 0.14, 1.0);
+
+            if (_isVoiceListeningActive)
+            {
+                if (VoicePillBar1 != null) VoicePillBar1.ScaleY = b1;
+                if (VoicePillBar2 != null) VoicePillBar2.ScaleY = b2;
+                if (VoicePillBar3 != null) VoicePillBar3.ScaleY = b3;
+                if (VoicePillBar4 != null) VoicePillBar4.ScaleY = b4;
+                if (VoicePillBar5 != null) VoicePillBar5.ScaleY = b5;
+
+                if (VoicePanelBar1 != null) VoicePanelBar1.ScaleY = b1;
+                if (VoicePanelBar2 != null) VoicePanelBar2.ScaleY = b2;
+                if (VoicePanelBar3 != null) VoicePanelBar3.ScaleY = b3;
+                if (VoicePanelBar4 != null) VoicePanelBar4.ScaleY = b4;
+                if (VoicePanelBar5 != null) VoicePanelBar5.ScaleY = b5;
+            }
+
+            if (_isRecordingActive)
+            {
+                if (RecPillMicBar1 != null) RecPillMicBar1.ScaleY = b2;
+                if (RecPillMicBar2 != null) RecPillMicBar2.ScaleY = b3;
+                if (RecPillMicBar3 != null) RecPillMicBar3.ScaleY = b4;
+            }
+
+            if (_isMicTestRecording)
+            {
+                if (RecordMicBar1 != null) RecordMicBar1.ScaleY = b1;
+                if (RecordMicBar2 != null) RecordMicBar2.ScaleY = b2;
+                if (RecordMicBar3 != null) RecordMicBar3.ScaleY = b3;
+                if (RecordMicBar4 != null) RecordMicBar4.ScaleY = b4;
+                if (RecordMicBar5 != null) RecordMicBar5.ScaleY = b5;
+
+                if (RecordMicTestStageText != null)
+                {
+                    double rem = Math.Max(0.0, (_micTestDeadlineUtc - DateTime.UtcNow).TotalSeconds);
+                    string modeLabel = (_recorderController?.State.NoiseCancellationEnabled ?? true) ? "NC ON" : "NC OFF";
+                    RecordMicTestStageText.Text = $"Recording ({modeLabel}) — {rem:0.0}s left, speak now...";
+                }
             }
         }
 
@@ -9261,11 +9363,19 @@ namespace IslandOS.UI
                         ? committed
                         : (_tinyAsrService.IsAssistantMode ? "Listening for command..." : "Listening — speak now..."));
                 VoicePillLiveText.Text = preview;
+                if (VoiceLiveMeterLabel != null) VoiceLiveMeterLabel.Text = preview;
             }
 
             if (eouTriggered || !isActive)
             {
+                string nativeErr = !isActive && !eouTriggered ? NativeInterop.GetAsrLastError() : "";
                 StopVoiceListeningAndFinalize();
+                if (!string.IsNullOrWhiteSpace(nativeErr))
+                {
+                    if (VoiceTranscriptText != null) VoiceTranscriptText.Text = $"Mic error: {nativeErr}";
+                    if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
+                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720");
+                }
             }
         }
 
@@ -9352,6 +9462,11 @@ namespace IslandOS.UI
             {
                 bool assisting = snap.IsListening && snap.IsAssistantMode;
                 VoiceAskAssistantBtn.Content = assisting ? "Stop Listening" : "Ask Assistant (Ctrl+Shift+V)";
+            }
+
+            if (VoiceLiveMeterBar != null)
+            {
+                VoiceLiveMeterBar.Visibility = snap.IsListening ? Visibility.Visible : Visibility.Collapsed;
             }
         }
 

@@ -190,12 +190,16 @@ fn run_dictation_loop(
     lang: String,
     auto_stop_on_silence: bool,
 ) -> Result<(), String> {
-    use crate::recorder::{create_com_guard_pub, open_default_mic_capture_pub};
+    use crate::recorder::{
+        create_com_guard_pub, open_default_mic_capture_pub, reset_live_mic_level,
+        update_live_mic_level,
+    };
     use crate::recorder_dsp::convert_and_resample_to_48k_mono;
     use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT;
     use windows::Win32::System::Com::CoUninitialize;
 
     let com_ok = create_com_guard_pub();
+    reset_live_mic_level();
     let res = (|| -> Result<(), String> {
         let mut session = Session::new(&models, &lang, Default::default())
             .map_err(|e| format!("TinyASR session error: {e}"))?;
@@ -258,6 +262,8 @@ fn run_dictation_loop(
                 unsafe {
                     let _ = mic.capture_client.ReleaseBuffer(num_frames);
                 }
+
+                update_live_mic_level(&pcm_16k);
 
                 for ev in session.push(&pcm_16k) {
                     match ev {
@@ -324,6 +330,7 @@ fn run_dictation_loop(
         Ok(())
     })();
 
+    reset_live_mic_level();
     shared.is_active.store(false, Ordering::Release);
     if com_ok {
         unsafe {

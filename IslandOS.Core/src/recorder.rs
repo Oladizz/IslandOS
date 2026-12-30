@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::{c_char, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -72,6 +72,34 @@ struct ActiveRecorder {
 lazy_static::lazy_static! {
     static ref ACTIVE_RECORDER: Mutex<Option<ActiveRecorder>> = Mutex::new(None);
     static ref LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+}
+
+static MIC_LIVE_LEVEL_MILLI: AtomicU32 = AtomicU32::new(0);
+static MIC_TEST_PEAK_MILLI: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn update_live_mic_level(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0f64;
+    let mut peak = 0.0f32;
+    for &s in samples {
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+        }
+        sum_sq += (s as f64) * (s as f64);
+    }
+    let rms = (sum_sq / (samples.len() as f64)).sqrt() as f32;
+    // Perceptual boost so normal conversational speech (RMS ~0.03..0.20) drives 0.25..0.95 smoothly
+    let level = (rms * 4.5).max(peak * 1.1).clamp(0.0, 1.0);
+    let milli = (level * 1000.0).round() as u32;
+    MIC_LIVE_LEVEL_MILLI.store(milli, Ordering::Relaxed);
+    level
+}
+
+pub(crate) fn reset_live_mic_level() {
+    MIC_LIVE_LEVEL_MILLI.store(0, Ordering::Relaxed);
 }
 
 fn set_last_error(msg: impl Into<String>) {
@@ -235,6 +263,48 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
         .GetDefaultAudioEndpoint(eCapture, eConsole)
         .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
         .map_err(|e| format!("No default microphone found: {e}"))?;
+
+    // Path 1 (Preferred): Ask Windows WASAPI audio engine to auto-convert & downmix any mic
+    // (1ch/2ch/4ch laptop mic array, Bluetooth HFP, USB mic) into clean 48 kHz mono 16-bit PCM.
+    let pcm_fmt = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 1,
+        nSamplesPerSec: RECORDER_SAMPLE_RATE,
+        nAvgBytesPerSec: RECORDER_SAMPLE_RATE * 2,
+        nBlockAlign: 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let auto_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+    if let Ok(auto_client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
+        if auto_client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                auto_flags,
+                1_000_000, // 100 ms buffer
+                0,
+                &pcm_fmt,
+                None,
+            )
+            .is_ok()
+        {
+            if let Ok(capture_client) = auto_client.GetService::<IAudioCaptureClient>() {
+                if auto_client.Start().is_ok() {
+                    return Ok(OpenedMicCapture {
+                        audio_client: auto_client,
+                        capture_client,
+                        channels: 1,
+                        sample_rate: RECORDER_SAMPLE_RATE,
+                        block_align: 2,
+                        format: MicSampleFormat::Int16,
+                    });
+                }
+            }
+        }
+    }
+
+    // Path 2 (Fallback): Activate a fresh IAudioClient and open with the device's native mix format.
     let audio_client: IAudioClient = device
         .Activate(CLSCTX_ALL, None)
         .map_err(|e| format!("Mic activation error: {e}"))?;
@@ -288,6 +358,7 @@ fn spawn_mic_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
                 set_last_error(format!("Mic warning: {err}"));
             }
         }
+        reset_live_mic_level();
         if com_ok {
             unsafe { CoUninitialize(); }
         }
@@ -353,6 +424,11 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                     }
 
                     if !processed.is_empty() {
+                        if shared.mic_enabled.load(Ordering::Acquire) {
+                            update_live_mic_level(&processed);
+                        } else {
+                            reset_live_mic_level();
+                        }
                         if shared.captions_enabled.load(Ordering::Acquire)
                             && shared.mic_enabled.load(Ordering::Acquire)
                         {
@@ -369,6 +445,7 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                     }
                 } else {
                     denoiser.clear();
+                    reset_live_mic_level();
                 }
 
                 let _ = mic.capture_client.ReleaseBuffer(num_frames);
@@ -1019,6 +1096,8 @@ pub extern "C" fn islandos_recorder_test_mic(
 
     let dur_ms = duration_ms.clamp(1000, 8000);
     let use_nc = nc_enabled != 0;
+    MIC_TEST_PEAK_MILLI.store(0, Ordering::Relaxed);
+    reset_live_mic_level();
 
     let result = (|| -> Result<(), String> {
         let com_ok = create_com_guard();
@@ -1027,7 +1106,9 @@ pub extern "C" fn islandos_recorder_test_mic(
             let mut denoiser = AudioDenoiser::new();
             let mut scratch_mono = Vec::with_capacity(4096);
             let mut mono_48k = Vec::with_capacity(4096);
+            let mut chunk_out = Vec::with_capacity(4096);
             let mut recorded = Vec::with_capacity((RECORDER_SAMPLE_RATE as usize) * (dur_ms as usize) / 1000);
+            let mut max_level = 0.0f32;
             let deadline = Instant::now() + Duration::from_millis(dur_ms as u64);
 
             while Instant::now() < deadline {
@@ -1054,13 +1135,14 @@ pub extern "C" fn islandos_recorder_test_mic(
                     let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
                         || data_ptr.is_null();
 
+                    chunk_out.clear();
                     if silent {
                         let out_48k_frames = (((frame_count as u64) * (RECORDER_SAMPLE_RATE as u64))
                             / (mic.sample_rate as u64))
                             .max(1) as usize;
                         mono_48k.clear();
                         mono_48k.resize(out_48k_frames, 0.0);
-                        denoiser.process_chunk(&mono_48k, use_nc, &mut recorded);
+                        denoiser.process_chunk(&mono_48k, use_nc, &mut chunk_out);
                     } else {
                         let byte_len = frame_count * mic.block_align;
                         let raw = std::slice::from_raw_parts(data_ptr, byte_len);
@@ -1073,7 +1155,15 @@ pub extern "C" fn islandos_recorder_test_mic(
                             &mut scratch_mono,
                             &mut mono_48k,
                         );
-                        denoiser.process_chunk(&mono_48k, use_nc, &mut recorded);
+                        denoiser.process_chunk(&mono_48k, use_nc, &mut chunk_out);
+                    }
+
+                    if !chunk_out.is_empty() {
+                        let lvl = update_live_mic_level(&chunk_out);
+                        if lvl > max_level {
+                            max_level = lvl;
+                        }
+                        recorded.extend_from_slice(&chunk_out);
                     }
 
                     let _ = mic.capture_client.ReleaseBuffer(num_frames);
@@ -1082,9 +1172,11 @@ pub extern "C" fn islandos_recorder_test_mic(
             }
 
             let _ = mic.audio_client.Stop();
+            MIC_TEST_PEAK_MILLI.store((max_level.clamp(0.0, 1.0) * 1000.0).round() as u32, Ordering::Relaxed);
             Ok::<Vec<f32>, String>(recorded)
         };
 
+        reset_live_mic_level();
         if com_ok {
             unsafe {
                 CoUninitialize();
@@ -1105,4 +1197,14 @@ pub extern "C" fn islandos_recorder_test_mic(
             -3
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn islandos_get_live_mic_level() -> f32 {
+    (MIC_LIVE_LEVEL_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
+}
+
+#[no_mangle]
+pub extern "C" fn islandos_recorder_get_last_test_peak() -> f32 {
+    (MIC_TEST_PEAK_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
 }

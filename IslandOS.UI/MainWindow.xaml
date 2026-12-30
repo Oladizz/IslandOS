@@ -344,6 +344,11 @@
                         <Button x:Name="RecPillMicBtn" Click="RecPillMic_Click" Background="#222429" BorderThickness="1" BorderBrush="#1AFFFFFF" CornerRadius="7" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Toggle Mic (Ctrl+Shift+M)" AutomationProperties.Name="Toggle microphone">
                             <FontIcon x:Name="RecPillMicIcon" Glyph="&#xE720;" FontSize="11" Foreground="#34D399" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
+                        <StackPanel x:Name="RecPillMicMeter" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Height="16">
+                            <Rectangle Width="2.5" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar1" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2.5" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar2" ScaleY="0.25" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2.5" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar3" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                        </StackPanel>
                         <Button x:Name="RecPillNcBtn" Click="RecPillNc_Click" Background="#222429" BorderThickness="1" BorderBrush="#1AFFFFFF" CornerRadius="7" Height="26" Padding="7,0" ToolTipService.ToolTip="Toggle RNNoise Noise Cancellation (Ctrl+Shift+N)" AutomationProperties.Name="Toggle noise cancellation">
                             <TextBlock x:Name="RecPillNcText" Text="NC" Foreground="#22D3EE" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         </Button>
@@ -369,18 +374,25 @@
                                 VerticalAlignment="Center"
                                 Opacity="0"
                                 Visibility="Collapsed">
-                        <Ellipse x:Name="VoicePillDot" Width="8" Height="8" Fill="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        <Ellipse x:Name="VoicePillDot" Width="7" Height="7" Fill="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        <StackPanel Orientation="Horizontal" Spacing="2.5" VerticalAlignment="Center" Height="16">
+                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar1" ScaleY="0.22" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar2" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2.5" Height="16" Fill="#38BDF8" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar3" ScaleY="0.50" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar4" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar5" ScaleY="0.22" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                        </StackPanel>
                         <TextBlock x:Name="VoicePillLiveText"
                                    Text="Listening..."
-                                   Foreground="White"
+                                   Foreground="#F4F4F6"
                                    FontFamily="Segoe UI Variable Display, Segoe UI"
                                    FontSize="12"
                                    FontWeight="SemiBold"
-                                   MaxWidth="195"
+                                   MaxWidth="170"
                                    TextTrimming="CharacterEllipsis"
                                    MaxLines="1"
                                    VerticalAlignment="Center"/>
-                        <Button Click="VoicePillStop_Click" Background="#33EF4444" BorderThickness="0" CornerRadius="12" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Stop listening" AutomationProperties.Name="Stop voice listening">
+                        <Button Click="VoicePillStop_Click" Background="#26EF4444" BorderThickness="1" BorderBrush="#33EF4444" CornerRadius="7" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Stop listening" AutomationProperties.Name="Stop voice listening">
                             <FontIcon Glyph="&#xE71A;" FontSize="9" Foreground="#FCA5A5" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
                     </StackPanel>
@@ -1553,6 +1565,29 @@
                                 <Button x:Name="RecordTestNcBtn" Grid.Column="4" Click="RecordTestNc_Click" Content="Test NC" Background="#1E2026" Foreground="#E4E4E7" BorderBrush="#1AFFFFFF" BorderThickness="1" CornerRadius="8" Height="28" Padding="10,0" FontSize="10.5" FontWeight="SemiBold" ToolTipService.ToolTip="Record 4 seconds of mic audio using current NC setting and play back"/>
                             </Grid>
 
+                            <!-- Live 3-Stage Mic & NC Test Indicator (Recording -> Playing -> Done) -->
+                            <Border x:Name="RecordMicTestBanner" Visibility="Collapsed" Background="#14161A" BorderBrush="#1AFFFFFF" BorderThickness="1" CornerRadius="10" Padding="10,7">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="RecordMicTestDot" Width="7" Height="7" Fill="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <StackPanel x:Name="RecordMicWaveBars" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Height="16">
+                                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecordMicBar1" ScaleY="0.18" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecordMicBar2" ScaleY="0.25" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                            <Rectangle Width="2.5" Height="16" Fill="#38BDF8" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecordMicBar3" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecordMicBar4" ScaleY="0.25" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecordMicBar5" ScaleY="0.18" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <TextBlock x:Name="RecordMicTestStageText" Grid.Column="1" Text="Recording..." Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                    <Button x:Name="RecordOpenMicSettingsBtn" Grid.Column="2" Visibility="Collapsed" Click="OpenMicPrivacySettings_Click" Content="Mic Settings" Background="#24262C" Foreground="#F4F4F6" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="7" Height="24" Padding="8,0" FontSize="10.5" FontWeight="SemiBold"/>
+                                </Grid>
+                            </Border>
+
                             <!-- Quick Command Bar (also works via CLI command flag) -->
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
@@ -1631,6 +1666,20 @@
                                 <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="#33FFFFFF" BorderThickness="1" Foreground="#09090B" CornerRadius="8" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate (Ctrl+Shift+Space)"/>
                                 <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Assistant (Ctrl+Shift+V)"/>
                             </Grid>
+
+                            <!-- Live Voice Waveform Bar (visible whenever listening in Voice panel) -->
+                            <Border x:Name="VoiceLiveMeterBar" Visibility="Collapsed" Background="#14161A" BorderBrush="#1AFFFFFF" BorderThickness="1" CornerRadius="10" Padding="10,7">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="2.5" VerticalAlignment="Center" Height="16">
+                                        <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar1" ScaleY="0.20" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar2" ScaleY="0.32" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="2.5" Height="16" Fill="#38BDF8" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar3" ScaleY="0.45" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar4" ScaleY="0.32" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                        <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar5" ScaleY="0.20" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                                    </StackPanel>
+                                    <TextBlock x:Name="VoiceLiveMeterLabel" Text="Listening — speak now..." Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
 
                             <!-- Siri-like Command Box (Speak or Type: Open App, Settings, Link, Volume, etc.) -->
                             <Grid ColumnSpacing="6">
