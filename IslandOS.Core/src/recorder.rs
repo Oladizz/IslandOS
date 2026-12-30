@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Gdi::{
     SRCCOPY,
 };
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVE_FORMAT_PCM,
 };
@@ -33,7 +33,8 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, GetSystemMetrics, GetWindowRect, IsWindow, CURSORINFO,
@@ -41,11 +42,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::recorder_dsp::{
-    even_dimension, mix_audio_to_stereo_i16, pack_u64_attr, AudioDenoiser, RECORDER_CHANNELS,
-    RECORDER_SAMPLE_RATE,
+    convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
+    AudioDenoiser, MicSampleFormat, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
+const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 2;
 const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2; // 1 second cap
 
@@ -183,52 +185,117 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
     }
 }
 
+struct OpenedMicCapture {
+    audio_client: IAudioClient,
+    capture_client: IAudioCaptureClient,
+    channels: usize,
+    sample_rate: u32,
+    block_align: usize,
+    format: MicSampleFormat,
+}
+
+unsafe fn detect_mic_sample_format(mix_ptr: *const WAVEFORMATEX, wf: &WAVEFORMATEX) -> MicSampleFormat {
+    let tag = wf.wFormatTag;
+    let bits = wf.wBitsPerSample;
+
+    if tag == WAVE_FORMAT_IEEE_FLOAT_TAG {
+        return MicSampleFormat::Float32;
+    }
+
+    if tag == WAVE_FORMAT_EXTENSIBLE_TAG && wf.cbSize >= 22 {
+        // WAVEFORMATEXTENSIBLE layout: 18-byte WAVEFORMATEX + 2-byte Samples + 4-byte dwChannelMask + 16-byte SubFormat GUID
+        let raw_bytes = std::slice::from_raw_parts(mix_ptr as *const u8, 40);
+        let subformat_data1 = u32::from_le_bytes([raw_bytes[24], raw_bytes[25], raw_bytes[26], raw_bytes[27]]);
+        if subformat_data1 == 3 {
+            return MicSampleFormat::Float32;
+        }
+    }
+
+    match bits {
+        16 => MicSampleFormat::Int16,
+        24 => MicSampleFormat::Int24,
+        32 => MicSampleFormat::Int32,
+        _ => MicSampleFormat::Float32,
+    }
+}
+
+unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
+    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        .map_err(|e| format!("Audio enumerator error: {e}"))?;
+    let device: IMMDevice = enumerator
+        .GetDefaultAudioEndpoint(eCapture, eConsole)
+        .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
+        .map_err(|e| format!("No default microphone found: {e}"))?;
+    let audio_client: IAudioClient = device
+        .Activate(CLSCTX_ALL, None)
+        .map_err(|e| format!("Mic activation error: {e}"))?;
+
+    let mix_ptr = audio_client
+        .GetMixFormat()
+        .map_err(|e| format!("Mic GetMixFormat error: {e}"))?;
+    if mix_ptr.is_null() {
+        return Err("Mic returned null mix format.".to_string());
+    }
+
+    let wf = std::ptr::read_unaligned(mix_ptr);
+    let channels = (wf.nChannels as usize).max(1);
+    let sample_rate = wf.nSamplesPerSec.max(8_000);
+    let block_align = (wf.nBlockAlign as usize).max(channels * 2);
+    let format = detect_mic_sample_format(mix_ptr, &wf);
+
+    let init_res = audio_client.Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        0,
+        1_000_000, // 100 ms buffer
+        0,
+        mix_ptr,
+        None,
+    );
+    CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
+    init_res.map_err(|e| format!("Mic initialize error: {e}"))?;
+
+    let capture_client: IAudioCaptureClient = audio_client
+        .GetService()
+        .map_err(|e| format!("Mic capture service error: {e}"))?;
+    audio_client
+        .Start()
+        .map_err(|e| format!("Mic start error: {e}"))?;
+
+    Ok(OpenedMicCapture {
+        audio_client,
+        capture_client,
+        channels,
+        sample_rate,
+        block_align,
+        format,
+    })
+}
+
 fn spawn_mic_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
         let com_ok = create_com_guard();
-        let _ = run_mic_audio_loop(&shared);
+        if let Err(err) = run_mic_audio_loop(&shared) {
+            if shared.mic_enabled.load(Ordering::Acquire) {
+                set_last_error(format!("Mic warning: {err}"));
+            }
+        }
         if com_ok {
             unsafe { CoUninitialize(); }
         }
     })
 }
 
-fn run_mic_audio_loop(shared: &RecorderShared) -> WinResult<()> {
+fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device: IMMDevice = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
-        let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-
-        let fmt = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
-            nChannels: 1,
-            nSamplesPerSec: RECORDER_SAMPLE_RATE,
-            nAvgBytesPerSec: RECORDER_SAMPLE_RATE * 4,
-            nBlockAlign: 4,
-            wBitsPerSample: 32,
-            cbSize: 0,
-        };
-
-        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-
-        audio_client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            flags,
-            1_000_000, // 100 ms
-            0,
-            &fmt,
-            None,
-        )?;
-
-        let capture_client: IAudioCaptureClient = audio_client.GetService()?;
-        audio_client.Start()?;
+        let mic = open_default_mic_capture()?;
 
         let mut denoiser = AudioDenoiser::new();
+        let mut scratch_mono = Vec::with_capacity(4096);
+        let mut mono_48k = Vec::with_capacity(4096);
         let mut processed = Vec::with_capacity(4096);
 
         while !shared.stop_requested.load(Ordering::Acquire) {
-            let mut packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+            let mut packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
             if packet_len == 0 {
                 thread::sleep(Duration::from_millis(5));
                 continue;
@@ -239,7 +306,8 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                 let mut num_frames: u32 = 0;
                 let mut buf_flags: u32 = 0;
 
-                if capture_client
+                if mic
+                    .capture_client
                     .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
                     .is_err()
                 {
@@ -254,11 +322,25 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                     processed.clear();
                     let nc_on = shared.noise_cancellation_enabled.load(Ordering::Acquire);
                     if silent {
-                        let zeros = vec![0.0f32; frame_count];
-                        denoiser.process_chunk(&zeros, nc_on, &mut processed);
+                        let out_48k_frames = (((frame_count as u64) * (RECORDER_SAMPLE_RATE as u64))
+                            / (mic.sample_rate as u64))
+                            .max(1) as usize;
+                        mono_48k.clear();
+                        mono_48k.resize(out_48k_frames, 0.0);
+                        denoiser.process_chunk(&mono_48k, nc_on, &mut processed);
                     } else {
-                        let raw = std::slice::from_raw_parts(data_ptr as *const f32, frame_count);
-                        denoiser.process_chunk(raw, nc_on, &mut processed);
+                        let byte_len = frame_count * mic.block_align;
+                        let raw = std::slice::from_raw_parts(data_ptr, byte_len);
+                        convert_and_resample_to_48k_mono(
+                            raw,
+                            frame_count,
+                            mic.channels,
+                            mic.sample_rate,
+                            mic.format,
+                            &mut scratch_mono,
+                            &mut mono_48k,
+                        );
+                        denoiser.process_chunk(&mono_48k, nc_on, &mut processed);
                     }
 
                     if !processed.is_empty() {
@@ -275,12 +357,12 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                     denoiser.clear();
                 }
 
-                let _ = capture_client.ReleaseBuffer(num_frames);
-                packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+                let _ = mic.capture_client.ReleaseBuffer(num_frames);
+                packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
             }
         }
 
-        let _ = audio_client.Stop();
+        let _ = mic.audio_client.Stop();
         Ok(())
     }
 }
@@ -911,44 +993,15 @@ pub extern "C" fn islandos_recorder_test_mic(
     let result = (|| -> Result<(), String> {
         let com_ok = create_com_guard();
         let capture_res = unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .map_err(|e| format!("Audio enumerator error: {e}"))?;
-            let device: IMMDevice = enumerator
-                .GetDefaultAudioEndpoint(eCapture, eConsole)
-                .map_err(|e| format!("No default microphone found: {e}"))?;
-            let audio_client: IAudioClient = device
-                .Activate(CLSCTX_ALL, None)
-                .map_err(|e| format!("Mic activation error: {e}"))?;
-
-            let fmt = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
-                nChannels: 1,
-                nSamplesPerSec: RECORDER_SAMPLE_RATE,
-                nAvgBytesPerSec: RECORDER_SAMPLE_RATE * 4,
-                nBlockAlign: 4,
-                wBitsPerSample: 32,
-                cbSize: 0,
-            };
-
-            let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            audio_client
-                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &fmt, None)
-                .map_err(|e| format!("Mic initialize error: {e}"))?;
-
-            let capture_client: IAudioCaptureClient = audio_client
-                .GetService()
-                .map_err(|e| format!("Mic capture service error: {e}"))?;
-            audio_client
-                .Start()
-                .map_err(|e| format!("Mic start error: {e}"))?;
-
+            let mic = open_default_mic_capture()?;
             let mut denoiser = AudioDenoiser::new();
+            let mut scratch_mono = Vec::with_capacity(4096);
+            let mut mono_48k = Vec::with_capacity(4096);
             let mut recorded = Vec::with_capacity((RECORDER_SAMPLE_RATE as usize) * (dur_ms as usize) / 1000);
             let deadline = Instant::now() + Duration::from_millis(dur_ms as u64);
 
             while Instant::now() < deadline {
-                let mut packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+                let mut packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
                 if packet_len == 0 {
                     thread::sleep(Duration::from_millis(5));
                     continue;
@@ -959,7 +1012,8 @@ pub extern "C" fn islandos_recorder_test_mic(
                     let mut num_frames: u32 = 0;
                     let mut buf_flags: u32 = 0;
 
-                    if capture_client
+                    if mic
+                        .capture_client
                         .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
                         .is_err()
                     {
@@ -971,19 +1025,33 @@ pub extern "C" fn islandos_recorder_test_mic(
                         || data_ptr.is_null();
 
                     if silent {
-                        let zeros = vec![0.0f32; frame_count];
-                        denoiser.process_chunk(&zeros, use_nc, &mut recorded);
+                        let out_48k_frames = (((frame_count as u64) * (RECORDER_SAMPLE_RATE as u64))
+                            / (mic.sample_rate as u64))
+                            .max(1) as usize;
+                        mono_48k.clear();
+                        mono_48k.resize(out_48k_frames, 0.0);
+                        denoiser.process_chunk(&mono_48k, use_nc, &mut recorded);
                     } else {
-                        let raw = std::slice::from_raw_parts(data_ptr as *const f32, frame_count);
-                        denoiser.process_chunk(raw, use_nc, &mut recorded);
+                        let byte_len = frame_count * mic.block_align;
+                        let raw = std::slice::from_raw_parts(data_ptr, byte_len);
+                        convert_and_resample_to_48k_mono(
+                            raw,
+                            frame_count,
+                            mic.channels,
+                            mic.sample_rate,
+                            mic.format,
+                            &mut scratch_mono,
+                            &mut mono_48k,
+                        );
+                        denoiser.process_chunk(&mono_48k, use_nc, &mut recorded);
                     }
 
-                    let _ = capture_client.ReleaseBuffer(num_frames);
-                    packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+                    let _ = mic.capture_client.ReleaseBuffer(num_frames);
+                    packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
                 }
             }
 
-            let _ = audio_client.Stop();
+            let _ = mic.audio_client.Stop();
             Ok::<Vec<f32>, String>(recorded)
         };
 

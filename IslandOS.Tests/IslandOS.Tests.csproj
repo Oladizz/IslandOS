@@ -21,6 +21,7 @@
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
+    <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />
   </ItemGroup>
 
   <ItemGroup>

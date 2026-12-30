@@ -294,9 +294,19 @@ namespace IslandOS.UI
         public Task<(bool Ok, string WavPath, string Error)> RunMicNoiseTestAsync(int durationMs = 4000)
         {
             bool ncEnabled = State.NoiseCancellationEnabled;
-            string wavPath = Path.Combine(Path.GetTempPath(), $"IslandOS-MicTest-{(ncEnabled ? "NC" : "RAW")}.wav");
+            string tempDir = Path.GetTempPath();
+            string wavPath = Path.Combine(tempDir, $"IslandOS-MicTest-{(ncEnabled ? "NC" : "RAW")}-{DateTime.UtcNow.Ticks}.wav");
             return Task.Run(() =>
             {
+                try
+                {
+                    foreach (string old in Directory.GetFiles(tempDir, "IslandOS-MicTest-*.wav"))
+                    {
+                        try { File.Delete(old); } catch { }
+                    }
+                }
+                catch { }
+
                 try
                 {
                     int rc = NativeInterop.islandos_recorder_test_mic(wavPath, (uint)Math.Clamp(durationMs, 1000, 8000), ncEnabled ? 1 : 0);

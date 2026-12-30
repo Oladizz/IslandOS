@@ -8,9 +8,9 @@ pub const RECORDER_CHANNELS: u16 = 2;
 const RNNOISE_SCALE: f32 = 32_768.0;
 const INV_RNNOISE_SCALE: f32 = 1.0 / 32_768.0;
 
-const VAD_SPEECH_THRESHOLD: f32 = 0.35;
-const VAD_HANGOVER_FRAMES: u32 = 18; // 180 ms smooth hangover so word endings stay natural
-const VAD_NOISE_FLOOR_GAIN: f32 = 0.04; // ~-28 dB quiet floor during non-speech pauses
+const VAD_SPEECH_THRESHOLD: f32 = 0.15;
+const VAD_HANGOVER_FRAMES: u32 = 25; // 250 ms smooth hangover so quiet speech & word endings stay natural
+const VAD_NOISE_FLOOR_GAIN: f32 = 0.12; // Gentle -18 dB floor during non-speech pauses
 
 /// Streaming 48 kHz mono neural noise suppressor backed by RNNoise (`nnnoiseless`)
 /// with a gentle VAD soft-gate to suppress steady fan/room hum between words.
@@ -67,7 +67,7 @@ impl AudioDenoiser {
                 VAD_NOISE_FLOOR_GAIN
             };
 
-            let coeff = if target_gain > self.gate_gain { 0.02 } else { 0.002 };
+            let coeff = if target_gain > self.gate_gain { 0.08 } else { 0.004 };
             for i in 0..RNNOISE_FRAME_SIZE {
                 self.gate_gain += (target_gain - self.gate_gain) * coeff;
                 let sample = (self.out_buf[i] * INV_RNNOISE_SCALE * self.gate_gain).clamp(-1.0, 1.0);
@@ -91,6 +91,99 @@ impl AudioDenoiser {
 impl Default for AudioDenoiser {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Native WASAPI capture sample formats returned by `IAudioClient::GetMixFormat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicSampleFormat {
+    Float32,
+    Int16,
+    Int24,
+    Int32,
+}
+
+/// Converts raw interleaved microphone bytes (any channel count, format, and sample rate)
+/// into mono `f32` samples in `[-1.0, 1.0]` resampled to `RECORDER_SAMPLE_RATE` (48 kHz).
+pub fn convert_and_resample_to_48k_mono(
+    raw: &[u8],
+    frame_count: usize,
+    channels: usize,
+    src_sample_rate: u32,
+    format: MicSampleFormat,
+    scratch_mono: &mut Vec<f32>,
+    out_48k: &mut Vec<f32>,
+) {
+    scratch_mono.clear();
+    out_48k.clear();
+    if frame_count == 0 || channels == 0 || src_sample_rate == 0 {
+        return;
+    }
+
+    let bytes_per_sample = match format {
+        MicSampleFormat::Int16 => 2,
+        MicSampleFormat::Int24 => 3,
+        MicSampleFormat::Int32 | MicSampleFormat::Float32 => 4,
+    };
+    let frame_stride = channels * bytes_per_sample;
+    let available_frames = frame_count.min(raw.len() / frame_stride);
+    if available_frames == 0 {
+        return;
+    }
+
+    scratch_mono.reserve(available_frames);
+    let inv_ch = 1.0 / (channels as f32);
+
+    for f in 0..available_frames {
+        let frame_base = f * frame_stride;
+        let mut sum = 0.0f32;
+        for ch in 0..channels {
+            let off = frame_base + ch * bytes_per_sample;
+            let sample = match format {
+                MicSampleFormat::Float32 => {
+                    let s = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                    if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
+                }
+                MicSampleFormat::Int16 => {
+                    let s = i16::from_le_bytes([raw[off], raw[off + 1]]);
+                    (s as f32) / 32_768.0
+                }
+                MicSampleFormat::Int24 => {
+                    let b0 = raw[off] as i32;
+                    let b1 = (raw[off + 1] as i32) << 8;
+                    let b2 = (raw[off + 2] as i8 as i32) << 16;
+                    let s = b0 | b1 | b2;
+                    (s as f32) / 8_388_608.0
+                }
+                MicSampleFormat::Int32 => {
+                    let s = i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                    (s as f32) / 2_147_483_648.0
+                }
+            };
+            sum += sample;
+        }
+        scratch_mono.push((sum * inv_ch).clamp(-1.0, 1.0));
+    }
+
+    if src_sample_rate == RECORDER_SAMPLE_RATE {
+        out_48k.extend_from_slice(scratch_mono);
+        return;
+    }
+
+    let out_len = (((available_frames as u64) * (RECORDER_SAMPLE_RATE as u64))
+        / (src_sample_rate as u64))
+        .max(1) as usize;
+    out_48k.reserve(out_len);
+
+    let ratio = (src_sample_rate as f64) / (RECORDER_SAMPLE_RATE as f64);
+    let last_idx = available_frames - 1;
+    for i in 0..out_len {
+        let src_pos = (i as f64) * ratio;
+        let idx = (src_pos as usize).min(last_idx);
+        let next_idx = (idx + 1).min(last_idx);
+        let frac = (src_pos - (idx as f64)) as f32;
+        let v = scratch_mono[idx] * (1.0 - frac) + scratch_mono[next_idx] * frac;
+        out_48k.push(v.clamp(-1.0, 1.0));
     }
 }
 
@@ -282,6 +375,46 @@ mod tests {
         assert_eq!(&wav[12..16], b"fmt ");
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(wav.len(), 44 + 4 * 2);
+    }
+
+    #[test]
+    fn convert_and_resample_handles_44k_stereo_float_and_48k_int16() {
+        // 441 frames of stereo float32 (10 ms at 44.1 kHz) -> 480 frames at 48 kHz mono
+        let mut raw_f32 = Vec::with_capacity(441 * 2 * 4);
+        for _ in 0..441 {
+            raw_f32.extend_from_slice(&0.6f32.to_le_bytes()); // L
+            raw_f32.extend_from_slice(&0.2f32.to_le_bytes()); // R -> avg 0.4
+        }
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw_f32,
+            441,
+            2,
+            44_100,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 480);
+        assert!((out[100] - 0.4).abs() < 0.01);
+
+        // 48 kHz mono int16
+        let mut raw_i16 = Vec::new();
+        raw_i16.extend_from_slice(&16_384i16.to_le_bytes()); // +0.5
+        raw_i16.extend_from_slice(&(-16_384i16).to_le_bytes()); // -0.5
+        convert_and_resample_to_48k_mono(
+            &raw_i16,
+            2,
+            1,
+            48_000,
+            MicSampleFormat::Int16,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - 0.5).abs() < 0.001);
+        assert!((out[1] + 0.5).abs() < 0.001);
     }
 
     fn rms(samples: &[f32]) -> f32 {

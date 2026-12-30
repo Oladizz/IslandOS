@@ -223,6 +223,12 @@ namespace IslandOS.UI
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
         private bool _isUpdatingDataGuardToggle = false;
 
+        // Wi-Fi Session Data Usage State
+        private readonly WifiSessionTracker _wifiSessionTracker = new WifiSessionTracker();
+        private readonly ObservableCollection<WifiSessionAppUsage> _wifiSessionApps = new();
+        private string _wifiSessionDataPath;
+        private bool _isDataGuardWifiView = false;
+
         // Screen Recorder State (Phase 1)
         private ScreenRecorderController _recorderController;
         private CameraOverlayWindow _cameraOverlay;
@@ -526,12 +532,14 @@ namespace IslandOS.UI
                 _calendarDataPath = Path.Combine(_appDataDir, "calendar.json");
                 _mediaHistoryPath = Path.Combine(_appDataDir, "media_history.json");
                 _mediaArtDir = Path.Combine(_appDataDir, "media_art");
+                _wifiSessionDataPath = Path.Combine(_appDataDir, "wifi_session.json");
 
                 TasksListView.ItemsSource = _tasksList;
                 ClipboardListView.ItemsSource = _filteredClipboardHistory;
                 CalendarListView.ItemsSource = _calendarList;
                 ShelfItemsRepeater.ItemsSource = _shelfController.Items;
                 DataGuardAppsListView.ItemsSource = _dataGuardVisibleApps;
+                if (WifiSessionAppsListView != null) WifiSessionAppsListView.ItemsSource = _wifiSessionApps;
 
                 _pomodoroTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
@@ -624,7 +632,8 @@ namespace IslandOS.UI
                     LoadClipboardHistoryAsync(),
                     LoadShelfAsync(),
                     LoadCalendarDataAsync(),
-                    LoadMediaHistoryAsync());
+                    LoadMediaHistoryAsync(),
+                    LoadWifiSessionAsync());
             }
             catch { }
         }
@@ -2898,10 +2907,12 @@ namespace IslandOS.UI
                 SyncHardwareSlidersFromSystem();
                 RefreshAudioDeviceAndMicUI();
                 UpdateBluetoothStatusUI(_cachedBluetoothDevices);
+                SampleAndRenderWifiSession(refreshApps: false);
             }
             else if (tag == "DataGuard" && _isExpanded)
             {
                 RefreshDataGuardApps();
+                SampleAndRenderWifiSession(refreshApps: _isDataGuardWifiView);
             }
             else if (tag == "Shelf")
             {
@@ -3470,6 +3481,7 @@ namespace IslandOS.UI
             if (!IsSystemPanelVisible) return;
             var snap = _metricsCollector.Collect();
             ApplySystemMetricsSnapshot(snap, allowAlerts: true);
+            SampleAndRenderWifiSession(refreshApps: false);
         }
 
         private void ApplyRamOnlySnapshot(RamMetricsSnapshot ram, bool allowAlerts)
@@ -5156,6 +5168,8 @@ namespace IslandOS.UI
                 _wasEthernetConnected = ethConnected;
                 _lastEthernetName = ethName;
                 _lastEthernetSpeedMbps = ethSpeedMbps;
+
+                SampleAndRenderWifiSession(refreshApps: newlyWifiConnected || newlyWifiDisconnected);
 
                 if (IsSystemPanelVisible && SysWifiStatusText != null)
                 {
@@ -7471,6 +7485,19 @@ namespace IslandOS.UI
             string modeLabel = ncOn ? "NC ON (RNNoise)" : "NC OFF (Raw Mic)";
             try
             {
+                // Release any previously open test WAV handle before recording a new test
+                try
+                {
+                    if (_micTestPlayer != null)
+                    {
+                        _micTestPlayer.Pause();
+                        _micTestPlayer.Source = null;
+                        _micTestPlayer.Dispose();
+                        _micTestPlayer = null;
+                    }
+                }
+                catch { }
+
                 if (RecordTestNcBtn != null)
                 {
                     RecordTestNcBtn.IsEnabled = false;
@@ -7496,7 +7523,6 @@ namespace IslandOS.UI
 
                 try
                 {
-                    _micTestPlayer?.Dispose();
                     _micTestPlayer = new Windows.Media.Playback.MediaPlayer
                     {
                         AutoPlay = true,
@@ -7506,6 +7532,17 @@ namespace IslandOS.UI
                 catch { }
 
                 await Task.Delay(4200);
+                try
+                {
+                    if (_micTestPlayer != null)
+                    {
+                        _micTestPlayer.Pause();
+                        _micTestPlayer.Source = null;
+                        _micTestPlayer.Dispose();
+                        _micTestPlayer = null;
+                    }
+                }
+                catch { }
                 return $"Played 4s mic test ({modeLabel}).";
             }
             finally
@@ -7761,6 +7798,35 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void RecordDeleteLastVideo_Click(object sender, RoutedEventArgs e)
+        {
+            if (_recorderController == null) return;
+            string path = _recorderController.State.LastOutputPath;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+
+                string fileName = Path.GetFileName(path);
+                _recorderController.State.LastOutputPath = "";
+                if (RecordLastFileNameText != null) RecordLastFileNameText.Text = "";
+                if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Collapsed;
+                if (RecordStatusText != null) RecordStatusText.Text = $"Deleted {fileName}.";
+            }
+            catch (Exception ex)
+            {
+                if (RecordStatusText != null) RecordStatusText.Text = $"Could not delete recording: {ex.Message}";
+            }
+        }
+
         // ====================================================================
         // 11. DATA GUARD MODULE (SIMPLE APP ALLOWLIST FIREWALL)
         // ====================================================================
@@ -8012,20 +8078,25 @@ namespace IslandOS.UI
 
         private async void DataGuardAppCheckBox_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is not CheckBox cb || cb.Tag is not string id || _dataGuardController == null)
+            if (sender is not FrameworkElement el || _dataGuardController == null)
             {
                 return;
             }
 
             try
             {
-                var entry = _dataGuardAllApps.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+                DataGuardAppEntry entry = el.DataContext as DataGuardAppEntry;
+                if (entry == null && el.Tag is string id)
+                {
+                    entry = _dataGuardAllApps.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+                }
+
                 if (entry == null)
                 {
                     return;
                 }
 
-                bool isAllowed = cb.IsChecked == true;
+                bool isAllowed = !entry.IsAllowed;
                 entry.IsAllowed = isAllowed;
 
                 _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
@@ -8219,6 +8290,222 @@ namespace IslandOS.UI
         private void DataGuardSearchBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             ApplyDataGuardFilter();
+        }
+
+        // ====================================================================
+        // 11B. WI-FI SESSION DATA USAGE (CURRENT & LAST SESSION + TOP APPS)
+        // ====================================================================
+        private async Task LoadWifiSessionAsync()
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(_wifiSessionDataPath)) return;
+                var persisted = await _jsonStore.ReadAsync<PersistedWifiSessionState>(_wifiSessionDataPath);
+                if (persisted?.LastSession != null)
+                {
+                    _wifiSessionTracker.LoadPersistedState(persisted);
+                    DispatcherQueue.TryEnqueue(() => RenderWifiSessionSnapshot(_wifiSessionTracker.GetSnapshot()));
+                }
+            }
+            catch { }
+        }
+
+        private void SaveWifiSessionState()
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(_wifiSessionDataPath)) return;
+                _jsonStore.ScheduleSave(_wifiSessionDataPath, _wifiSessionTracker.ExportPersistedState());
+            }
+            catch { }
+        }
+
+        private void SampleAndRenderWifiSession(bool refreshApps)
+        {
+            try
+            {
+                var snap = _wifiSessionTracker.SampleNow(_wasWifiConnected, _lastWifiSsid);
+                if (snap.SessionJustFinalized)
+                {
+                    SaveWifiSessionState();
+                }
+
+                RenderWifiSessionSnapshot(snap);
+
+                if (refreshApps)
+                {
+                    _ = RefreshWifiSessionAppsAsync(force: snap.SessionJustFinalized);
+                }
+            }
+            catch { }
+        }
+
+        private async Task RefreshWifiSessionAppsAsync(bool force)
+        {
+            try
+            {
+                var updated = await _wifiSessionTracker.RefreshPerAppUsageAsync(force);
+                if (!updated.IsConnected && updated.LastSession != null)
+                {
+                    SaveWifiSessionState();
+                }
+                DispatcherQueue.TryEnqueue(() => RenderWifiSessionSnapshot(updated));
+            }
+            catch { }
+        }
+
+        private void RenderWifiSessionSnapshot(WifiSessionSnapshot snap)
+        {
+            if (snap == null) return;
+            var rec = snap.ActiveRecord;
+            string totalStr = rec != null ? WifiSessionFormatter.FormatBytes(rec.TotalBytes) : "0 B";
+            string miniPrefix = snap.IsConnected ? "Wi-Fi" : "Last";
+
+            if (SysWifiSessionSummaryText != null)
+            {
+                SysWifiSessionSummaryText.Text = rec != null
+                    ? $"{(snap.IsConnected ? "Session" : "Last")}: {totalStr}"
+                    : "Session: 0 B";
+            }
+
+            if (DataGuardSessionMiniText != null)
+            {
+                DataGuardSessionMiniText.Text = rec != null
+                    ? $"{miniPrefix}: {totalStr}"
+                    : "Wi-Fi: 0 B";
+            }
+
+            if (WifiSessionBadgeText != null && WifiSessionBadge != null)
+            {
+                if (snap.IsConnected)
+                {
+                    WifiSessionBadgeText.Text = "CURRENT";
+                    WifiSessionBadgeText.Foreground = GetCachedBrush(255, 52, 211, 153);
+                    WifiSessionBadge.Background = GetCachedBrush(0x26, 0x10, 0xB9, 0x81);
+                }
+                else
+                {
+                    WifiSessionBadgeText.Text = "LAST SESSION";
+                    WifiSessionBadgeText.Foreground = GetCachedBrush(255, 251, 191, 36);
+                    WifiSessionBadge.Background = GetCachedBrush(0x26, 0xF5, 0x9E, 0x0B);
+                }
+            }
+
+            if (WifiSessionResetBtn != null)
+            {
+                WifiSessionResetBtn.Visibility = snap.IsConnected ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (rec == null)
+            {
+                if (WifiSessionSsidText != null) WifiSessionSsidText.Text = "Not connected";
+                if (WifiSessionDurationText != null) WifiSessionDurationText.Text = "";
+                if (WifiSessionTotalText != null) WifiSessionTotalText.Text = "0 B";
+                if (WifiSessionBreakdownText != null) WifiSessionBreakdownText.Text = "Connect to Wi-Fi to start tracking your session";
+                _wifiSessionApps.Clear();
+                if (WifiSessionAppsEmptyText != null)
+                {
+                    WifiSessionAppsEmptyText.Text = "No Wi-Fi session recorded yet.";
+                    WifiSessionAppsEmptyText.Visibility = Visibility.Visible;
+                }
+                return;
+            }
+
+            DateTime endTime = snap.IsConnected ? DateTime.UtcNow : (rec.EndedAtUtc ?? DateTime.UtcNow);
+            string durStr = WifiSessionFormatter.FormatDuration(endTime - rec.ConnectedAtUtc);
+
+            if (WifiSessionSsidText != null) WifiSessionSsidText.Text = string.IsNullOrWhiteSpace(rec.Ssid) ? "Wi-Fi" : rec.Ssid;
+            if (WifiSessionDurationText != null) WifiSessionDurationText.Text = $"• {durStr}";
+            if (WifiSessionTotalText != null) WifiSessionTotalText.Text = totalStr;
+            if (WifiSessionBreakdownText != null)
+            {
+                WifiSessionBreakdownText.Text = $"↓ {WifiSessionFormatter.FormatBytes(rec.BytesReceived)}  •  ↑ {WifiSessionFormatter.FormatBytes(rec.BytesSent)}";
+            }
+
+            _wifiSessionApps.Clear();
+            if (rec.TopApps != null)
+            {
+                foreach (var app in rec.TopApps)
+                {
+                    _wifiSessionApps.Add(app);
+                }
+            }
+
+            if (WifiSessionAppsEmptyText != null)
+            {
+                WifiSessionAppsEmptyText.Visibility = _wifiSessionApps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (_wifiSessionApps.Count == 0)
+                {
+                    WifiSessionAppsEmptyText.Text = snap.IsConnected
+                        ? "Per-app breakdown appears once Windows logs Wi-Fi usage (~1 min)."
+                        : "No per-app breakdown was logged for that session.";
+                }
+            }
+        }
+
+        private void SetDataGuardSubView(bool showWifiUsage)
+        {
+            _isDataGuardWifiView = showWifiUsage;
+
+            if (DataGuardAppsView != null) DataGuardAppsView.Visibility = showWifiUsage ? Visibility.Collapsed : Visibility.Visible;
+            if (DataGuardWifiUsageView != null) DataGuardWifiUsageView.Visibility = showWifiUsage ? Visibility.Visible : Visibility.Collapsed;
+
+            if (DataGuardAppsViewBtn != null)
+            {
+                DataGuardAppsViewBtn.Background = !showWifiUsage ? GetCachedBrush(0x26, 0x14, 0xB8, 0xA6) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                DataGuardAppsViewBtn.Foreground = !showWifiUsage ? GetCachedBrush(255, 153, 246, 228) : GetCachedBrush(255, 148, 163, 184);
+                DataGuardAppsViewBtn.BorderBrush = !showWifiUsage ? GetCachedBrush(0x4D, 0x14, 0xB8, 0xA6) : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
+            }
+            if (DataGuardUsageViewBtn != null)
+            {
+                DataGuardUsageViewBtn.Background = showWifiUsage ? GetCachedBrush(0x26, 0x14, 0xB8, 0xA6) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                DataGuardUsageViewBtn.Foreground = showWifiUsage ? GetCachedBrush(255, 153, 246, 228) : GetCachedBrush(255, 148, 163, 184);
+                DataGuardUsageViewBtn.BorderBrush = showWifiUsage ? GetCachedBrush(0x4D, 0x14, 0xB8, 0xA6) : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
+            }
+
+            if (showWifiUsage)
+            {
+                SampleAndRenderWifiSession(refreshApps: true);
+            }
+
+            if (_isExpanded && _activeTab == "DataGuard")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void DataGuardSwitchView_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button btn && btn.Tag is string tag)
+            {
+                SetDataGuardSubView(string.Equals(tag, "Usage", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        private void SystemNetworkCard_Click(object sender, RoutedEventArgs e)
+        {
+            SetDataGuardSubView(showWifiUsage: true);
+            if (_isExpanded)
+            {
+                SelectTabUI("DataGuard");
+                RecalculateTargetSize();
+            }
+            else
+            {
+                ExpandIsland("DataGuard");
+            }
+        }
+
+        private async void WifiSessionRefresh_Click(object sender, RoutedEventArgs e)
+        {
+            SampleAndRenderWifiSession(refreshApps: false);
+            await RefreshWifiSessionAppsAsync(force: true);
+        }
+
+        private void WifiSessionReset_Click(object sender, RoutedEventArgs e)
+        {
+            var snap = _wifiSessionTracker.ResetCurrentSession();
+            RenderWifiSessionSnapshot(snap);
         }
         // ====================================================================
         // 11. AUTO-UPDATER UI INTEGRATION

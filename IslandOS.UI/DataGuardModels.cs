@@ -73,10 +73,15 @@ namespace IslandOS.UI
                 if (_isAllowed == value) return;
                 _isAllowed = value;
                 Notify(nameof(IsAllowed));
+                Notify(nameof(CheckedOpacity));
+                Notify(nameof(UncheckedOpacity));
                 Notify(nameof(Subtitle));
                 Notify(nameof(StatusColorHex));
             }
         }
+
+        public double CheckedOpacity => _isAllowed ? 1.0 : 0.0;
+        public double UncheckedOpacity => _isAllowed ? 0.0 : 1.0;
 
         public bool IsRunning
         {
