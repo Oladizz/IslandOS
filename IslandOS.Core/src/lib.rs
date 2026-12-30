@@ -1,6 +1,7 @@
 pub mod ocr;
 pub mod nlp_tasks;
 pub mod recorder_dsp;
+pub mod tinyasr_bridge;
 
 #[cfg(target_os = "windows")]
 mod clipboard;

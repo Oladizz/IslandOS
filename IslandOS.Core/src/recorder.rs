@@ -58,6 +58,7 @@ struct RecorderShared {
     mic_enabled: AtomicBool,
     system_audio_enabled: AtomicBool,
     noise_cancellation_enabled: AtomicBool,
+    captions_enabled: AtomicBool,
     elapsed_ms: AtomicU64,
     sys_audio_queue: Mutex<VecDeque<i16>>,
     mic_audio_queue: Mutex<VecDeque<f32>>,
@@ -89,6 +90,10 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 fn create_com_guard() -> bool {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() }
+}
+
+pub(crate) fn create_com_guard_pub() -> bool {
+    create_com_guard()
 }
 
 fn spawn_system_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
@@ -185,13 +190,13 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
     }
 }
 
-struct OpenedMicCapture {
-    audio_client: IAudioClient,
-    capture_client: IAudioCaptureClient,
-    channels: usize,
-    sample_rate: u32,
-    block_align: usize,
-    format: MicSampleFormat,
+pub(crate) struct OpenedMicCapture {
+    pub(crate) audio_client: IAudioClient,
+    pub(crate) capture_client: IAudioCaptureClient,
+    pub(crate) channels: usize,
+    pub(crate) sample_rate: u32,
+    pub(crate) block_align: usize,
+    pub(crate) format: MicSampleFormat,
 }
 
 unsafe fn detect_mic_sample_format(mix_ptr: *const WAVEFORMATEX, wf: &WAVEFORMATEX) -> MicSampleFormat {
@@ -217,6 +222,10 @@ unsafe fn detect_mic_sample_format(mix_ptr: *const WAVEFORMATEX, wf: &WAVEFORMAT
         32 => MicSampleFormat::Int32,
         _ => MicSampleFormat::Float32,
     }
+}
+
+pub(crate) unsafe fn open_default_mic_capture_pub() -> Result<OpenedMicCapture, String> {
+    open_default_mic_capture()
 }
 
 unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
@@ -344,6 +353,11 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                     }
 
                     if !processed.is_empty() {
+                        if shared.captions_enabled.load(Ordering::Acquire)
+                            && shared.mic_enabled.load(Ordering::Acquire)
+                        {
+                            crate::tinyasr_bridge::append_recording_caption_audio_48k(&processed);
+                        }
                         if let Ok(mut q) = shared.mic_audio_queue.lock() {
                             q.extend(processed.iter().copied());
                             let max_mono = MAX_AUDIO_QUEUE_SAMPLES / 2;
@@ -823,6 +837,8 @@ pub extern "C" fn islandos_recorder_start(
         }
     }
 
+    crate::tinyasr_bridge::clear_recording_caption_audio();
+
     let safe_fps = fps.clamp(15, 60);
     let shared = Arc::new(RecorderShared {
         stop_requested: AtomicBool::new(false),
@@ -831,6 +847,7 @@ pub extern "C" fn islandos_recorder_start(
         mic_enabled: AtomicBool::new(mic_enabled != 0),
         system_audio_enabled: AtomicBool::new(sys_audio_enabled != 0),
         noise_cancellation_enabled: AtomicBool::new(nc_enabled != 0),
+        captions_enabled: AtomicBool::new(false),
         elapsed_ms: AtomicU64::new(0),
         sys_audio_queue: Mutex::new(VecDeque::new()),
         mic_audio_queue: Mutex::new(VecDeque::new()),
@@ -849,6 +866,19 @@ pub extern "C" fn islandos_recorder_start(
     });
 
     0
+}
+
+#[no_mangle]
+pub extern "C" fn islandos_recorder_set_captions(enabled: i32) -> i32 {
+    if let Ok(guard) = ACTIVE_RECORDER.lock() {
+        if let Some(ref rec) = *guard {
+            rec.shared
+                .captions_enabled
+                .store(enabled != 0, Ordering::Release);
+            return 0;
+        }
+    }
+    -1
 }
 
 #[no_mangle]

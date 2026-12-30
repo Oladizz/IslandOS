@@ -11,6 +11,7 @@ rusqlite = { version = "0.29.0", features = ["bundled"] }
 regex = "1.10"
 lazy_static = "1.4"
 nnnoiseless = { version = "0.5.2", default-features = false }
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.48"

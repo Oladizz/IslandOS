@@ -13,6 +13,7 @@
     <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
     <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardSecurityHelper.cs" Link="ClipboardSecurityHelper.cs" />
+    <Compile Include="..\IslandOS.UI\CollapsedShellStyleModels.cs" Link="CollapsedShellStyleModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
@@ -21,6 +22,7 @@
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
+    <Compile Include="..\IslandOS.UI\VoiceAssistantModels.cs" Link="VoiceAssistantModels.cs" />
     <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />
   </ItemGroup>
 

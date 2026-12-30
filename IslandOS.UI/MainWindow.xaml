@@ -153,24 +153,44 @@
                             </StackPanel>
                         </Button>
 
-                        <!-- Active Data Guard Pill Badge -->
+                        <!-- Active Data Guard Pill Badge (Icon Only) -->
                         <Button x:Name="CollapsedDataGuardIndicator"
                                 Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
                                 local:IslandStyling.SkipDepthStyling="True"
                                 Visibility="Collapsed"
                                 Background="#3314B8A6"
                                 CornerRadius="9"
-                                Padding="6,1"
+                                Width="22"
+                                Height="20"
+                                Padding="0"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
                                 HorizontalContentAlignment="Center"
                                 VerticalContentAlignment="Center"
                                 Click="CollapsedDataGuardIndicator_Click"
+                                ToolTipService.ToolTip="Data Guard active"
                                 AutomationProperties.Name="Data Guard active. Open Data Guard module">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <FontIcon Glyph="&#xE83D;" FontSize="10" Foreground="#2DD4BF" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                <TextBlock x:Name="CollapsedDataGuardText" Text="Guard" Foreground="#99F6E4" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
-                            </StackPanel>
+                            <FontIcon Glyph="&#xE83D;" FontSize="11" Foreground="#2DD4BF" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+
+                        <!-- Smart Pill Voice Prompt (shown on text focus when SmartPillPrompt mode is selected) -->
+                        <Button x:Name="CollapsedVoicePromptBtn"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Visibility="Collapsed"
+                                Background="#3306B6D4"
+                                CornerRadius="9"
+                                Width="22"
+                                Height="20"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="CollapsedVoicePrompt_Click"
+                                ToolTipService.ToolTip="Click to speak &amp; type (TinyASR)"
+                                AutomationProperties.Name="Start voice typing">
+                            <FontIcon Glyph="&#xE720;" FontSize="10.5" Foreground="#22D3EE" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
 
                         <!-- Ready App Update Pill Badge -->
@@ -327,6 +347,9 @@
                         <Button x:Name="RecPillNcBtn" Click="RecPillNc_Click" Background="#2606B6D4" BorderThickness="0" CornerRadius="13" Height="26" Padding="7,0" ToolTipService.ToolTip="Toggle RNNoise Noise Cancellation (Ctrl+Shift+N)" AutomationProperties.Name="Toggle noise cancellation">
                             <TextBlock x:Name="RecPillNcText" Text="NC" Foreground="#22D3EE" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
                         </Button>
+                        <Button x:Name="RecPillCcBtn" Click="RecPillCc_Click" Background="#1FFFFFFF" BorderThickness="0" CornerRadius="13" Height="26" Padding="7,0" ToolTipService.ToolTip="Toggle TinyASR Captions (.srt)" AutomationProperties.Name="Toggle video captions">
+                            <TextBlock x:Name="RecPillCcText" Text="CC" Foreground="#94A3B8" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                        </Button>
                         <Button x:Name="RecPillSysAudioBtn" Click="RecPillSysAudio_Click" Background="#2638BDF8" BorderThickness="0" CornerRadius="13" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Toggle System Audio (Ctrl+Shift+A)" AutomationProperties.Name="Toggle system audio">
                             <FontIcon x:Name="RecPillSysAudioIcon" Glyph="&#xE767;" FontSize="11" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
@@ -337,6 +360,43 @@
                             <FontIcon Glyph="&#xE71A;" FontSize="10" Foreground="White" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
                     </StackPanel>
+
+                    <!-- Active TinyASR Voice Typing / Assistant Pill -->
+                    <StackPanel x:Name="CollapsedVoiceListening"
+                                Orientation="Horizontal"
+                                Spacing="7"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Opacity="0"
+                                Visibility="Collapsed">
+                        <Ellipse x:Name="VoicePillDot" Width="8" Height="8" Fill="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        <TextBlock x:Name="VoicePillLiveText"
+                                   Text="Listening..."
+                                   Foreground="White"
+                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   MaxWidth="195"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxLines="1"
+                                   VerticalAlignment="Center"/>
+                        <Button Click="VoicePillStop_Click" Background="#33EF4444" BorderThickness="0" CornerRadius="12" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Stop listening" AutomationProperties.Name="Stop voice listening">
+                            <FontIcon Glyph="&#xE71A;" FontSize="9" Foreground="#FCA5A5" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Minimal Top Edge Line (White on dark backgrounds, Black on light backgrounds) -->
+                    <Border x:Name="CollapsedTopLine"
+                            Width="112"
+                            Height="5"
+                            CornerRadius="2.5"
+                            Background="#EBFFFFFF"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Top"
+                            Margin="0,2,0,0"
+                            Visibility="Collapsed"
+                            Opacity="0"
+                            IsHitTestVisible="False"/>
                 </Grid>
 
                 <!-- 2. AUTO-EXPANDING NOTIFICATION BANNER STATE -->
@@ -452,6 +512,13 @@
                                 </StackPanel>
                             </RadioButton>
 
+                            <RadioButton x:Name="VoiceTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Voice" AutomationProperties.Name="Voice &amp; Assistant" ToolTipService.ToolTip="Voice &amp; Assistant (TinyASR)">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon Glyph="&#xE720;" FontSize="15" Foreground="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="VoiceTabText" Text="Voice" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </RadioButton>
+
                             <RadioButton x:Name="CalendarTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="16" Padding="9,6" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" AutomationProperties.Name="Calendar" ToolTipService.ToolTip="Calendar">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE787;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
@@ -486,6 +553,29 @@
                                     <TextBlock x:Name="PomodoroTabText" Text="Focus" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
+
+                            <!-- Overflow menu used in Focus Mode (Minimal Icons) to hide secondary tabs cleanly -->
+                            <Button x:Name="MoreTabsButton"
+                                    Visibility="Collapsed"
+                                    Background="#18FFFFFF"
+                                    BorderThickness="0"
+                                    CornerRadius="14"
+                                    Width="30"
+                                    Height="28"
+                                    Padding="0"
+                                    ToolTipService.ToolTip="More modules"
+                                    AutomationProperties.Name="More modules">
+                                <FontIcon Glyph="&#xE712;" FontSize="13" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                <Button.Flyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
+                                        <MenuFlyoutItem Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
+                                        <MenuFlyoutItem Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
+                                        <MenuFlyoutItem Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
+                                        <MenuFlyoutItem Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
                         </StackPanel>
 
                         <!-- Right Utility Buttons (Unlocked Drag Badge, Settings & Collapse) -->
@@ -1408,36 +1498,43 @@
                                 </Button>
                             </Grid>
 
-                            <!-- Recording Toggles: Mic, Noise Cancel, System Audio, Camera -->
-                            <Grid ColumnSpacing="6">
+                            <!-- Recording Toggles: Mic, Noise Cancel, Captions (CC), System Audio, Camera -->
+                            <Grid ColumnSpacing="5">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="RecordOptMicBtn" Grid.Column="0" Click="RecPillMic_Click" HorizontalAlignment="Stretch" Background="#2210B981" BorderBrush="#4D10B981" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="Microphone (Ctrl+Shift+M)">
-                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
-                                        <FontIcon x:Name="RecordOptMicIcon" Glyph="&#xE720;" FontSize="12" Foreground="#34D399" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="RecordOptMicText" Text="Mic On" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"/>
+                                <Button x:Name="RecordOptMicBtn" Grid.Column="0" Click="RecPillMic_Click" HorizontalAlignment="Stretch" Background="#2210B981" BorderBrush="#4D10B981" BorderThickness="1" CornerRadius="11" Height="34" Padding="4,0" ToolTipService.ToolTip="Microphone (Ctrl+Shift+M)">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptMicIcon" Glyph="&#xE720;" FontSize="11.5" Foreground="#34D399" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptMicText" Text="Mic On" Foreground="#E2E8F0" FontSize="10.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="RecordOptNcBtn" Grid.Column="1" Click="RecPillNc_Click" HorizontalAlignment="Stretch" Background="#2206B6D4" BorderBrush="#4D06B6D4" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="RNNoise Noise Cancellation (Ctrl+Shift+N)">
-                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
-                                        <FontIcon x:Name="RecordOptNcIcon" Glyph="&#xE9D2;" FontSize="12" Foreground="#22D3EE" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="RecordOptNcText" Text="NC On" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"/>
+                                <Button x:Name="RecordOptNcBtn" Grid.Column="1" Click="RecPillNc_Click" HorizontalAlignment="Stretch" Background="#2206B6D4" BorderBrush="#4D06B6D4" BorderThickness="1" CornerRadius="11" Height="34" Padding="4,0" ToolTipService.ToolTip="RNNoise Noise Cancellation (Ctrl+Shift+N)">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptNcIcon" Glyph="&#xE9D2;" FontSize="11.5" Foreground="#22D3EE" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptNcText" Text="NC On" Foreground="#E2E8F0" FontSize="10.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="RecordOptSysAudioBtn" Grid.Column="2" Click="RecPillSysAudio_Click" HorizontalAlignment="Stretch" Background="#2238BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="System Audio (Ctrl+Shift+A)">
-                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
-                                        <FontIcon x:Name="RecordOptSysAudioIcon" Glyph="&#xE767;" FontSize="12" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="RecordOptSysAudioText" Text="Audio On" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"/>
+                                <Button x:Name="RecordOptCcBtn" Grid.Column="2" Click="RecPillCc_Click" HorizontalAlignment="Stretch" Background="#161A22" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="11" Height="34" Padding="4,0" ToolTipService.ToolTip="Auto-generate .srt captions with Telegram TinyASR">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptCcIcon" Glyph="&#xED1E;" FontSize="11.5" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptCcText" Text="CC Off" Foreground="#94A3B8" FontSize="10.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="RecordOptCamBtn" Grid.Column="3" Click="RecPillCam_Click" HorizontalAlignment="Stretch" Background="#161A22" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="11" Height="34" Padding="6,0" ToolTipService.ToolTip="Front Camera Bubble (Ctrl+Shift+C)">
-                                    <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
-                                        <FontIcon x:Name="RecordOptCamIcon" Glyph="&#xE714;" FontSize="12" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="RecordOptCamText" Text="Cam Off" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold"/>
+                                <Button x:Name="RecordOptSysAudioBtn" Grid.Column="3" Click="RecPillSysAudio_Click" HorizontalAlignment="Stretch" Background="#2238BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" CornerRadius="11" Height="34" Padding="4,0" ToolTipService.ToolTip="System Audio (Ctrl+Shift+A)">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptSysAudioIcon" Glyph="&#xE767;" FontSize="11.5" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptSysAudioText" Text="Audio" Foreground="#E2E8F0" FontSize="10.5" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="RecordOptCamBtn" Grid.Column="4" Click="RecPillCam_Click" HorizontalAlignment="Stretch" Background="#161A22" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="11" Height="34" Padding="4,0" ToolTipService.ToolTip="Front Camera Bubble (Ctrl+Shift+C)">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="RecordOptCamIcon" Glyph="&#xE714;" FontSize="11.5" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="RecordOptCamText" Text="Cam Off" Foreground="#94A3B8" FontSize="10.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -1464,7 +1561,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="RecordCommandBox" Grid.Column="0" PlaceholderText="Command: start, pause, mic off, nc on, cam on, folder..." KeyDown="RecordCommandBox_KeyDown" Background="#0D1214" BorderBrush="#26EF4444" BorderThickness="1" Foreground="White" CornerRadius="10" Height="34" Padding="10,6" FontSize="12"/>
+                                <TextBox x:Name="RecordCommandBox" Grid.Column="0" PlaceholderText="Command: start, pause, mic off, nc on, cc on, cam on, folder..." KeyDown="RecordCommandBox_KeyDown" Background="#0D1214" BorderBrush="#26EF4444" BorderThickness="1" Foreground="White" CornerRadius="10" Height="34" Padding="10,6" FontSize="12"/>
                                 <Button Grid.Column="1" Click="RecordRunCommand_Click" Content="Run" Background="#1E293B" Foreground="White" BorderThickness="0" CornerRadius="10" Height="34" Padding="12,0" FontSize="12" FontWeight="SemiBold"/>
                             </Grid>
 
@@ -1494,12 +1591,98 @@
                             <TextBlock Text="Hotkeys: Ctrl+Shift+R Start/Stop • P Pause • M Mic • N Noise Cancel • C Cam • A Audio" Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"/>
                         </StackPanel>
 
+                        <!-- 7D. VOICE & ASSISTANT PANEL (Telegram TinyASR Offline Speech-to-Text + Siri-like Commands) -->
+                        <StackPanel x:Name="VoicePanel" Visibility="Collapsed" Spacing="9">
+                            <!-- Header & Model Status / Download -->
+                            <Border Background="#0C0D10" BorderBrush="#2622D3EE" BorderThickness="1" CornerRadius="14" Padding="12,9">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <TextBlock Text="Voice &amp; Assistant" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                            <Border x:Name="TinyAsrBadge" Background="#2606B6D4" CornerRadius="7" Padding="6,1" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TinyAsrBadgeText" Text="TinyASR" Foreground="#22D3EE" FontSize="9.5" FontWeight="Bold"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="VoiceStatusText" Text="Download Telegram TinyASR (~34 MB) for offline typing, captions &amp; assistant." Foreground="#94A3B8" FontSize="11" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button x:Name="VoiceDownloadModelBtn" Grid.Column="1" Click="VoiceDownloadModel_Click" Content="Download (34 MB)" Background="#2606B6D4" BorderBrush="#4D06B6D4" BorderThickness="1" Foreground="#67E8F9" CornerRadius="10" Height="32" Padding="10,0" FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- 3-Option Voice Trigger Mode Dropdown -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Typing Trigger:" Foreground="#94A3B8" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
+                                    <ComboBoxItem Content="Hotkey Only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
+                                    <ComboBoxItem Content="Smart Pill Mic on Text Focus" Tag="SmartPillPrompt"/>
+                                    <ComboBoxItem Content="Auto-Listen on Text Focus" Tag="AutoListenOnFocus"/>
+                                </ComboBox>
+                            </Grid>
+
+                            <!-- Primary Action Row: Dictate (Voice Type) + Ask Assistant (Siri-like) -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#2606B6D4" BorderBrush="#4D06B6D4" BorderThickness="1" Foreground="#E0F2FE" CornerRadius="11" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate (Ctrl+Shift+Space)"/>
+                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#26818CF8" BorderBrush="#4D818CF8" BorderThickness="1" Foreground="#E0E7FF" CornerRadius="11" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Assistant (Ctrl+Shift+V)"/>
+                            </Grid>
+
+                            <!-- Siri-like Command Box (Speak or Type: Open App, Settings, Link, Volume, etc.) -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="VoiceAssistantCommandBox" Grid.Column="0" PlaceholderText="Try: open chrome, open wifi settings, youtube.com, volume 60..." KeyDown="VoiceAssistantCommandBox_KeyDown" Background="#0D1214" BorderBrush="#26818CF8" BorderThickness="1" Foreground="White" CornerRadius="10" Height="34" Padding="10,6" FontSize="12"/>
+                                <Button Grid.Column="1" Click="VoiceRunAssistantCommand_Click" Content="Do It" Background="#312E81" Foreground="#E0E7FF" BorderThickness="0" CornerRadius="10" Height="34" Padding="12,0" FontSize="12" FontWeight="SemiBold"/>
+                            </Grid>
+
+                            <!-- Live Output / Feedback -->
+                            <TextBlock x:Name="VoiceTranscriptText" Text="Offline Assistant can open apps, Windows settings, links, adjust volume/brightness, record &amp; add tasks." Foreground="#64748B" FontSize="11" TextWrapping="Wrap"/>
+                        </StackPanel>
+
                         <!-- 8. SETTINGS PANEL -->
                         <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="8">
                             <TextBlock Text="Island Settings" Foreground="#818CF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="Bold"/>
 
                             <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="8" Padding="0,0,2,0">
+                                    <!-- Collapsed Style: Floating Pill vs Minimal Adaptive Top Line -->
+                                    <Border Background="#0C0D10" BorderBrush="#26818CF8" BorderThickness="1" CornerRadius="14" Padding="14,9">
+                                        <StackPanel Spacing="6">
+                                            <StackPanel Spacing="1">
+                                                <TextBlock Text="Collapsed Appearance" Foreground="White" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Use a floating pill or a minimal top-edge line that turns white on dark &amp; black on light" Foreground="#94A3B8" FontSize="11" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Grid ColumnSpacing="6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button x:Name="ShellStylePillBtn" Grid.Column="0" Click="ShellStyle_Click" Tag="FloatingPill" Content="Floating Pill" HorizontalAlignment="Stretch" Background="#26818CF8" BorderBrush="#4D818CF8" BorderThickness="1" Foreground="#E0E7FF" CornerRadius="9" Height="28" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <Button x:Name="ShellStyleLineBtn" Grid.Column="1" Click="ShellStyle_Click" Tag="TopEdgeLine" Content="Top Edge Line (Auto B/W)" HorizontalAlignment="Stretch" Background="#161A22" BorderBrush="#22FFFFFF" BorderThickness="1" Foreground="#94A3B8" CornerRadius="9" Height="28" FontSize="11.5" FontWeight="SemiBold"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Focus Mode (Minimal Icons) -->
+                                    <controls:SettingsToggleCard x:Name="FocusUiModeToggle"
+                                                                 Title="Focus Mode (Minimal Icons)"
+                                                                 Subtitle="Keep only core tabs visible and move extra tabs into a clean ••• menu"
+                                                                 IsOn="False"
+                                                                 CardPadding="14,9"
+                                                                 Toggled="FocusUiModeToggle_Toggled"/>
+
                                     <!-- Position Drag & Lock -->
                                     <controls:SettingsToggleCard x:Name="LockPositionToggle"
                                                                  Title="Lock Island Position"

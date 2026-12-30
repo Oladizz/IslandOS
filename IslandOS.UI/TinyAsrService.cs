@@ -1,0 +1,684 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace IslandOS.UI
+{
+    public sealed class TinyAsrStatusSnapshot
+    {
+        public bool ModelsDownloaded { get; init; }
+        public bool ModelsLoaded { get; init; }
+        public bool IsDownloading { get; init; }
+        public int DownloadPercent { get; init; }
+        public bool IsListening { get; init; }
+        public bool IsAssistantMode { get; init; }
+        public string LivePartialText { get; init; } = "";
+        public string StatusMessage { get; init; } = "TinyASR ready to download (~34 MB)";
+    }
+
+    /// <summary>
+    /// Manages Telegram TinyASR offline speech-to-text models (~34 MB total),
+    /// live dictation with Unicode SendInput typing, video .srt caption generation,
+    /// text-field focus detection for Smart Pill / Auto-Listen modes, and safe app launching.
+    /// </summary>
+    public sealed class TinyAsrService : IDisposable
+    {
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool LockWorkStation();
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public RECT rcCaret;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public InputUnion U;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx, dy;
+            public uint mouseData, dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const uint KEYEVENTF_UNICODE = 0x0004;
+        private const int GWL_STYLE = -16;
+        private const int ES_PASSWORD = 0x0020;
+
+        private static readonly HttpClient SharedHttp = CreateHttpClient(useProxy: true);
+        private static readonly HttpClient DirectHttp = CreateHttpClient(useProxy: false);
+
+        private readonly SemaphoreSlim _downloadGate = new SemaphoreSlim(1, 1);
+        private readonly byte[] _committedBuf = new byte[8192];
+        private readonly byte[] _partialBuf = new byte[4096];
+        private bool _isDownloading;
+        private int _downloadPct;
+        private bool _isListening;
+        private bool _isAssistantMode;
+        private string _livePartial = "";
+        private string _statusMessage = "";
+        private bool _disposed;
+
+        public event Action<TinyAsrStatusSnapshot> StatusChanged;
+
+        public TinyAsrService()
+        {
+            bool downloaded = AreModelsDownloaded();
+            _statusMessage = downloaded
+                ? "TinyASR model ready (offline)"
+                : "Download Telegram TinyASR (~34 MB) for offline voice & captions";
+        }
+
+        private static HttpClient CreateHttpClient(bool useProxy)
+        {
+            var handler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = true,
+                MaxAutomaticRedirections = 10,
+                UseProxy = useProxy,
+                ConnectTimeout = TimeSpan.FromSeconds(15)
+            };
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("IslandOS/TinyASR");
+            return client;
+        }
+
+        public static string GetModelsDirectory()
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(localAppData, "IslandOS", "Models", "TinyASR");
+        }
+
+        public static string GetAsrModelPath() => Path.Combine(GetModelsDirectory(), TinyAsrModelCatalog.EnglishPackFileName);
+        public static string GetVadModelPath() => Path.Combine(GetModelsDirectory(), TinyAsrModelCatalog.VadFileName);
+
+        public static bool AreModelsDownloaded()
+        {
+            try
+            {
+                string asr = GetAsrModelPath();
+                string vad = GetVadModelPath();
+                return File.Exists(asr) && new FileInfo(asr).Length > 10_000_000 &&
+                       File.Exists(vad) && new FileInfo(vad).Length > 500_000;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public bool IsLoaded => NativeInterop.islandos_asr_is_loaded() != 0;
+        public bool IsListening => _isListening;
+        public bool IsAssistantMode => _isAssistantMode;
+
+        public TinyAsrStatusSnapshot GetSnapshot() => new TinyAsrStatusSnapshot
+        {
+            ModelsDownloaded = AreModelsDownloaded(),
+            ModelsLoaded = IsLoaded,
+            IsDownloading = _isDownloading,
+            DownloadPercent = _downloadPct,
+            IsListening = _isListening,
+            IsAssistantMode = _isAssistantMode,
+            LivePartialText = _livePartial,
+            StatusMessage = _statusMessage
+        };
+
+        public async Task<(bool Ok, string Message)> EnsureModelsReadyAsync(CancellationToken ct = default)
+        {
+            if (IsLoaded)
+            {
+                return (true, "TinyASR ready (offline).");
+            }
+
+            if (!AreModelsDownloaded())
+            {
+                var dl = await DownloadModelsAsync(ct).ConfigureAwait(false);
+                if (!dl.Ok) return dl;
+            }
+
+            return await Task.Run(() =>
+            {
+                UpdateStatus("Loading TinyASR into memory...");
+                int rc = NativeInterop.islandos_asr_load_models(GetAsrModelPath(), GetVadModelPath(), 2);
+                if (rc != 0)
+                {
+                    string err = NativeInterop.GetAsrLastError();
+                    if (string.IsNullOrWhiteSpace(err)) err = $"Failed to load TinyASR (code {rc}).";
+                    UpdateStatus(err);
+                    return (false, err);
+                }
+
+                UpdateStatus("TinyASR loaded — 100% offline & ready.");
+                return (true, "TinyASR ready.");
+            }, ct).ConfigureAwait(false);
+        }
+
+        public async Task<(bool Ok, string Message)> DownloadModelsAsync(CancellationToken ct = default)
+        {
+            if (!await _downloadGate.WaitAsync(0, ct).ConfigureAwait(false))
+            {
+                return (false, "Download already in progress...");
+            }
+
+            _isDownloading = true;
+            _downloadPct = 0;
+            try
+            {
+                string dir = GetModelsDirectory();
+                Directory.CreateDirectory(dir);
+
+                UpdateStatus("Downloading Silero VAD (1.9 MB)...");
+                await DownloadVerifyAndGunzipAsync(
+                    TinyAsrModelCatalog.VadGzipUrl,
+                    TinyAsrModelCatalog.VadGzipSha256,
+                    GetVadModelPath(),
+                    pctBase: 0,
+                    pctSpan: 10,
+                    ct).ConfigureAwait(false);
+
+                UpdateStatus("Downloading Telegram TinyASR English pack (32 MB)...");
+                await DownloadVerifyAndGunzipAsync(
+                    TinyAsrModelCatalog.EnglishPackGzipUrl,
+                    TinyAsrModelCatalog.EnglishPackGzipSha256,
+                    GetAsrModelPath(),
+                    pctBase: 10,
+                    pctSpan: 85,
+                    ct).ConfigureAwait(false);
+
+                _downloadPct = 98;
+                UpdateStatus("Loading TinyASR model...");
+                int rc = NativeInterop.islandos_asr_load_models(GetAsrModelPath(), GetVadModelPath(), 2);
+                if (rc != 0)
+                {
+                    string err = NativeInterop.GetAsrLastError();
+                    if (string.IsNullOrWhiteSpace(err)) err = $"TinyASR load error ({rc}).";
+                    UpdateStatus(err);
+                    return (false, err);
+                }
+
+                _downloadPct = 100;
+                UpdateStatus("TinyASR ready — offline speech & captions active.");
+                return (true, "TinyASR downloaded & ready!");
+            }
+            catch (Exception ex)
+            {
+                string msg = $"TinyASR download failed: {ex.Message}";
+                UpdateStatus(msg);
+                return (false, msg);
+            }
+            finally
+            {
+                _isDownloading = false;
+                Publish();
+                _downloadGate.Release();
+            }
+        }
+
+        private async Task DownloadVerifyAndGunzipAsync(
+            string url,
+            string expectedSha256,
+            string finalPath,
+            int pctBase,
+            int pctSpan,
+            CancellationToken ct)
+        {
+            string gzTemp = finalPath + ".gz.tmp";
+            string rawTemp = finalPath + ".tmp";
+
+            try
+            {
+                using var resp = await SendWithFallbackAsync(url, ct).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+
+                long? totalBytes = resp.Content.Headers.ContentLength;
+                if (totalBytes.HasValue && totalBytes.Value > TinyAsrModelCatalog.MaxModelGzipBytes)
+                {
+                    throw new InvalidOperationException("Model download exceeds size limit.");
+                }
+
+                await using (var input = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                await using (var output = new FileStream(gzTemp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+                using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                {
+                    byte[] buf = new byte[65536];
+                    long received = 0;
+                    int lastPct = -1;
+                    int read;
+                    while ((read = await input.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                    {
+                        received += read;
+                        if (received > TinyAsrModelCatalog.MaxModelGzipBytes)
+                        {
+                            throw new InvalidOperationException("Model download exceeds size limit.");
+                        }
+                        await output.WriteAsync(buf, 0, read, ct).ConfigureAwait(false);
+                        sha.AppendData(buf, 0, read);
+
+                        if (totalBytes.HasValue && totalBytes.Value > 0)
+                        {
+                            int pct = pctBase + (int)Math.Clamp((received * pctSpan) / totalBytes.Value, 0, pctSpan);
+                            if (pct >= lastPct + 3)
+                            {
+                                lastPct = pct;
+                                _downloadPct = pct;
+                                UpdateStatus($"Downloading TinyASR... {pct}%");
+                            }
+                        }
+                    }
+
+                    string actualSha = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+                    if (!string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("TinyASR SHA-256 checksum mismatch.");
+                    }
+                }
+
+                // Decompress gzip into rawTemp and atomically move into place
+                await using (var gzIn = new FileStream(gzTemp, FileMode.Open, FileAccess.Read, FileShare.Read))
+                await using (var gzip = new GZipStream(gzIn, CompressionMode.Decompress))
+                await using (var rawOut = new FileStream(rawTemp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+                {
+                    await gzip.CopyToAsync(rawOut, ct).ConfigureAwait(false);
+                }
+
+                File.Move(rawTemp, finalPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(gzTemp)) File.Delete(gzTemp); } catch { }
+                try { if (File.Exists(rawTemp)) File.Delete(rawTemp); } catch { }
+            }
+        }
+
+        private static async Task<HttpResponseMessage> SendWithFallbackAsync(string url, CancellationToken ct)
+        {
+            try
+            {
+                return await SharedHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException)
+            {
+                return await DirectHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+        }
+
+        public async Task<(bool Ok, string Message)> StartListeningAsync(bool assistantMode, bool autoStopOnSilence)
+        {
+            if (_isListening) return (true, "Already listening.");
+
+            var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
+            if (!ready.Ok) return ready;
+
+            int rc = NativeInterop.islandos_asr_dictation_start(
+                TinyAsrModelCatalog.DefaultLanguageCode,
+                autoStopOnSilence ? 1 : 0);
+
+            if (rc != 0)
+            {
+                string err = NativeInterop.GetAsrLastError();
+                if (string.IsNullOrWhiteSpace(err)) err = $"Could not start mic listening ({rc}).";
+                UpdateStatus(err);
+                return (false, err);
+            }
+
+            _isListening = true;
+            _isAssistantMode = assistantMode;
+            _livePartial = "";
+            UpdateStatus(assistantMode ? "Listening for command..." : "Listening — speak to type...");
+            return (true, _statusMessage);
+        }
+
+        public (string Committed, string Partial, bool IsActive, bool EouTriggered) PollListening()
+        {
+            if (!_isListening) return ("", "", false, false);
+
+            Array.Clear(_committedBuf, 0, _committedBuf.Length);
+            Array.Clear(_partialBuf, 0, _partialBuf.Length);
+
+            int rc = NativeInterop.islandos_asr_dictation_poll(
+                _committedBuf, (UIntPtr)_committedBuf.Length,
+                _partialBuf, (UIntPtr)_partialBuf.Length,
+                out int isActive,
+                out int eouTriggered);
+
+            if (rc != 0) return ("", "", false, false);
+
+            string committed = ReadNullTerminatedUtf8(_committedBuf);
+            string partial = ReadNullTerminatedUtf8(_partialBuf);
+            _livePartial = partial;
+            return (committed, partial, isActive != 0, eouTriggered != 0);
+        }
+
+        public string StopListening()
+        {
+            if (!_isListening) return "";
+            _isListening = false;
+            _livePartial = "";
+
+            Array.Clear(_committedBuf, 0, _committedBuf.Length);
+            NativeInterop.islandos_asr_dictation_stop(_committedBuf, (UIntPtr)_committedBuf.Length);
+            string finalText = ReadNullTerminatedUtf8(_committedBuf);
+            UpdateStatus("TinyASR ready (offline)");
+            return finalText;
+        }
+
+        public async Task<(bool Ok, string SrtPath, string Message)> GenerateRecordingCaptionsAsync(string mp4Path)
+        {
+            if (string.IsNullOrWhiteSpace(mp4Path))
+            {
+                return (false, "", "No recording file path.");
+            }
+
+            var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
+            if (!ready.Ok) return (false, "", ready.Message);
+
+            string srtPath = Path.ChangeExtension(mp4Path, ".srt");
+            return await Task.Run(() =>
+            {
+                int rc = NativeInterop.islandos_asr_transcribe_recording_to_srt(
+                    srtPath,
+                    TinyAsrModelCatalog.DefaultLanguageCode);
+
+                if (rc != 0)
+                {
+                    string err = NativeInterop.GetAsrLastError();
+                    if (string.IsNullOrWhiteSpace(err)) err = $"Caption generation skipped ({rc}).";
+                    return (false, "", err);
+                }
+
+                return (true, srtPath, $"Saved captions: {Path.GetFileName(srtPath)}");
+            }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Injects dictated Unicode text directly into the currently focused window via SendInput.
+        /// Never touches or overwrites the user's clipboard.
+        /// </summary>
+        public static void TypeTextIntoFocusedWindow(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+
+            var inputs = new List<INPUT>(text.Length * 2);
+            foreach (char ch in text)
+            {
+                if (ch == '\r') continue;
+                inputs.Add(new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    U = new InputUnion
+                    {
+                        ki = new KEYBDINPUT { wVk = 0, wScan = ch, dwFlags = KEYEVENTF_UNICODE }
+                    }
+                });
+                inputs.Add(new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    U = new InputUnion
+                    {
+                        ki = new KEYBDINPUT { wVk = 0, wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP }
+                    }
+                });
+            }
+
+            if (inputs.Count > 0)
+            {
+                SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<INPUT>());
+            }
+        }
+
+        /// <summary>
+        /// Lightweight check whether an external window currently has a non-password editable text caret focused.
+        /// Used for Smart Pill Mic Prompt and Auto-Listen on Text Focus modes.
+        /// </summary>
+        public static (bool IsTextFieldFocused, IntPtr FocusedWindow) DetectExternalTextInputFocus(IntPtr islandHwnd)
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == islandHwnd) return (false, IntPtr.Zero);
+
+                uint tid = GetWindowThreadProcessId(fg, out _);
+                if (tid == 0) return (false, IntPtr.Zero);
+
+                var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+                if (!GetGUIThreadInfo(tid, ref info)) return (false, IntPtr.Zero);
+
+                IntPtr focusHwnd = info.hwndFocus != IntPtr.Zero ? info.hwndFocus : fg;
+                bool hasCaret = info.hwndCaret != IntPtr.Zero ||
+                                (info.rcCaret.Right > info.rcCaret.Left || info.rcCaret.Bottom > info.rcCaret.Top);
+
+                var sb = new StringBuilder(128);
+                GetClassName(focusHwnd, sb, sb.Capacity);
+                string cls = sb.ToString();
+
+                // Skip password fields on classic Win32 Edit controls
+                if (cls.Equals("Edit", StringComparison.OrdinalIgnoreCase))
+                {
+                    int style = GetWindowLong(focusHwnd, GWL_STYLE);
+                    if ((style & ES_PASSWORD) != 0) return (false, IntPtr.Zero);
+                    return (true, focusHwnd);
+                }
+
+                if (cls.Contains("RichEdit", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("TextBox", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Scintilla", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (true, focusHwnd);
+                }
+
+                // Modern apps (Chrome, Edge, VS Code, Telegram, WhatsApp, WinUI) expose an active caret
+                if (hasCaret)
+                {
+                    return (true, focusHwnd);
+                }
+
+                return (false, IntPtr.Zero);
+            }
+            catch
+            {
+                return (false, IntPtr.Zero);
+            }
+        }
+
+        public static void TriggerLockWorkstation()
+        {
+            try { LockWorkStation(); } catch { }
+        }
+
+        /// <summary>
+        /// Safely resolves and opens a Windows application by friendly name (built-in aliases + Start Menu shortcuts).
+        /// </summary>
+        public static (bool Ok, string Message) TryLaunchAppByName(string query)
+        {
+            string q = (query ?? "").Trim();
+            if (q.Length == 0) return (false, "Say an app name (e.g. 'open chrome').");
+
+            string lower = q.ToLowerInvariant();
+            var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["chrome"] = "chrome.exe",
+                ["google chrome"] = "chrome.exe",
+                ["edge"] = "msedge.exe",
+                ["microsoft edge"] = "msedge.exe",
+                ["firefox"] = "firefox.exe",
+                ["notepad"] = "notepad.exe",
+                ["calculator"] = "calc.exe",
+                ["calc"] = "calc.exe",
+                ["explorer"] = "explorer.exe",
+                ["file explorer"] = "explorer.exe",
+                ["files"] = "explorer.exe",
+                ["task manager"] = "taskmgr.exe",
+                ["terminal"] = "wt.exe",
+                ["windows terminal"] = "wt.exe",
+                ["cmd"] = "cmd.exe",
+                ["command prompt"] = "cmd.exe",
+                ["powershell"] = "powershell.exe",
+                ["paint"] = "mspaint.exe",
+                ["snipping tool"] = "snippingtool.exe",
+                ["vscode"] = "code",
+                ["vs code"] = "code",
+                ["visual studio code"] = "code",
+                ["spotify"] = "spotify:",
+                ["store"] = "ms-windows-store:",
+                ["microsoft store"] = "ms-windows-store:",
+                ["camera"] = "microsoft.windows.camera:",
+                ["clock"] = "ms-clock:",
+                ["mail"] = "mailto:",
+                ["telegram"] = "tg:"
+            };
+
+            if (aliases.TryGetValue(lower, out string target))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+                    return (true, $"Opened {q}.");
+                }
+                catch { }
+            }
+
+            // Search Start Menu shortcuts (.lnk) safely
+            try
+            {
+                string[] roots =
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu)
+                };
+
+                string bestMatch = null;
+                foreach (string root in roots)
+                {
+                    if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+                    foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+                    {
+                        string name = Path.GetFileNameWithoutExtension(lnk);
+                        if (string.Equals(name, q, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bestMatch = lnk;
+                            break;
+                        }
+                        if (bestMatch == null && name.Contains(q, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bestMatch = lnk;
+                        }
+                    }
+                    if (bestMatch != null &&
+                        string.Equals(Path.GetFileNameWithoutExtension(bestMatch), q, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                }
+
+                if (bestMatch != null)
+                {
+                    Process.Start(new ProcessStartInfo { FileName = bestMatch, UseShellExecute = true });
+                    return (true, $"Opened {Path.GetFileNameWithoutExtension(bestMatch)}.");
+                }
+            }
+            catch { }
+
+            return (false, $"Couldn't find app '{q}'.");
+        }
+
+        private static string ReadNullTerminatedUtf8(byte[] buf)
+        {
+            int len = Array.IndexOf(buf, (byte)0);
+            if (len < 0) len = buf.Length;
+            if (len == 0) return "";
+            return Encoding.UTF8.GetString(buf, 0, len);
+        }
+
+        private void UpdateStatus(string message)
+        {
+            _statusMessage = message;
+            Publish();
+        }
+
+        private void Publish()
+        {
+            try { StatusChanged?.Invoke(GetSnapshot()); } catch { }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { StopListening(); } catch { }
+            try { _downloadGate.Dispose(); } catch { }
+        }
+    }
+}

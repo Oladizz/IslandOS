@@ -44,6 +44,7 @@ namespace IslandOS.Tests
         [InlineData("Settings", false)]
         [InlineData("DataGuard", false)]
         [InlineData("Record", false)]
+        [InlineData("Voice", false)]
         [InlineData("System", true)]
         public void Expanded_SystemMetricsTimerRunsOnlyOnSystemTab(string activeTab, bool expectedRunning)
         {

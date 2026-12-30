@@ -34,6 +34,8 @@ namespace IslandOS.UI
         SetAudioMode,
         SetNoiseCancellation,
         ToggleNoiseCancellation,
+        SetCaptions,
+        ToggleCaptions,
         TestMic,
         SetCamera,
         ToggleCamera,
@@ -102,6 +104,7 @@ namespace IslandOS.UI
         public bool MicEnabled { get; set; } = true;
         public bool SystemAudioEnabled { get; set; } = true;
         public bool NoiseCancellationEnabled { get; set; } = true;
+        public bool CaptionsEnabled { get; set; }
         public bool CameraEnabled { get; set; }
         public RecorderCaptureMode CaptureMode { get; set; } = RecorderCaptureMode.FullScreen;
         public string TargetWindowTitle { get; set; } = "";
@@ -223,6 +226,13 @@ namespace IslandOS.UI
                     if (second == "only")
                         return RecorderCommand.Ok(RecorderCommandAction.SetAudioMode, raw, audioMode: RecorderAudioMode.MicOnly);
                     return ParseOnOffOrToggle(raw, second, RecorderCommandAction.SetMic, RecorderCommandAction.ToggleMic);
+
+                case "cc":
+                case "caption":
+                case "captions":
+                case "subtitle":
+                case "subtitles":
+                    return ParseOnOffOrToggle(raw, second, RecorderCommandAction.SetCaptions, RecorderCommandAction.ToggleCaptions);
 
                 case "cam":
                 case "camera":

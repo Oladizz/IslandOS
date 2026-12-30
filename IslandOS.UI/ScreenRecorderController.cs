@@ -170,6 +170,7 @@ namespace IslandOS.UI
                     State.Elapsed = TimeSpan.Zero;
                     State.LastOutputPath = outputPath;
                     State.StatusMessage = "Recording...";
+                    try { NativeInterop.islandos_recorder_set_captions(State.CaptionsEnabled ? 1 : 0); } catch { }
                     return (true, outputPath, "");
                 }
                 catch (Exception ex)
@@ -253,6 +254,18 @@ namespace IslandOS.UI
                 if (State.IsRecording)
                 {
                     try { NativeInterop.islandos_recorder_set_noise_cancellation(enabled ? 1 : 0); } catch { }
+                }
+            }
+        }
+
+        public void SetCaptionsEnabled(bool enabled)
+        {
+            lock (_lock)
+            {
+                State.CaptionsEnabled = enabled;
+                if (State.IsRecording)
+                {
+                    try { NativeInterop.islandos_recorder_set_captions(enabled ? 1 : 0); } catch { }
                 }
             }
         }
