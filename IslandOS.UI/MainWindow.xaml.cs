@@ -252,7 +252,7 @@ namespace IslandOS.UI
         private bool _isVoiceListeningActive = false;
         private bool _isExternalTextFocused = false;
         private IntPtr _lastAutoTriggeredHwnd = IntPtr.Zero;
-        private readonly System.Text.StringBuilder _assistantTranscriptBuffer = new();
+        private string _assistantTranscriptBuffer = "";
 
         // Adaptive Top Edge Line & Focus UI State
         private CollapsedShellStyle _collapsedShellStyle = CollapsedShellStyle.FloatingPill;
