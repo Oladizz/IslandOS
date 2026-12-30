@@ -256,7 +256,7 @@ namespace IslandOS.UI
 
         // Adaptive Top Edge Line & Focus UI State
         private CollapsedShellStyle _collapsedShellStyle = CollapsedShellStyle.FloatingPill;
-        private bool _focusUiMode = false;
+        private bool _focusUiMode = true;
         private bool _topLineIsWhite = true;
         private DispatcherTimer _topLineContrastTimer;
 
@@ -2701,24 +2701,24 @@ namespace IslandOS.UI
 
         private LinearGradientBrush Create3DGradientBrush(Windows.UI.Color baseColor)
         {
-            byte a = baseColor.A < 35 ? (byte)175 : baseColor.A;
-            byte r = baseColor.A < 35 ? (byte)26 : baseColor.R;
-            byte g = baseColor.A < 35 ? (byte)32 : baseColor.G;
-            byte b = baseColor.A < 35 ? (byte)46 : baseColor.B;
+            // Master UI Obsidian raised face: subtle 2-tone surface (never heavy glossy bevel)
+            bool isNeutralFallback = baseColor.A < 35;
+            byte a = isNeutralFallback ? (byte)255 : baseColor.A;
+            byte r = isNeutralFallback ? (byte)32 : baseColor.R;
+            byte g = isNeutralFallback ? (byte)34 : baseColor.G;
+            byte b = isNeutralFallback ? (byte)39 : baseColor.B;
 
             var topColor = Windows.UI.Color.FromArgb(
-                (byte)Math.Min(255, a + 10),
-                (byte)Math.Min(255, r + (255 - r) * 10 / 100),
-                (byte)Math.Min(255, g + (255 - g) * 10 / 100),
-                (byte)Math.Min(255, b + (255 - b) * 10 / 100));
-
-            var midColor = Windows.UI.Color.FromArgb(a, r, g, b);
+                a,
+                (byte)Math.Min(255, r + (255 - r) * 4 / 100),
+                (byte)Math.Min(255, g + (255 - g) * 4 / 100),
+                (byte)Math.Min(255, b + (255 - b) * 4 / 100));
 
             var botColor = Windows.UI.Color.FromArgb(
-                (byte)Math.Min(255, a + 12),
-                (byte)(r * 90 / 100),
-                (byte)(g * 90 / 100),
-                (byte)(b * 90 / 100));
+                a,
+                (byte)(r * 95 / 100),
+                (byte)(g * 95 / 100),
+                (byte)(b * 95 / 100));
 
             var brush = new LinearGradientBrush
             {
@@ -2726,25 +2726,25 @@ namespace IslandOS.UI
                 EndPoint = new Windows.Foundation.Point(0, 1)
             };
             brush.GradientStops.Add(new GradientStop { Color = topColor, Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = midColor, Offset = 0.5 });
             brush.GradientStops.Add(new GradientStop { Color = botColor, Offset = 1.0 });
             return brush;
         }
 
         private LinearGradientBrush Create3DBevelBorderBrush(Windows.UI.Color? accentTint = null)
         {
+            // Whisper-thin top-lit optical contour matching Master UI Obsidian (no heavy black bottom bevel)
             var topRim = accentTint.HasValue
-                ? Windows.UI.Color.FromArgb(72,
-                    (byte)Math.Min(255, accentTint.Value.R + 35),
-                    (byte)Math.Min(255, accentTint.Value.G + 35),
-                    (byte)Math.Min(255, accentTint.Value.B + 35))
-                : Windows.UI.Color.FromArgb(50, 255, 255, 255);
+                ? Windows.UI.Color.FromArgb(44,
+                    (byte)Math.Min(255, accentTint.Value.R + 40),
+                    (byte)Math.Min(255, accentTint.Value.G + 40),
+                    (byte)Math.Min(255, accentTint.Value.B + 40))
+                : Windows.UI.Color.FromArgb(34, 255, 255, 255);
 
             var midRim = accentTint.HasValue
-                ? Windows.UI.Color.FromArgb(30, accentTint.Value.R, accentTint.Value.G, accentTint.Value.B)
-                : Windows.UI.Color.FromArgb(18, 255, 255, 255);
+                ? Windows.UI.Color.FromArgb(20, accentTint.Value.R, accentTint.Value.G, accentTint.Value.B)
+                : Windows.UI.Color.FromArgb(15, 255, 255, 255);
 
-            var botRim = Windows.UI.Color.FromArgb(75, 0, 0, 0);
+            var botRim = Windows.UI.Color.FromArgb(9, 255, 255, 255);
 
             var brush = new LinearGradientBrush
             {
@@ -2752,7 +2752,7 @@ namespace IslandOS.UI
                 EndPoint = new Windows.Foundation.Point(0, 1)
             };
             brush.GradientStops.Add(new GradientStop { Color = topRim, Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = midRim, Offset = 0.5 });
+            brush.GradientStops.Add(new GradientStop { Color = midRim, Offset = 0.45 });
             brush.GradientStops.Add(new GradientStop { Color = botRim, Offset = 1.0 });
             return brush;
         }
@@ -2812,78 +2812,37 @@ namespace IslandOS.UI
             {
                 EnsureNoiseTextureAndTactileSound();
 
-                Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(200, 24, 31, 45);
+                // Enforce crisp square/rectangular geometry (Master UI concentric control radii: 7-8px)
+                double h = !double.IsNaN(btn.Height) ? btn.Height : 32;
+                double targetRadius = h <= 26 ? 7 : 8;
+                btn.CornerRadius = new CornerRadius(targetRadius);
+
+                Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(255, 29, 31, 36);
+                bool hasExplicitFill = false;
                 if (btn.Background is SolidColorBrush scb)
                 {
                     baseColor = scb.Color;
+                    hasExplicitFill = scb.Color.A > 20;
                 }
 
-                // 1. Subtle Vertical Gradient + Clean 1px Rim Border
-                btn.Background = Create3DGradientBrush(baseColor);
-                btn.BorderBrush = Create3DBevelBorderBrush(baseColor.A > 40 ? baseColor : (Windows.UI.Color?)null);
-                btn.BorderThickness = new Thickness(1);
-
-                // 2. Subtle Noise Texture + Soft Top Highlight Inside Button
-                Thickness origPad = btn.Padding;
-                object origContent = btn.Content;
-                btn.Content = null;
-                btn.Padding = new Thickness(0);
-
-                var wrapper = new Grid
+                // Subtle two-tone Obsidian face + whisper-thin top-lit optical contour (no gloss/noise bloat)
+                if (hasExplicitFill)
                 {
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    VerticalAlignment = VerticalAlignment.Stretch,
-                    CornerRadius = btn.CornerRadius
-                };
-
-                // Subtle top highlight
-                var glossBrush = new LinearGradientBrush
+                    btn.Background = Create3DGradientBrush(baseColor);
+                    bool isSaturatedAccent = Math.Abs(baseColor.R - baseColor.G) > 25 || Math.Abs(baseColor.G - baseColor.B) > 25;
+                    btn.BorderBrush = Create3DBevelBorderBrush(isSaturatedAccent ? baseColor : (Windows.UI.Color?)null);
+                    btn.BorderThickness = new Thickness(1);
+                }
+                else
                 {
-                    StartPoint = new Windows.Foundation.Point(0, 0),
-                    EndPoint = new Windows.Foundation.Point(0, 1)
-                };
-                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(16, 255, 255, 255), Offset = 0.0 });
-                glossBrush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, 255, 255, 255), Offset = 0.45 });
-
-                wrapper.Children.Add(new Border
-                {
-                    Background = glossBrush,
-                    CornerRadius = btn.CornerRadius,
-                    IsHitTestVisible = false
-                });
-
-                // Subtle film-grain noise overlay
-                if (_noiseBitmap != null)
-                {
-                    wrapper.Children.Add(new Border
-                    {
-                        Background = new ImageBrush
-                        {
-                            ImageSource = _noiseBitmap,
-                            Stretch = Stretch.UniformToFill,
-                            Opacity = 0.09
-                        },
-                        CornerRadius = btn.CornerRadius,
-                        IsHitTestVisible = false
-                    });
+                    btn.BorderBrush = GetCachedBrush(0x16, 0xFF, 0xFF, 0xFF);
+                    btn.BorderThickness = new Thickness(1);
                 }
 
-                var contentHolder = new ContentPresenter
-                {
-                    Content = origContent,
-                    Padding = origPad,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalContentAlignment = HorizontalAlignment.Center,
-                    VerticalContentAlignment = VerticalAlignment.Center
-                };
-                wrapper.Children.Add(contentHolder);
-                btn.Content = wrapper;
-
-                // 3. Subtle Tactile Press Depression & Click Sound
+                // Crisp physical micro-press (0.5px) + tactile click feedback
                 btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
                 {
-                    btn.Translation = new System.Numerics.Vector3(0, 0.75f, 0);
+                    btn.Translation = new System.Numerics.Vector3(0, 0.5f, 0);
                     PlayTactileButtonClick();
                 }), true);
 
@@ -2934,37 +2893,46 @@ namespace IslandOS.UI
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
             RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
+            var activeSurface = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, 36, 38, 44));
+            var activeBorder = Create3DBevelBorderBrush(null);
+            var activeInk = GetCachedBrush(255, 244, 244, 246);
+            var mutedInk = GetCachedBrush(255, 142, 149, 162);
+            var transparentBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+
             foreach (var tab in tabs)
             {
                 string tabTag = tab.Tag as string ?? "";
                 bool isSelected = tabTag == tag;
-                var tabColor = GetModuleAccentColor(tabTag);
 
                 tab.IsChecked = isSelected;
+                tab.CornerRadius = new CornerRadius(8);
+                tab.Height = 30;
+                tab.MinWidth = 30;
 
                 if (isSelected)
                 {
-                    tab.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(95, tabColor.R, tabColor.G, tabColor.B));
-                    tab.BorderBrush = Create3DBevelBorderBrush(tabColor);
-                    tab.BorderThickness = new Thickness(1, 1.5, 1, 2);
+                    tab.Background = activeSurface;
+                    tab.BorderBrush = activeBorder;
+                    tab.BorderThickness = new Thickness(1);
+                    tab.Padding = new Thickness(10, 0, 10, 0);
                 }
                 else
                 {
-                    tab.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
-                    tab.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 255, 255, 255));
+                    tab.Background = transparentBrush;
+                    tab.BorderBrush = transparentBrush;
                     tab.BorderThickness = new Thickness(1);
+                    tab.Padding = new Thickness(0);
                 }
-
-                tab.Padding = isSelected ? new Thickness(11, 6, 11, 6) : new Thickness(9, 6, 9, 6);
 
                 if (tab.Content is StackPanel sp && sp.Children.Count >= 2)
                 {
                     if (sp.Children[0] is FontIcon icon)
                     {
-                        icon.Foreground = new SolidColorBrush(tabColor);
+                        icon.Foreground = isSelected ? activeInk : mutedInk;
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
+                        tb.Foreground = activeInk;
                         tb.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
                     }
                 }
@@ -7624,14 +7592,14 @@ namespace IslandOS.UI
         {
             if (btn == null) return;
             btn.Background = active
-                ? GetCachedBrush(0x26, 0x38, 0xBD, 0xF8)
-                : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                ? Create3DGradientBrush(Windows.UI.Color.FromArgb(255, 36, 38, 44))
+                : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
             btn.Foreground = active
-                ? GetCachedBrush(255, 224, 242, 254)
-                : GetCachedBrush(255, 148, 163, 184);
+                ? GetCachedBrush(255, 244, 244, 246)
+                : GetCachedBrush(255, 142, 149, 162);
             btn.BorderBrush = active
-                ? GetCachedBrush(0x4D, 0x38, 0xBD, 0xF8)
-                : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
+                ? Create3DBevelBorderBrush(null)
+                : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
         }
 
         private Windows.Media.Playback.MediaPlayer _micTestPlayer;
@@ -7906,13 +7874,11 @@ namespace IslandOS.UI
 
             if (RecordModeScreenBtn != null)
             {
-                RecordModeScreenBtn.Background = !isWindow ? GetCachedBrush(0x33, 0xEF, 0x44, 0x44) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                RecordModeScreenBtn.Foreground = !isWindow ? GetCachedBrush(255, 252, 165, 165) : GetCachedBrush(255, 148, 163, 184);
+                StyleAudioPresetBtn(RecordModeScreenBtn, !isWindow);
             }
             if (RecordModeWindowBtn != null)
             {
-                RecordModeWindowBtn.Background = isWindow ? GetCachedBrush(0x33, 0xEF, 0x44, 0x44) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                RecordModeWindowBtn.Foreground = isWindow ? GetCachedBrush(255, 252, 165, 165) : GetCachedBrush(255, 148, 163, 184);
+                StyleAudioPresetBtn(RecordModeWindowBtn, isWindow);
             }
             if (RecordWindowCombo != null) RecordWindowCombo.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
             if (RecordRefreshWindowsBtn != null) RecordRefreshWindowsBtn.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
@@ -8659,18 +8625,8 @@ namespace IslandOS.UI
             if (DataGuardAppsView != null) DataGuardAppsView.Visibility = showWifiUsage ? Visibility.Collapsed : Visibility.Visible;
             if (DataGuardWifiUsageView != null) DataGuardWifiUsageView.Visibility = showWifiUsage ? Visibility.Visible : Visibility.Collapsed;
 
-            if (DataGuardAppsViewBtn != null)
-            {
-                DataGuardAppsViewBtn.Background = !showWifiUsage ? GetCachedBrush(0x26, 0x14, 0xB8, 0xA6) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                DataGuardAppsViewBtn.Foreground = !showWifiUsage ? GetCachedBrush(255, 153, 246, 228) : GetCachedBrush(255, 148, 163, 184);
-                DataGuardAppsViewBtn.BorderBrush = !showWifiUsage ? GetCachedBrush(0x4D, 0x14, 0xB8, 0xA6) : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
-            }
-            if (DataGuardUsageViewBtn != null)
-            {
-                DataGuardUsageViewBtn.Background = showWifiUsage ? GetCachedBrush(0x26, 0x14, 0xB8, 0xA6) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                DataGuardUsageViewBtn.Foreground = showWifiUsage ? GetCachedBrush(255, 153, 246, 228) : GetCachedBrush(255, 148, 163, 184);
-                DataGuardUsageViewBtn.BorderBrush = showWifiUsage ? GetCachedBrush(0x4D, 0x14, 0xB8, 0xA6) : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
-            }
+            StyleAudioPresetBtn(DataGuardAppsViewBtn, !showWifiUsage);
+            StyleAudioPresetBtn(DataGuardUsageViewBtn, showWifiUsage);
 
             if (showWifiUsage)
             {
@@ -8967,18 +8923,8 @@ namespace IslandOS.UI
         private void ApplyShellStyleButtonsUI()
         {
             bool isLine = _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine;
-            if (ShellStylePillBtn != null)
-            {
-                ShellStylePillBtn.Background = !isLine ? GetCachedBrush(0x26, 0x81, 0x8C, 0xF8) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                ShellStylePillBtn.BorderBrush = !isLine ? GetCachedBrush(0x4D, 0x81, 0x8C, 0xF8) : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
-                ShellStylePillBtn.Foreground = !isLine ? GetCachedBrush(255, 224, 231, 255) : GetCachedBrush(255, 148, 163, 184);
-            }
-            if (ShellStyleLineBtn != null)
-            {
-                ShellStyleLineBtn.Background = isLine ? GetCachedBrush(0x26, 0x81, 0x8C, 0xF8) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                ShellStyleLineBtn.BorderBrush = isLine ? GetCachedBrush(0x4D, 0x81, 0x8C, 0xF8) : GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
-                ShellStyleLineBtn.Foreground = isLine ? GetCachedBrush(255, 224, 231, 255) : GetCachedBrush(255, 148, 163, 184);
-            }
+            StyleAudioPresetBtn(ShellStylePillBtn, !isLine);
+            StyleAudioPresetBtn(ShellStyleLineBtn, isLine);
         }
 
         private void SetCollapsedShellStyle(CollapsedShellStyle style, bool persist = true)
@@ -9686,7 +9632,7 @@ namespace IslandOS.UI
         public bool AutoUpdateEnabled { get; set; } = true;
         public string PreferredMusicApp { get; set; } = "Spotify";
         public string CollapsedShellStyle { get; set; } = "FloatingPill";
-        public bool FocusUiMode { get; set; } = false;
+        public bool FocusUiMode { get; set; } = true;
         public string VoiceTriggerMode { get; set; } = "HotkeyOnly";
     }
 
