@@ -2797,6 +2797,38 @@ namespace IslandOS.UI
 
             if (_isExpanded)
             {
+                if (_activeTab == "Clipboard" && ClipboardSearchContainer?.Visibility == Visibility.Visible)
+                {
+                    _suppressTextInputBlurDemote = true;
+                    SetClipboardSearchOpen(false);
+                    ClipboardSearchToggleBtn?.Focus(FocusState.Programmatic);
+                    return true;
+                }
+
+                if (_activeTab == "DataGuard" && DataGuardSearchContainer?.Visibility == Visibility.Visible)
+                {
+                    _suppressTextInputBlurDemote = true;
+                    SetDataGuardSearchOpen(false);
+                    DataGuardSearchToggleBtn?.Focus(FocusState.Programmatic);
+                    return true;
+                }
+
+                if (_activeTab == "Voice" && VoiceCommandContainer?.Visibility == Visibility.Visible)
+                {
+                    _suppressTextInputBlurDemote = true;
+                    SetVoiceCommandOpen(false);
+                    VoiceCommandToggleBtn?.Focus(FocusState.Programmatic);
+                    return true;
+                }
+
+                if (_activeTab == "Tasks" && TaskTimeSelectionGrid?.Visibility == Visibility.Visible)
+                {
+                    TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;
+                    if (TaskDefaultInputGrid != null) TaskDefaultInputGrid.Visibility = Visibility.Visible;
+                    TaskTimeToggleBtn?.Focus(FocusState.Programmatic);
+                    return true;
+                }
+
                 CollapseIsland(restorePreviousFocus: true);
                 return true;
             }
@@ -3664,6 +3696,19 @@ namespace IslandOS.UI
             }
         }
 
+        private void SwitchExpandedTab(string tag)
+        {
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                return;
+            }
+
+            CancelPendingHoverTabSwitch();
+            _activeTab = tag;
+            SelectTabUI(tag);
+            RecalculateTargetSize();
+        }
+
         private void HoverTabSwitchTimer_Tick(object sender, object e)
         {
             _hoverTabSwitchTimer?.Stop();
@@ -3680,9 +3725,7 @@ namespace IslandOS.UI
                 return;
             }
 
-            _activeTab = targetTag;
-            SelectTabUI(targetTag);
-            RecalculateTargetSize();
+            SwitchExpandedTab(targetTag);
         }
 
         private void Tab_Click(object sender, RoutedEventArgs e)
@@ -3693,10 +3736,7 @@ namespace IslandOS.UI
                 {
                     _isKeyboardNavigatingTopNav = false;
                 }
-                CancelPendingHoverTabSwitch();
-                _activeTab = tag;
-                SelectTabUI(tag);
-                RecalculateTargetSize();
+                SwitchExpandedTab(tag);
                 PlayTactileButtonClick();
             }
         }
@@ -3723,10 +3763,7 @@ namespace IslandOS.UI
             {
                 _isKeyboardNavigatingTopNav = false;
             }
-            CancelPendingHoverTabSwitch();
-            _activeTab = "Settings";
-            SelectTabUI("Settings");
-            RecalculateTargetSize();
+            SwitchExpandedTab("Settings");
         }
 
         private void SettingsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -10617,8 +10654,7 @@ namespace IslandOS.UI
             SetDataGuardSubView(showWifiUsage: true);
             if (_isExpanded)
             {
-                SelectTabUI("DataGuard");
-                RecalculateTargetSize();
+                SwitchExpandedTab("DataGuard");
             }
             else
             {
