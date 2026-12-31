@@ -38,9 +38,9 @@ namespace IslandOS.UI
             {
                 if (m_window == null)
                 {
-                    var mainWindow = new MainWindow();
-                    m_window = mainWindow;
-                    s_mainWindow = mainWindow;
+                    var createdWindow = new MainWindow();
+                    m_window = createdWindow;
+                    s_mainWindow = createdWindow;
                 }
 
                 if (m_window is MainWindow mainWindow)
