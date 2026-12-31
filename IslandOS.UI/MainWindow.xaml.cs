@@ -317,6 +317,7 @@ namespace IslandOS.UI
         private bool _isExternalTextFocused = false;
         private IntPtr _lastAutoTriggeredHwnd = IntPtr.Zero;
         private string _assistantTranscriptBuffer = "";
+        private string _lastVoiceTranscript = "";
 
         // Adaptive Top Edge Line & Focus UI State
         private CollapsedShellStyle _collapsedShellStyle = CollapsedShellStyle.FloatingPill;
@@ -330,6 +331,7 @@ namespace IslandOS.UI
 
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
+        private readonly DeferredTabPanelCoordinator _tabPanelCoordinator = new DeferredTabPanelCoordinator();
         private FormValidationPresenter _formValidationPresenter;
         private bool _isExpanded = false;
         private bool _isHidden = false;
@@ -682,13 +684,6 @@ namespace IslandOS.UI
                 _mediaArtDir = Path.Combine(_appDataDir, "media_art");
                 _wifiSessionDataPath = Path.Combine(_appDataDir, "wifi_session.json");
 
-                TasksListView.ItemsSource = _tasksList;
-                ClipboardListView.ItemsSource = _filteredClipboardHistory;
-                CalendarListView.ItemsSource = _calendarList;
-                ShelfItemsRepeater.ItemsSource = _shelfController.Items;
-                DataGuardAppsListView.ItemsSource = _dataGuardVisibleApps;
-                if (WifiSessionAppsListView != null) WifiSessionAppsListView.ItemsSource = _wifiSessionApps;
-
                 _pomodoroTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
 
@@ -725,7 +720,6 @@ namespace IslandOS.UI
                 ApplyDepthAndNoiseToTree(CollapsedContent);
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
                 MoreTabsButton?.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(MoreTabsButton_PointerPressed), true);
-                UpdatePomodoroDotsUI();
 
                 foreach (var layer in new FrameworkElement[]
                 {
@@ -2441,7 +2435,7 @@ namespace IslandOS.UI
         {
             if (_expandedTreeStyled) return;
             _expandedTreeStyled = true;
-            ApplyDepthAndNoiseToTree(ExpandedContent);
+            _tabPanelCoordinator.EnsureTopNavStyled(() => ApplyDepthAndNoiseToTree(TopNav));
         }
 
         private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
@@ -3343,21 +3337,212 @@ namespace IslandOS.UI
             };
         }
 
+        private FrameworkElement GetRealizedTabPanel(string tag)
+        {
+            return tag switch
+            {
+                "Media" => MediaPanel,
+                "Calendar" => CalendarPanel,
+                "Tasks" => TasksPanel,
+                "Clipboard" => ClipboardPanel,
+                "Shelf" => ShelfPanel,
+                "Pomodoro" => PomodoroPanel,
+                "System" => SystemPanel,
+                "DataGuard" => DataGuardPanel,
+                "Record" => RecordPanel,
+                "Voice" => VoicePanel,
+                "Settings" => SettingsPanel,
+                _ => null
+            };
+        }
+
+        private void EnsureTabPanelRealized(string tag)
+        {
+            _tabPanelCoordinator.EnsureTabRealizedAndStyled(
+                tag,
+                realizePanel: panelName =>
+                {
+                    if (ContentArea == null) return false;
+                    bool prevLoadingSettings = _isLoadingSettings;
+                    bool prevUpdatingDataGuard = _isUpdatingDataGuardToggle;
+                    bool prevSuppressVolume = _suppressVolumeSlider;
+                    bool prevSuppressBrightness = _suppressBrightnessSlider;
+                    _isLoadingSettings = true;
+                    _isUpdatingDataGuardToggle = true;
+                    _suppressVolumeSlider = true;
+                    _suppressBrightnessSlider = true;
+                    try
+                    {
+                        return ContentArea.FindName(panelName) is FrameworkElement;
+                    }
+                    finally
+                    {
+                        _isLoadingSettings = prevLoadingSettings;
+                        _isUpdatingDataGuardToggle = prevUpdatingDataGuard;
+                        _suppressVolumeSlider = prevSuppressVolume;
+                        _suppressBrightnessSlider = prevSuppressBrightness;
+                    }
+                },
+                stylePanel: realizedTag =>
+                {
+                    var panel = GetRealizedTabPanel(realizedTag);
+                    if (panel != null)
+                    {
+                        ApplyDepthAndNoiseToTree(panel);
+                    }
+                },
+                hydratePanel: HydrateTabPanelOnFirstRealization);
+        }
+
+        private void HydrateTabPanelOnFirstRealization(string tag)
+        {
+            switch (tag)
+            {
+                case "Media":
+                    if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
+                    _mediaHistoryUiDirty = true;
+                    if (_currentSession != null)
+                    {
+                        UpdateMedia(_currentSession);
+                    }
+                    else
+                    {
+                        if (MediaPlayPauseBtn != null)
+                        {
+                            MediaPlayPauseBtn.Glyph = "\uE768";
+                            AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
+                        }
+                        if (MediaShuffleBtn != null)
+                        {
+                            MediaShuffleBtn.IsChecked = false;
+                            MediaShuffleBtn.GlyphForeground = GetCachedBrush(255, 148, 163, 184);
+                            AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, false);
+                        }
+                        if (MediaRepeatBtn != null)
+                        {
+                            MediaRepeatBtn.IsChecked = false;
+                            MediaRepeatBtn.GlyphForeground = GetCachedBrush(255, 148, 163, 184);
+                            AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, Windows.Media.MediaPlaybackAutoRepeatMode.None);
+                        }
+                        ApplyIdleMediaFallback();
+                    }
+                    EnsureWaveBarAnimatorsInitialized();
+                    break;
+
+                case "Calendar":
+                    if (CalendarListView != null) CalendarListView.ItemsSource = _calendarList;
+                    break;
+
+                case "Tasks":
+                    if (TasksListView != null) TasksListView.ItemsSource = _tasksList;
+                    RefreshTasksEmptyState();
+                    break;
+
+                case "Clipboard":
+                    if (ClipboardListView != null) ClipboardListView.ItemsSource = _filteredClipboardHistory;
+                    RefreshClipboardFilter();
+                    break;
+
+                case "Shelf":
+                    if (ShelfItemsRepeater != null) ShelfItemsRepeater.ItemsSource = _shelfController.Items;
+                    UpdateShelfHeaderAndSize(recalculateSize: false);
+                    break;
+
+                case "Pomodoro":
+                    UpdatePomodoroDotsUI();
+                    SyncFocusCountdownVisuals();
+                    break;
+
+                case "System":
+                    break;
+
+                case "DataGuard":
+                    if (DataGuardAppsListView != null) DataGuardAppsListView.ItemsSource = _dataGuardVisibleApps;
+                    if (WifiSessionAppsListView != null) WifiSessionAppsListView.ItemsSource = _wifiSessionApps;
+                    if (_dataGuardController != null) UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                    ApplyDataGuardFilter();
+                    SetDataGuardSubView(_isDataGuardWifiView);
+                    break;
+
+                case "Record":
+                    SyncRecorderToggleVisuals();
+                    if (_recorderController != null)
+                    {
+                        SetRecorderCaptureMode(_recorderController.State.CaptureMode);
+                        string lastPath = _recorderController.State.LastOutputPath;
+                        if (!string.IsNullOrWhiteSpace(lastPath) && File.Exists(lastPath))
+                        {
+                            if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(lastPath);
+                            if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
+                        }
+                    }
+                    break;
+
+                case "Voice":
+                    bool prevLoadingVoice = _isLoadingSettings;
+                    _isLoadingSettings = true;
+                    try
+                    {
+                        if (VoiceTriggerModeCombo != null) VoiceTriggerModeCombo.SelectedIndex = (int)_voiceTriggerMode;
+                    }
+                    finally
+                    {
+                        _isLoadingSettings = prevLoadingVoice;
+                    }
+                    SyncVoiceNoiseCancelUi();
+                    RefreshVoicePersonalizeUI();
+                    if (_tinyAsrService != null) UpdateVoiceUi(_tinyAsrService.GetSnapshot());
+                    if (!string.IsNullOrWhiteSpace(_lastVoiceTranscript))
+                    {
+                        SetVoiceTranscript(_lastVoiceTranscript);
+                    }
+                    break;
+
+                case "Settings":
+                    bool prevLoadingSettings = _isLoadingSettings;
+                    _isLoadingSettings = true;
+                    try
+                    {
+                        if (ExpandOnClickToggle != null) ExpandOnClickToggle.IsOn = _expandOnClick;
+                        if (SwitchTabsOnHoverToggle != null) SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
+                        if (AlwaysShowInAltTabToggle != null) AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
+                        if (AutoNotificationToggle != null) AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                        if (LockPositionToggle != null) LockPositionToggle.IsOn = _isPositionLocked;
+                        if (RamAlertToggle != null) RamAlertToggle.IsOn = _ramAlertEnabled;
+                        if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
+                        if (IdleMetricsToggle != null) IdleMetricsToggle.IsOn = _showIdleMetrics;
+                        if (FocusUiModeToggle != null) FocusUiModeToggle.IsOn = _focusUiMode;
+                        if (AutoUpdateToggle != null) AutoUpdateToggle.IsOn = _autoUpdateEnabled;
+                    }
+                    finally
+                    {
+                        _isLoadingSettings = prevLoadingSettings;
+                    }
+                    UpdatePositionLockUI();
+                    UpdateRamThresholdButtonsUI();
+                    ApplyShellStyleButtonsUI();
+                    if (_appUpdateService != null) ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
+                    break;
+            }
+        }
+
         private void SelectTabUI(string tag)
         {
             _formValidationPresenter?.ClearAll();
 
-            MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
-            SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
-            DataGuardPanel.Visibility = tag == "DataGuard" ? Visibility.Visible : Visibility.Collapsed;
-            RecordPanel.Visibility = tag == "Record" ? Visibility.Visible : Visibility.Collapsed;
+            EnsureTabPanelRealized(tag);
+
+            if (MediaPanel != null) MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
+            if (SystemPanel != null) SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
+            if (DataGuardPanel != null) DataGuardPanel.Visibility = tag == "DataGuard" ? Visibility.Visible : Visibility.Collapsed;
+            if (RecordPanel != null) RecordPanel.Visibility = tag == "Record" ? Visibility.Visible : Visibility.Collapsed;
             if (VoicePanel != null) VoicePanel.Visibility = tag == "Voice" ? Visibility.Visible : Visibility.Collapsed;
-            CalendarPanel.Visibility = tag == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
-            TasksPanel.Visibility = tag == "Tasks" ? Visibility.Visible : Visibility.Collapsed;
-            ClipboardPanel.Visibility = tag == "Clipboard" ? Visibility.Visible : Visibility.Collapsed;
-            ShelfPanel.Visibility = tag == "Shelf" ? Visibility.Visible : Visibility.Collapsed;
-            PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
-            SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+            if (CalendarPanel != null) CalendarPanel.Visibility = tag == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
+            if (TasksPanel != null) TasksPanel.Visibility = tag == "Tasks" ? Visibility.Visible : Visibility.Collapsed;
+            if (ClipboardPanel != null) ClipboardPanel.Visibility = tag == "Clipboard" ? Visibility.Visible : Visibility.Collapsed;
+            if (ShelfPanel != null) ShelfPanel.Visibility = tag == "Shelf" ? Visibility.Visible : Visibility.Collapsed;
+            if (PomodoroPanel != null) PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
+            if (SettingsPanel != null) SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
             RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             var activeInk = GetCachedBrush(255, 244, 244, 246);
@@ -3502,7 +3687,7 @@ namespace IslandOS.UI
         {
             _isPositionLocked = true;
             _isLoadingSettings = true;
-            LockPositionToggle.IsOn = true;
+            if (LockPositionToggle != null) LockPositionToggle.IsOn = true;
             _isLoadingSettings = false;
             UpdatePositionLockUI();
             SaveSettings();
@@ -3629,14 +3814,14 @@ namespace IslandOS.UI
                         }
                     }
 
-                    ExpandOnClickToggle.IsOn = _expandOnClick;
-                    SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
-                    AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
-                    AutoNotificationToggle.IsOn = _autoNotificationExpand;
-                    LockPositionToggle.IsOn = _isPositionLocked;
-                    RamAlertToggle.IsOn = _ramAlertEnabled;
-                    SystemHudsToggle.IsOn = _showSystemHuds;
-                    IdleMetricsToggle.IsOn = _showIdleMetrics;
+                    if (ExpandOnClickToggle != null) ExpandOnClickToggle.IsOn = _expandOnClick;
+                    if (SwitchTabsOnHoverToggle != null) SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
+                    if (AlwaysShowInAltTabToggle != null) AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
+                    if (AutoNotificationToggle != null) AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                    if (LockPositionToggle != null) LockPositionToggle.IsOn = _isPositionLocked;
+                    if (RamAlertToggle != null) RamAlertToggle.IsOn = _ramAlertEnabled;
+                    if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
+                    if (IdleMetricsToggle != null) IdleMetricsToggle.IsOn = _showIdleMetrics;
                     if (FocusUiModeToggle != null) FocusUiModeToggle.IsOn = _focusUiMode;
                     if (VoiceTriggerModeCombo != null) VoiceTriggerModeCombo.SelectedIndex = (int)_voiceTriggerMode;
                     if (_tinyAsrService != null) _tinyAsrService.NoiseCancellationEnabled = _voiceNoiseCancellationEnabled;
@@ -4719,14 +4904,23 @@ namespace IslandOS.UI
                 CollapsedTrackTitle.Text = "";
                 CollapsedAlbumArtBrush.ImageSource = null;
                 CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
-                MediaPlayPauseBtn.Glyph = "\uE768";
-                AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
-                MediaShuffleBtn.IsChecked = false;
-                MediaShuffleBtn.GlyphForeground = GetCachedBrush(255, 148, 163, 184);
-                AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, false);
-                MediaRepeatBtn.IsChecked = false;
-                MediaRepeatBtn.GlyphForeground = GetCachedBrush(255, 148, 163, 184);
-                AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, Windows.Media.MediaPlaybackAutoRepeatMode.None);
+                if (MediaPlayPauseBtn != null)
+                {
+                    MediaPlayPauseBtn.Glyph = "\uE768";
+                    AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
+                }
+                if (MediaShuffleBtn != null)
+                {
+                    MediaShuffleBtn.IsChecked = false;
+                    MediaShuffleBtn.GlyphForeground = GetCachedBrush(255, 148, 163, 184);
+                    AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, false);
+                }
+                if (MediaRepeatBtn != null)
+                {
+                    MediaRepeatBtn.IsChecked = false;
+                    MediaRepeatBtn.GlyphForeground = GetCachedBrush(255, 148, 163, 184);
+                    AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, Windows.Media.MediaPlaybackAutoRepeatMode.None);
+                }
                 ApplyIdleMediaFallback();
                 UpdateCollapsedState();
                 SyncAudioWaveformState();
@@ -4744,8 +4938,8 @@ namespace IslandOS.UI
                 string title = info != null && !string.IsNullOrWhiteSpace(info.Title) ? info.Title : "Unknown Track";
                 string artist = info != null && !string.IsNullOrWhiteSpace(info.Artist) ? info.Artist : "Unknown Artist";
 
-                MediaTitleText.Text = title;
-                MediaArtistText.Text = artist;
+                if (MediaTitleText != null) MediaTitleText.Text = title;
+                if (MediaArtistText != null) MediaArtistText.Text = artist;
                 CollapsedTrackTitle.Text = title;
 
                 if (playbackInfo != null)
@@ -4754,35 +4948,50 @@ namespace IslandOS.UI
                     _isMediaPlaying = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                     _isMediaActive = _isMediaPlaying || status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
 
-                    MediaPlayPauseBtn.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
-                    AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, _isMediaPlaying);
+                    if (MediaPlayPauseBtn != null)
+                    {
+                        MediaPlayPauseBtn.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
+                        AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, _isMediaPlaying);
+                    }
 
-                    MediaSourceStatusText.Text = appName;
-                    MediaSourceDot.Visibility = _isMediaPlaying ? Visibility.Visible : Visibility.Collapsed;
-                    MediaSourceDot.Fill = GetCachedBrush(255, 29, 185, 84);
+                    if (MediaSourceStatusText != null) MediaSourceStatusText.Text = appName;
+                    if (MediaSourceDot != null)
+                    {
+                        MediaSourceDot.Visibility = _isMediaPlaying ? Visibility.Visible : Visibility.Collapsed;
+                        MediaSourceDot.Fill = GetCachedBrush(255, 29, 185, 84);
+                    }
 
                     bool shuffle = playbackInfo.IsShuffleActive ?? false;
-                    MediaShuffleBtn.IsChecked = shuffle;
-                    MediaShuffleBtn.GlyphForeground = shuffle
-                        ? GetCachedBrush(255, 29, 185, 84)
-                        : GetCachedBrush(255, 148, 163, 184);
-                    AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, shuffle);
+                    if (MediaShuffleBtn != null)
+                    {
+                        MediaShuffleBtn.IsChecked = shuffle;
+                        MediaShuffleBtn.GlyphForeground = shuffle
+                            ? GetCachedBrush(255, 29, 185, 84)
+                            : GetCachedBrush(255, 148, 163, 184);
+                        AutomationHelper.UpdateMediaShuffleButton(MediaShuffleBtn, shuffle);
+                    }
 
                     var repeat = playbackInfo.AutoRepeatMode ?? Windows.Media.MediaPlaybackAutoRepeatMode.None;
-                    MediaRepeatBtn.IsChecked = AccessibleStateFormatter.GetMediaRepeatToggleState((int)repeat);
-                    MediaRepeatBtn.GlyphForeground = repeat != Windows.Media.MediaPlaybackAutoRepeatMode.None
-                        ? GetCachedBrush(255, 29, 185, 84)
-                        : GetCachedBrush(255, 148, 163, 184);
-                    AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, repeat);
+                    if (MediaRepeatBtn != null)
+                    {
+                        MediaRepeatBtn.IsChecked = AccessibleStateFormatter.GetMediaRepeatToggleState((int)repeat);
+                        MediaRepeatBtn.GlyphForeground = repeat != Windows.Media.MediaPlaybackAutoRepeatMode.None
+                            ? GetCachedBrush(255, 29, 185, 84)
+                            : GetCachedBrush(255, 148, 163, 184);
+                        AutomationHelper.UpdateMediaRepeatButton(MediaRepeatBtn, repeat);
+                    }
                 }
                 else
                 {
                     _isMediaActive = false;
                     _isMediaPlaying = false;
-                    MediaPlayPauseBtn.Glyph = "\uE768";
-                    AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
-                    MediaSourceStatusText.Text = appName;
-                    MediaSourceDot.Visibility = Visibility.Collapsed;
+                    if (MediaPlayPauseBtn != null)
+                    {
+                        MediaPlayPauseBtn.Glyph = "\uE768";
+                        AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
+                    }
+                    if (MediaSourceStatusText != null) MediaSourceStatusText.Text = appName;
+                    if (MediaSourceDot != null) MediaSourceDot.Visibility = Visibility.Collapsed;
                 }
 
                 SyncAudioWaveformState();
@@ -4796,7 +5005,10 @@ namespace IslandOS.UI
 
                 UpdateCollapsedState();
 
-                if (trackKey == _loadedArtTrackKey && AlbumArtImage.Source != null)
+                bool artAlreadyLoaded = AlbumArtImage != null
+                    ? AlbumArtImage.Source != null
+                    : CollapsedAlbumArtBrush.ImageSource != null;
+                if (trackKey == _loadedArtTrackKey && artAlreadyLoaded)
                 {
                     return;
                 }
@@ -4815,8 +5027,11 @@ namespace IslandOS.UI
                     await bmp.SetSourceAsync(stream);
                     if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
 
-                    AlbumArtImage.Source = bmp;
-                    AutomationHelper.UpdateAlbumArt(AlbumArtImage, title, artist);
+                    if (AlbumArtImage != null)
+                    {
+                        AlbumArtImage.Source = bmp;
+                        AutomationHelper.UpdateAlbumArt(AlbumArtImage, title, artist);
+                    }
                     CollapsedAlbumArtBrush.ImageSource = bmp;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Visible;
                     _loadedArtTrackKey = trackKey;
@@ -4844,8 +5059,11 @@ namespace IslandOS.UI
                 else
                 {
                     _loadedArtTrackKey = "";
-                    AlbumArtImage.Source = null;
-                    AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
+                    if (AlbumArtImage != null)
+                    {
+                        AlbumArtImage.Source = null;
+                        AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
+                    }
                     CollapsedAlbumArtBrush.ImageSource = null;
                     CollapsedAlbumArtEllipse.Visibility = Visibility.Collapsed;
                 }
@@ -5043,6 +5261,10 @@ namespace IslandOS.UI
 
         private void ApplyIdleMediaFallback()
         {
+            if (MediaTitleText == null || MediaArtistText == null || MediaSourceStatusText == null || MediaSourceDot == null || AlbumArtImage == null)
+            {
+                return;
+            }
             try
             {
                 if (_mediaHistory.Count > 0)
@@ -5261,9 +5483,12 @@ namespace IslandOS.UI
                     ? targetAppOverride
                     : _preferredMusicApp;
 
-                MediaSourceStatusText.Text = app;
-                MediaSourceDot.Visibility = Visibility.Visible;
-                MediaSourceDot.Fill = GetCachedBrush(255, 56, 189, 248);
+                if (MediaSourceStatusText != null) MediaSourceStatusText.Text = app;
+                if (MediaSourceDot != null)
+                {
+                    MediaSourceDot.Visibility = Visibility.Visible;
+                    MediaSourceDot.Fill = GetCachedBrush(255, 56, 189, 248);
+                }
 
                 bool launched = false;
                 if (app == "Spotify")
@@ -5353,7 +5578,7 @@ namespace IslandOS.UI
 
         private void UpdateTimeline(GlobalSystemMediaTransportControlsSession session)
         {
-            if (session == null) return;
+            if (session == null || MediaProgressBar == null || MediaPositionText == null || MediaDurationText == null) return;
             try
             {
                 var tl = session.GetTimelineProperties();
@@ -5515,28 +5740,29 @@ namespace IslandOS.UI
 
         private void EnsureWaveBarAnimatorsInitialized()
         {
-            if (_collapsedWaveAnimators != null && _expandedWaveAnimators != null) return;
-            if (Wave1 == null || Wave2 == null || Wave3 == null || Wave4 == null ||
-                PanelWave1 == null || PanelWave2 == null || PanelWave3 == null || PanelWave4 == null)
+            if (_collapsedWaveAnimators == null &&
+                Wave1 != null && Wave2 != null && Wave3 != null && Wave4 != null)
             {
-                return;
+                _collapsedWaveAnimators = new[]
+                {
+                    CreateWaveBarAnimator(Wave1, WaveformGroup.Collapsed),
+                    CreateWaveBarAnimator(Wave2, WaveformGroup.Collapsed),
+                    CreateWaveBarAnimator(Wave3, WaveformGroup.Collapsed),
+                    CreateWaveBarAnimator(Wave4, WaveformGroup.Collapsed)
+                };
             }
 
-            _collapsedWaveAnimators = new[]
+            if (_expandedWaveAnimators == null &&
+                PanelWave1 != null && PanelWave2 != null && PanelWave3 != null && PanelWave4 != null)
             {
-                CreateWaveBarAnimator(Wave1, WaveformGroup.Collapsed),
-                CreateWaveBarAnimator(Wave2, WaveformGroup.Collapsed),
-                CreateWaveBarAnimator(Wave3, WaveformGroup.Collapsed),
-                CreateWaveBarAnimator(Wave4, WaveformGroup.Collapsed)
-            };
-
-            _expandedWaveAnimators = new[]
-            {
-                CreateWaveBarAnimator(PanelWave1, WaveformGroup.Expanded),
-                CreateWaveBarAnimator(PanelWave2, WaveformGroup.Expanded),
-                CreateWaveBarAnimator(PanelWave3, WaveformGroup.Expanded),
-                CreateWaveBarAnimator(PanelWave4, WaveformGroup.Expanded)
-            };
+                _expandedWaveAnimators = new[]
+                {
+                    CreateWaveBarAnimator(PanelWave1, WaveformGroup.Expanded),
+                    CreateWaveBarAnimator(PanelWave2, WaveformGroup.Expanded),
+                    CreateWaveBarAnimator(PanelWave3, WaveformGroup.Expanded),
+                    CreateWaveBarAnimator(PanelWave4, WaveformGroup.Expanded)
+                };
+            }
         }
 
         private WaveBarAnimator CreateWaveBarAnimator(ScaleTransform target, WaveformGroup group)
@@ -5555,7 +5781,8 @@ namespace IslandOS.UI
             }
 
             EnsureWaveBarAnimatorsInitialized();
-            if (_collapsedWaveAnimators == null || _expandedWaveAnimators == null)
+            if ((targetGroup == WaveformGroup.Collapsed && _collapsedWaveAnimators == null) ||
+                (targetGroup == WaveformGroup.Expanded && _expandedWaveAnimators == null))
             {
                 return;
             }
@@ -5972,6 +6199,7 @@ namespace IslandOS.UI
 
         private void RefreshTasksEmptyState()
         {
+            if (TasksEmptyStateText == null || TasksListView == null) return;
             TasksEmptyStateText.Visibility = _tasksList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             TasksListView.Visibility = _tasksList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -6920,6 +7148,7 @@ namespace IslandOS.UI
 
         private async void RefreshCalendarUI()
         {
+            if (CalendarPanel == null || CalendarDateText == null) return;
             CalendarDateText.Text = _selectedCalendarDate.ToString("dddd, d MMMM").ToUpperInvariant();
 
             var dayEvents = new List<CalendarEventItem>();
@@ -6979,8 +7208,8 @@ namespace IslandOS.UI
             _calendarList.Clear();
             foreach (var item in dayEvents) _calendarList.Add(item);
 
-            CalendarEmptyStateText.Visibility = _calendarList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            CalendarListView.Visibility = _calendarList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (CalendarEmptyStateText != null) CalendarEmptyStateText.Visibility = _calendarList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (CalendarListView != null) CalendarListView.Visibility = _calendarList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
             if (_isCalendarGridView)
             {
@@ -7621,6 +7850,7 @@ namespace IslandOS.UI
 
         private void UpdatePomodoroDotsUI()
         {
+            if (PomoDot0 == null || PomoDot1 == null || PomoDot2 == null || PomoDot3 == null) return;
             Border[] dots = { PomoDot0, PomoDot1, PomoDot2, PomoDot3 };
             for (int i = 0; i < dots.Length; i++)
             {
@@ -7753,8 +7983,8 @@ namespace IslandOS.UI
 
         private void UpdateShelfHeaderAndSize(bool recalculateSize = true)
         {
-            ShelfStatusText.Text = _shelfController.StatusText;
-            ClearShelfBtn.Visibility = _shelfController.FileCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (ShelfStatusText != null) ShelfStatusText.Text = _shelfController.StatusText;
+            if (ClearShelfBtn != null) ClearShelfBtn.Visibility = _shelfController.FileCount > 0 ? Visibility.Visible : Visibility.Collapsed;
 
             if (recalculateSize && _isExpanded && _activeTab == "Shelf")
             {
@@ -10653,9 +10883,10 @@ namespace IslandOS.UI
 
         private void SetVoiceTranscript(string text)
         {
+            _lastVoiceTranscript = text ?? "";
             if (VoiceTranscriptText == null) return;
-            VoiceTranscriptText.Text = text ?? "";
-            VoiceTranscriptText.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+            VoiceTranscriptText.Text = _lastVoiceTranscript;
+            VoiceTranscriptText.Visibility = string.IsNullOrWhiteSpace(_lastVoiceTranscript) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private async void VoiceAssistantCommandBox_KeyDown(object sender, KeyRoutedEventArgs e)
