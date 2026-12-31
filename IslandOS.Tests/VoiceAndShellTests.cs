@@ -257,11 +257,15 @@ namespace IslandOS.Tests
             string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml")).Replace("\r\n", "\n");
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
-            // Collapsed rectangular pill (8px radius) & DWM compact HWND mode
+            // Collapsed rectangular pill (8px radius) & GPU-composited transparent canvas
+            Assert.Contains("x:Name=\"RootLayout\"\n          Background=\"Transparent\"", xaml);
             Assert.Contains("x:Name=\"RootBorder\"\n                Width=\"138\"\n                Height=\"42\"\n                Background=\"#000000\"\n                BorderBrush=\"Transparent\"\n                BorderThickness=\"0\"\n                CornerRadius=\"8\"", xaml);
             Assert.Contains("CornerRadius=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\">", xaml);
-            Assert.Contains("ApplyCompactCollapsedHwndIfSettled()", codeBehind);
-            Assert.Contains("EnsureCanvasHwndMode()", codeBehind);
+            Assert.Contains("TransparentDirectCompositionBackdrop", codeBehind);
+            Assert.Contains("CreateRoundedRectangleGeometry()", codeBehind);
+            Assert.Contains("CreateGeometricClip(", codeBehind);
+            Assert.DoesNotContain("CreateRoundRectRgn", codeBehind);
+            Assert.DoesNotContain("SetWindowRgn", codeBehind);
 
             // More modules opens on hover
             Assert.Contains("PointerEntered=\"MoreTabsButton_PointerEntered\"", xaml);

@@ -8,10 +8,10 @@
     xmlns:controls="using:IslandOS.UI.Controls"
     Title="IslandOS">
 
-    <!-- The window is a fixed-size transparent canvas clipped by a window region.
-         Only the GDI clip region updates per frame during spring transitions (no per-frame XAML layout or window resize). -->
+    <!-- The window is a fixed-size GPU-composited transparent canvas clipped by a CompositionGeometricClip.
+         Only the GPU rounded-rectangle clip updates per frame during spring transitions (no per-frame XAML layout, GDI region rebuild, or window resize). -->
     <Grid x:Name="RootLayout"
-          Background="#000000"
+          Background="Transparent"
           PointerEntered="Island_PointerEntered"
           PointerExited="Island_PointerExited"
           PreviewKeyDown="RootLayout_PreviewKeyDown"
