@@ -284,6 +284,7 @@ namespace IslandOS.UI
 
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
+        private FormValidationPresenter _formValidationPresenter;
         private bool _isExpanded = false;
         private bool _isHidden = false;
         private bool _expandOnClick = true;
@@ -569,6 +570,7 @@ namespace IslandOS.UI
             {
                 this.InitializeComponent();
                 InitializeCachedBrushes();
+                _formValidationPresenter = new FormValidationPresenter(() => RecalculateTargetSize());
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 this.Closed += MainWindow_Closed;
@@ -3194,6 +3196,8 @@ namespace IslandOS.UI
 
         private void SelectTabUI(string tag)
         {
+            _formValidationPresenter?.ClearAll();
+
             MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
             SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
             DataGuardPanel.Visibility = tag == "DataGuard" ? Visibility.Visible : Visibility.Collapsed;
@@ -5816,29 +5820,28 @@ namespace IslandOS.UI
             DateTime dt = DateTime.Today.Add(TaskTimePicker.Time);
             _pendingTaskTime = dt.ToString("h:mm tt");
             TaskTimeToggleBtn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
+            _formValidationPresenter?.ClearError(TasksFormErrorText);
         }
 
         private void AddTask_Click(object sender, RoutedEventArgs e)
         {
-            string raw = TaskInputBox.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(raw)) return;
+            ValidationResult validation = FormInputValidator.ValidateTaskInput(
+                TaskInputBox.Text,
+                _pendingTaskTime,
+                out string cleanTitle,
+                out string dueTime);
 
-            string dueTime = _pendingTaskTime;
-            string cleanTitle = raw;
-
-            if (string.IsNullOrEmpty(dueTime))
+            if (!validation.IsValid)
             {
-                var match = Regex.Match(raw, @"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b", RegexOptions.IgnoreCase);
-                if (match.Success && DateTime.TryParse(match.Groups[1].Value, out DateTime parsedTime))
-                {
-                    dueTime = parsedTime.ToString("h:mm tt");
-                    cleanTitle = raw.Remove(match.Index, match.Length).Trim();
-                }
+                _formValidationPresenter?.ShowError(TasksFormErrorText, validation, TaskInputBox, moveFocus: true);
+                return;
             }
+
+            _formValidationPresenter?.ClearError(TasksFormErrorText);
 
             _tasksList.Insert(0, new TaskItem
             {
-                Title = string.IsNullOrWhiteSpace(cleanTitle) ? raw : cleanTitle,
+                Title = cleanTitle,
                 DueTimeText = dueTime,
                 CreatedAt = DateTime.Now,
                 IsCompleted = false
@@ -5854,7 +5857,16 @@ namespace IslandOS.UI
 
         private void TaskInputBox_KeyDown(object sender, KeyRoutedEventArgs e)
         {
-            if (e.Key == VirtualKey.Enter) AddTask_Click(null, null);
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                AddTask_Click(null, null);
+            }
+        }
+
+        private void TaskInputBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            _formValidationPresenter?.ClearError(TasksFormErrorText);
         }
 
         private void DeleteTask_Click(object sender, RoutedEventArgs e)
@@ -6802,9 +6814,31 @@ namespace IslandOS.UI
 
         private void AddCalendarEvent_Click(object sender, RoutedEventArgs e)
         {
-            string rawTitle = CalendarEventTitleBox.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(rawTitle)) return;
+            ValidationResult titleValidation = FormInputValidator.ValidateCalendarTitle(CalendarEventTitleBox.Text);
+            if (!titleValidation.IsValid)
+            {
+                _formValidationPresenter?.ShowError(
+                    CalendarFormErrorText,
+                    titleValidation,
+                    CalendarEventTitleBox,
+                    moveFocus: true);
+                return;
+            }
 
+            ValidationResult timeValidation = FormInputValidator.ValidateCalendarTime(CalendarEventTimeBox.Text);
+            if (!timeValidation.IsValid)
+            {
+                _formValidationPresenter?.ShowError(
+                    CalendarFormErrorText,
+                    timeValidation,
+                    CalendarEventTimeBox,
+                    moveFocus: true);
+                return;
+            }
+
+            _formValidationPresenter?.ClearError(CalendarFormErrorText);
+
+            string rawTitle = titleValidation.NormalizedValue;
             string url = ExtractUrl(rawTitle);
             string cleanTitle = rawTitle;
             if (!string.IsNullOrEmpty(url) && rawTitle.Length > url.Length)
@@ -6812,11 +6846,7 @@ namespace IslandOS.UI
                 cleanTitle = rawTitle.Replace(url, "").Trim();
             }
 
-            string timeStr = CalendarEventTimeBox.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(timeStr))
-            {
-                timeStr = DateTime.Now.ToString("HH:mm");
-            }
+            string timeStr = timeValidation.NormalizedValue;
 
             _allCalendarEvents.Add(new PersistedCalendarEvent
             {
@@ -6835,7 +6865,16 @@ namespace IslandOS.UI
 
         private void CalendarEventInput_KeyDown(object sender, KeyRoutedEventArgs e)
         {
-            if (e.Key == VirtualKey.Enter) AddCalendarEvent_Click(null, null);
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                AddCalendarEvent_Click(null, null);
+            }
+        }
+
+        private void CalendarEventInput_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            _formValidationPresenter?.ClearError(CalendarFormErrorText);
         }
 
         private void DeleteCalendarEvent_Click(object sender, RoutedEventArgs e)
@@ -6850,14 +6889,49 @@ namespace IslandOS.UI
 
         private async void JoinMeeting_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button b && b.Tag is string url &&
-                CalendarMeetingHelper.TryParseAllowedMeetingUri(url, out Uri uri))
+            string url = (sender as Button)?.Tag as string;
+            ValidationResult urlValidation = FormInputValidator.ValidateMeetingUrl(url);
+            if (!urlValidation.IsValid || !CalendarMeetingHelper.TryParseAllowedMeetingUri(urlValidation.NormalizedValue, out Uri uri))
             {
-                try
+                _formValidationPresenter?.ShowError(
+                    CalendarFormErrorText,
+                    urlValidation.IsValid
+                        ? ValidationResult.Failure(
+                            "Meeting link",
+                            "Meeting link is not a valid https:// URL.",
+                            "Check that the URL starts with https:// and try again.")
+                        : urlValidation,
+                    targetControl: sender as Control,
+                    moveFocus: false);
+                return;
+            }
+
+            _formValidationPresenter?.ClearError(CalendarFormErrorText);
+            try
+            {
+                bool launched = await Launcher.LaunchUriAsync(uri);
+                if (!launched)
                 {
-                    await Launcher.LaunchUriAsync(uri);
+                    _formValidationPresenter?.ShowError(
+                        CalendarFormErrorText,
+                        ValidationResult.Failure(
+                            "Meeting link",
+                            "Could not open the meeting link.",
+                            "Check that the https:// URL is valid and a browser is available."),
+                        targetControl: sender as Control,
+                        moveFocus: false);
                 }
-                catch { }
+            }
+            catch
+            {
+                _formValidationPresenter?.ShowError(
+                    CalendarFormErrorText,
+                    ValidationResult.Failure(
+                        "Meeting link",
+                        "Could not open the meeting link.",
+                        "Check that the https:// URL is valid and try again."),
+                    targetControl: sender as Control,
+                    moveFocus: false);
             }
         }
 
@@ -7163,7 +7237,9 @@ namespace IslandOS.UI
                 btn.Foreground = selected ? accentText : GetCachedBrush(255, 203, 213, 225);
             }
 
-            if (CustomFocusMinutesBox != null && CustomFocusMinutesBox.FocusState == FocusState.Unfocused)
+            if (CustomFocusMinutesBox != null
+                && CustomFocusMinutesBox.FocusState == FocusState.Unfocused
+                && !(_formValidationPresenter?.HasError(PomodoroFormErrorText) ?? false))
             {
                 CustomFocusMinutesBox.Text = activeMins.ToString();
             }
@@ -7181,6 +7257,7 @@ namespace IslandOS.UI
             _timeRemaining = clamped * 60;
             _currentPhaseTotalSeconds = _timeRemaining;
 
+            _formValidationPresenter?.ClearError(PomodoroFormErrorText);
             if (CustomFocusMinutesBox != null) CustomFocusMinutesBox.Text = clamped.ToString();
             SaveSettings();
             SyncFocusCountdownVisuals();
@@ -7200,6 +7277,7 @@ namespace IslandOS.UI
                 _isBreakPhase = toBreak;
                 _timeRemaining = GetActivePhaseMinutes() * 60;
                 _currentPhaseTotalSeconds = _timeRemaining;
+                _formValidationPresenter?.ClearError(PomodoroFormErrorText);
                 if (CustomFocusMinutesBox != null) CustomFocusMinutesBox.Text = GetActivePhaseMinutes().ToString();
                 SyncFocusCountdownVisuals();
                 UpdateCollapsedState();
@@ -7232,29 +7310,46 @@ namespace IslandOS.UI
             }
         }
 
-        private void ApplyCustomFocusBoxInput()
+        private void ApplyCustomFocusBoxInput(bool moveFocusOnError = true)
         {
-            if (int.TryParse(CustomFocusMinutesBox.Text?.Trim(), out int mins))
+            int maxMinutes = _isBreakPhase ? 60 : FormInputValidator.DefaultMaxPomodoroMinutes;
+            ValidationResult validation = FormInputValidator.ValidatePomodoroMinutes(
+                CustomFocusMinutesBox.Text,
+                FormInputValidator.DefaultMinPomodoroMinutes,
+                maxMinutes,
+                fallbackMinutes: GetActivePhaseMinutes());
+
+            if (!validation.IsValid)
             {
-                SetCustomPhaseMinutes(mins, _isBreakPhase);
+                _formValidationPresenter?.ShowError(
+                    PomodoroFormErrorText,
+                    validation,
+                    CustomFocusMinutesBox,
+                    moveFocus: moveFocusOnError);
+                return;
             }
-            else
-            {
-                CustomFocusMinutesBox.Text = GetActivePhaseMinutes().ToString();
-            }
+
+            _formValidationPresenter?.ClearError(PomodoroFormErrorText);
+            SetCustomPhaseMinutes(int.Parse(validation.NormalizedValue, System.Globalization.CultureInfo.InvariantCulture), _isBreakPhase);
         }
 
         private void CustomFocusMinutesBox_KeyDown(object sender, KeyRoutedEventArgs e)
         {
             if (e.Key == VirtualKey.Enter)
             {
-                ApplyCustomFocusBoxInput();
+                e.Handled = true;
+                ApplyCustomFocusBoxInput(moveFocusOnError: true);
             }
         }
 
         private void CustomFocusMinutesBox_LostFocus(object sender, RoutedEventArgs e)
         {
-            ApplyCustomFocusBoxInput();
+            ApplyCustomFocusBoxInput(moveFocusOnError: false);
+        }
+
+        private void CustomFocusMinutesBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            _formValidationPresenter?.ClearError(PomodoroFormErrorText);
         }
 
         private void StartTimer_Click(object sender, RoutedEventArgs e)
