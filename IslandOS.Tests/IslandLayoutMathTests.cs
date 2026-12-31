@@ -1,3 +1,7 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Xml.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -202,6 +206,254 @@ namespace IslandOS.Tests
 
             Assert.True(grown);
             Assert.Equal(280, newTarget);
+        }
+
+        [Fact]
+        public void ComputeBadgeRailWidth_SumsVisibleBadgesAndInterBadgeSpacing()
+        {
+            Assert.Equal(0, IslandLayoutMath.ComputeBadgeRailWidth(CollapsedStatusBadgesState.None));
+
+            var single = new CollapsedStatusBadgesState(
+                ShowRamBadge: true,
+                ShowDataGuardBadge: false,
+                ShowVoicePromptBadge: false,
+                ShowUpdateBadge: false,
+                ShowPomodoroBadge: false,
+                ShowTaskBadge: false);
+            Assert.Equal(IslandLayoutMath.RamBadgeWidthDip, IslandLayoutMath.ComputeBadgeRailWidth(single));
+
+            var allSix = new CollapsedStatusBadgesState(
+                ShowRamBadge: true,
+                ShowDataGuardBadge: true,
+                ShowVoicePromptBadge: true,
+                ShowUpdateBadge: true,
+                ShowPomodoroBadge: true,
+                ShowTaskBadge: true);
+            double expectedAllSix =
+                IslandLayoutMath.RamBadgeWidthDip
+                + IslandLayoutMath.DataGuardBadgeWidthDip
+                + IslandLayoutMath.VoicePromptBadgeWidthDip
+                + IslandLayoutMath.UpdateBadgeWidthDip
+                + IslandLayoutMath.PomodoroBadgeWidthDip
+                + IslandLayoutMath.TaskBadgeWidthDip
+                + (5 * IslandLayoutMath.BadgeRailItemSpacingDip);
+
+            Assert.Equal(6, allSix.VisibleCount);
+            Assert.Equal(expectedAllSix, IslandLayoutMath.ComputeBadgeRailWidth(allSix));
+        }
+
+        [Fact]
+        public void ComputeCollapsedDefaultWidth_FitsThreeToSixBadgesWithoutClippingWithinCanvas()
+        {
+            // Idle (0 badges) keeps the 142 DIP baseline.
+            Assert.Equal(
+                IslandLayoutMath.MinCollapsedDefaultWidthDip,
+                IslandLayoutMath.ComputeCollapsedDefaultWidth(CollapsedStatusBadgesState.None));
+
+            // 3 wide badges (RAM + Update + Pomodoro) exceed the old 318px cap so badges are not clipped.
+            var threeWide = new CollapsedStatusBadgesState(
+                ShowRamBadge: true,
+                ShowDataGuardBadge: false,
+                ShowVoicePromptBadge: false,
+                ShowUpdateBadge: true,
+                ShowPomodoroBadge: true,
+                ShowTaskBadge: false);
+            double threeWideWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(threeWide);
+            double threeWideRequired =
+                IslandLayoutMath.CollapsedHorizontalPaddingDip
+                + IslandLayoutMath.CollapsedIdlePrimaryWidthDip
+                + IslandLayoutMath.PrimaryToBadgeRailSpacingDip
+                + IslandLayoutMath.ComputeBadgeRailWidth(threeWide);
+
+            Assert.True(threeWideWidth > 318);
+            Assert.Equal(threeWideRequired, threeWideWidth);
+            Assert.True(threeWideWidth <= IslandLayoutMath.DefaultCanvasLogicalWidth);
+
+            // All 6 badges fit without clipping and stay within the 580 DIP canvas.
+            var allSix = new CollapsedStatusBadgesState(true, true, true, true, true, true);
+            double allSixWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(allSix);
+            double allSixRequired =
+                IslandLayoutMath.CollapsedHorizontalPaddingDip
+                + IslandLayoutMath.CollapsedIdlePrimaryWidthDip
+                + IslandLayoutMath.PrimaryToBadgeRailSpacingDip
+                + IslandLayoutMath.ComputeBadgeRailWidth(allSix);
+
+            Assert.Equal(allSixRequired, allSixWidth);
+            Assert.True(allSixWidth <= IslandLayoutMath.DefaultCanvasLogicalWidth);
+        }
+
+        [Fact]
+        public void ComputeCollapsedMediaLayout_PreservesBaselineAndExpandsForBadgesWithTitleCompaction()
+        {
+            // Baseline media without badges.
+            var mediaOnlyNoTitle = IslandLayoutMath.ComputeCollapsedMediaLayout(false, CollapsedStatusBadgesState.None);
+            Assert.Equal(IslandLayoutMath.MinCollapsedMediaNoTitleWidthDip, mediaOnlyNoTitle.TargetWidthDip);
+            Assert.Equal(IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip, mediaOnlyNoTitle.TrackTitleMaxWidthDip);
+
+            var mediaOnlyWithTitle = IslandLayoutMath.ComputeCollapsedMediaLayout(true, CollapsedStatusBadgesState.None);
+            Assert.Equal(IslandLayoutMath.MinCollapsedMediaWithTitleWidthDip, mediaOnlyWithTitle.TargetWidthDip);
+            Assert.Equal(IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip, mediaOnlyWithTitle.TrackTitleMaxWidthDip);
+
+            // Media + Pomodoro timer badge keeps full track title width and widens to fit both.
+            var pomodoroOnly = new CollapsedStatusBadgesState(false, false, false, false, ShowPomodoroBadge: true, false);
+            var mediaWithPomodoro = IslandLayoutMath.ComputeCollapsedMediaLayout(true, pomodoroOnly);
+            Assert.Equal(IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip, mediaWithPomodoro.TrackTitleMaxWidthDip);
+            Assert.True(mediaWithPomodoro.TargetWidthDip > mediaOnlyWithTitle.TargetWidthDip);
+            Assert.True(mediaWithPomodoro.TargetWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
+
+            // Media + 2 badges compacts track title max width below default 110 DIPs.
+            var twoBadges = new CollapsedStatusBadgesState(true, false, false, false, true, false);
+            var mediaWithTwo = IslandLayoutMath.ComputeCollapsedMediaLayout(true, twoBadges);
+            Assert.True(mediaWithTwo.TrackTitleMaxWidthDip < IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip);
+            Assert.True(mediaWithTwo.TrackTitleMaxWidthDip >= IslandLayoutMath.MinMediaTrackTitleMaxWidthDip);
+            Assert.True(mediaWithTwo.TargetWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
+
+            // Media + all 6 badges fits every badge and compacted title inside 580 DIPs.
+            var allSix = new CollapsedStatusBadgesState(true, true, true, true, true, true);
+            var mediaWithAllSix = IslandLayoutMath.ComputeCollapsedMediaLayout(true, allSix);
+            double expectedTotal =
+                IslandLayoutMath.CollapsedHorizontalPaddingDip
+                + IslandLayoutMath.CollapsedMediaChromeWidthDip
+                + mediaWithAllSix.TrackTitleMaxWidthDip
+                + IslandLayoutMath.PrimaryToBadgeRailSpacingDip
+                + IslandLayoutMath.ComputeBadgeRailWidth(allSix);
+
+            Assert.Equal(expectedTotal, mediaWithAllSix.TargetWidthDip);
+            Assert.True(mediaWithAllSix.TargetWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
+
+            // Tighter canvas bound forces additional title compaction so total width never exceeds canvasLogicalW.
+            var tightMedia = IslandLayoutMath.ComputeCollapsedMediaLayout(true, allSix, canvasLogicalW: 460);
+            Assert.True(tightMedia.TargetWidthDip <= 460);
+            Assert.True(tightMedia.TrackTitleMaxWidthDip < mediaWithAllSix.TrackTitleMaxWidthDip);
+        }
+
+        [Fact]
+        public void ShouldUseCollapsedTopLine_ReturnsTrueOnlyWhenTopEdgeLineIsIdle()
+        {
+            Assert.True(IslandLayoutMath.ShouldUseCollapsedTopLine(
+                isTopEdgeLineStyle: true,
+                isExpanded: false,
+                isNotificationShowing: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                isBatteryAlertActive: false,
+                isTimerRunning: false,
+                isHighRamWarningActive: false,
+                isDataGuardActive: false,
+                isUpdateReadyToInstall: false,
+                isMediaPlaying: false));
+
+            // FloatingPill mode never activates TopEdgeLine.
+            Assert.False(IslandLayoutMath.ShouldUseCollapsedTopLine(
+                isTopEdgeLineStyle: false,
+                isExpanded: false,
+                isNotificationShowing: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                isBatteryAlertActive: false,
+                isTimerRunning: false,
+                isHighRamWarningActive: false,
+                isDataGuardActive: false,
+                isUpdateReadyToInstall: false,
+                isMediaPlaying: false));
+        }
+
+        [Theory]
+        [InlineData(true, false, false, false, false, false, false, false, false, false, false, false)] // Expanded
+        [InlineData(false, true, false, false, false, false, false, false, false, false, false, false)] // Notification
+        [InlineData(false, false, true, false, false, false, false, false, false, false, false, false)] // Recording
+        [InlineData(false, false, false, true, false, false, false, false, false, false, false, false)] // Voice listening
+        [InlineData(false, false, false, false, true, false, false, false, false, false, false, false)] // OSD HUD
+        [InlineData(false, false, false, false, false, true, false, false, false, false, false, false)] // Device alert
+        [InlineData(false, false, false, false, false, false, true, false, false, false, false, false)] // Battery alert
+        [InlineData(false, false, false, false, false, false, false, true, false, false, false, false)] // Timer running
+        [InlineData(false, false, false, false, false, false, false, false, true, false, false, false)] // High RAM warning
+        [InlineData(false, false, false, false, false, false, false, false, false, true, false, false)] // Data Guard active
+        [InlineData(false, false, false, false, false, false, false, false, false, false, true, false)] // Update ready
+        [InlineData(false, false, false, false, false, false, false, false, false, false, false, true)] // Media playing
+        public void ShouldUseCollapsedTopLine_PromotesToPill_WhenAnyUrgentBadgeMediaOrOverlayIsActive(
+            bool isExpanded,
+            bool isNotificationShowing,
+            bool isRecordingActive,
+            bool isVoiceListeningActive,
+            bool isOsdHudActive,
+            bool isDeviceAlertActive,
+            bool isBatteryAlertActive,
+            bool isTimerRunning,
+            bool isHighRamWarningActive,
+            bool isDataGuardActive,
+            bool isUpdateReadyToInstall,
+            bool isMediaPlaying)
+        {
+            Assert.False(IslandLayoutMath.ShouldUseCollapsedTopLine(
+                isTopEdgeLineStyle: true,
+                isExpanded,
+                isNotificationShowing,
+                isRecordingActive,
+                isVoiceListeningActive,
+                isOsdHudActive,
+                isDeviceAlertActive,
+                isBatteryAlertActive,
+                isTimerRunning,
+                isHighRamWarningActive,
+                isDataGuardActive,
+                isUpdateReadyToInstall,
+                isMediaPlaying));
+        }
+
+        [Fact]
+        public void MainWindowXaml_DecouplesPersistentBadgesIntoSharedCollapsedStatusBadgeRail()
+        {
+            string repoRoot = FindRepoRoot();
+            XDocument doc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+            XElement collapsedContent = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "CollapsedContent");
+            XElement defaultState = collapsedContent.Descendants().First(e => e.Attribute(x + "Name")?.Value == "CollapsedDefaultState");
+            XElement badgeRail = collapsedContent.Descendants().First(e => e.Attribute(x + "Name")?.Value == "CollapsedStatusBadgeRail");
+
+            string[] expectedBadges =
+            {
+                "CollapsedRamIndicator",
+                "CollapsedDataGuardIndicator",
+                "CollapsedVoicePromptBtn",
+                "CollapsedUpdateIndicator",
+                "CollapsedPomodoroIndicator",
+                "CollapsedTaskIndicator"
+            };
+
+            foreach (string badgeName in expectedBadges)
+            {
+                Assert.Contains(badgeRail.Elements(), e => e.Attribute(x + "Name")?.Value == badgeName);
+                Assert.DoesNotContain(defaultState.Descendants(), e => e.Attribute(x + "Name")?.Value == badgeName);
+            }
+
+            // CollapsedExpandButton must precede the badge rail in CollapsedContent so interactive badge buttons retain hit-test/focus precedence.
+            var orderedNames = collapsedContent.Descendants()
+                .Select(e => e.Attribute(x + "Name")?.Value)
+                .Where(n => n != null)
+                .ToList();
+            int expandIdx = orderedNames.IndexOf("CollapsedExpandButton");
+            int railIdx = orderedNames.IndexOf("CollapsedStatusBadgeRail");
+            Assert.True(expandIdx >= 0 && railIdx > expandIdx);
+        }
+
+        private static string FindRepoRoot()
+        {
+            DirectoryInfo dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "IslandOS.UI", "MainWindow.xaml")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+            throw new DirectoryNotFoundException("Could not locate IslandOS repository root.");
         }
 
         [Fact]

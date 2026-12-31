@@ -1,0 +1,85 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ========================================================================
+         WCAG 2.2 SC 1.4.11 High-Contrast Dark Mode Tokens (all >= 3.0:1 against
+         #000000 shell, #0C0D10/#14161A cards, #111317 inputs, #14110B Pomodoro,
+         and #181A1F/#1E2026/#222429/#24262C dark button surfaces).
+         ======================================================================== -->
+
+    <!-- Keyboard focus indicator tokens (21:1 vs #000000) -->
+    <SolidColorBrush x:Key="IslandFocusPrimaryBrush" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="IslandFocusSecondaryBrush" Color="#FF000000" />
+
+    <!-- Text input tokens (4.75:1 - 9.80:1) -->
+    <SolidColorBrush x:Key="IslandInputBackgroundBrush" Color="#FF111317" />
+    <SolidColorBrush x:Key="IslandInputBorderBrush" Color="#FF7A8394" />
+    <SolidColorBrush x:Key="IslandInputBorderPointerOverBrush" Color="#FF94A3B8" />
+    <SolidColorBrush x:Key="IslandInputBorderFocusedBrush" Color="#FF38BDF8" />
+    <SolidColorBrush x:Key="IslandInputForegroundBrush" Color="#FFF4F4F6" />
+
+    <!-- Override WinUI TextBox border theme resources without rewriting ControlTemplates -->
+    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#FF7A8394" />
+    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#FF94A3B8" />
+    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF38BDF8" />
+
+    <!-- Control & card border tokens (3.81:1 - 8.27:1) -->
+    <SolidColorBrush x:Key="IslandControlBorderBrush" Color="#FF788090" />
+    <SolidColorBrush x:Key="IslandControlBorderActiveBrush" Color="#FF9CA3AF" />
+    <SolidColorBrush x:Key="IslandCardBorderBrush" Color="#FF6E7687" />
+
+    <!-- Progress track & slider track background token (3.75:1 - 4.34:1) -->
+    <SolidColorBrush x:Key="IslandTrackBackgroundBrush" Color="#FF6B7280" />
+
+    <!-- Pomodoro incomplete session ring token (6.55:1 - 7.60:1) -->
+    <SolidColorBrush x:Key="IslandPomodoroSessionRingBrush" Color="#FFD98A16" />
+
+    <!-- Unselected navigation tab tokens (3.97:1 - 4.60:1) -->
+    <SolidColorBrush x:Key="IslandUnselectedTabBackgroundBrush" Color="#FF14161A" />
+    <SolidColorBrush x:Key="IslandUnselectedTabBorderBrush" Color="#FF6E7687" />
+
+    <!-- Semantic accent border tokens (5.47:1 - 11.62:1) -->
+    <SolidColorBrush x:Key="IslandAccentEmeraldBorderBrush" Color="#FF2DD482" />
+    <SolidColorBrush x:Key="IslandAccentTealBorderBrush" Color="#FF2DD4BF" />
+    <SolidColorBrush x:Key="IslandAccentCyanBorderBrush" Color="#FF22D3EE" />
+    <SolidColorBrush x:Key="IslandAccentSkyBorderBrush" Color="#FF38BDF8" />
+    <SolidColorBrush x:Key="IslandAccentAmberBorderBrush" Color="#FFF59E0B" />
+    <SolidColorBrush x:Key="IslandAccentRedBorderBrush" Color="#FFF87171" />
+    <SolidColorBrush x:Key="IslandAccentPinkBorderBrush" Color="#FFF472B6" />
+
+    <!-- Reusable high-contrast dark TextBox style (WCAG 2.2 G209 + G195) -->
+    <Style x:Key="IslandHighContrastTextBoxStyle" TargetType="TextBox">
+        <Setter Property="Background" Value="{StaticResource IslandInputBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource IslandInputBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{StaticResource IslandInputForegroundBrush}" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource IslandFocusPrimaryBrush}" />
+        <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource IslandFocusSecondaryBrush}" />
+        <Setter Property="FocusVisualPrimaryThickness" Value="2" />
+        <Setter Property="FocusVisualSecondaryThickness" Value="1" />
+        <Setter Property="FocusVisualMargin" Value="-2" />
+    </Style>
+
+    <!-- Reusable high-contrast progress bar track style -->
+    <Style x:Key="IslandProgressBarTrackStyle" TargetType="ProgressBar">
+        <Setter Property="Background" Value="{StaticResource IslandTrackBackgroundBrush}" />
+    </Style>
+
+    <!-- Reusable high-contrast progress ring track style -->
+    <Style x:Key="IslandProgressRingTrackStyle" TargetType="ProgressRing">
+        <Setter Property="Background" Value="{StaticResource IslandTrackBackgroundBrush}" />
+    </Style>
+
+    <!-- Reusable high-contrast Pomodoro incomplete session ring style (WCAG 2.2 G207) -->
+    <Style x:Key="IslandPomodoroSessionRingStyle" TargetType="Border">
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Width" Value="14" />
+        <Setter Property="Height" Value="14" />
+        <Setter Property="BorderBrush" Value="{StaticResource IslandPomodoroSessionRingBrush}" />
+        <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+
+</ResourceDictionary>

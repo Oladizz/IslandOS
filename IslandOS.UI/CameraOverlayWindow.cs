@@ -88,6 +88,20 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
 
+        [DllImport("comctl32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass, IntPtr dwRefData);
+
+        [DllImport("comctl32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, uint uIdSubclass);
+
+        [DllImport("comctl32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+        private delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT
         {
@@ -106,6 +120,9 @@ namespace IslandOS.UI
         private const int WS_VISIBLE = 0x10000000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_APPWINDOW = 0x00040000;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const uint WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 3;
 
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOSIZE = 0x0001;
@@ -123,6 +140,8 @@ namespace IslandOS.UI
         private Window _window;
         private AppWindow _appWindow;
         private IntPtr _hwnd;
+        private SubclassProc _subclassProc;
+        private bool _isSubclassed;
         private MediaCapture _mediaCapture;
         private MediaSource _mediaSource;
         private MediaPlayer _mediaPlayer;
@@ -233,6 +252,9 @@ namespace IslandOS.UI
                 }
                 _appWindow.IsShownInSwitchers = false;
 
+                _subclassProc = new SubclassProc(CameraWindowProc);
+                _isSubclassed = SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
+
                 StripDwmOuterFrame();
 
                 double dpiScale = GetDpiScale();
@@ -249,9 +271,9 @@ namespace IslandOS.UI
                     physSize));
 
                 ApplyCircularClipRegion(physSize);
-                _window.Activate();
+                _appWindow.Show(false);
 
-                // Re-apply after Activate so Windows 11 DWM cannot restore a square border/frame.
+                // Re-apply after Show so Windows 11 DWM cannot restore a square border/frame or clear WS_EX_NOACTIVATE.
                 StripDwmOuterFrame();
                 ApplyCircularClipRegion(physSize);
 
@@ -281,23 +303,33 @@ namespace IslandOS.UI
             return 1.0;
         }
 
+        private IntPtr CameraWindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData)
+        {
+            if (uMsg == WM_MOUSEACTIVATE)
+            {
+                return (IntPtr)MA_NOACTIVATE;
+            }
+
+            return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+        }
+
         private void StripDwmOuterFrame()
         {
             if (_hwnd == IntPtr.Zero) return;
             try
             {
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                int cleanExStyle = (exStyle | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW;
+                if (exStyle != cleanExStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_EXSTYLE, cleanExStyle);
+                }
+
                 int style = GetWindowLong(_hwnd, GWL_STYLE);
                 int cleanStyle = (style & ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU)) | WS_POPUP | WS_VISIBLE;
                 if (style != cleanStyle)
                 {
                     SetWindowLong(_hwnd, GWL_STYLE, cleanStyle);
-                }
-
-                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                int cleanExStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
-                if (exStyle != cleanExStyle)
-                {
-                    SetWindowLong(_hwnd, GWL_EXSTYLE, cleanExStyle);
                 }
 
                 int cornerPref = DWMWCP_DONOTROUND;
@@ -395,6 +427,16 @@ namespace IslandOS.UI
             {
                 _mediaCapture?.Dispose();
                 _mediaCapture = null;
+            }
+            catch { }
+
+            try
+            {
+                if (_isSubclassed && _hwnd != IntPtr.Zero && _subclassProc != null)
+                {
+                    RemoveWindowSubclass(_hwnd, _subclassProc, 1);
+                    _isSubclassed = false;
+                }
             }
             catch { }
 
