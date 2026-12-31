@@ -148,10 +148,17 @@ namespace IslandOS.UI
         public const double TaskBadgeWidthDip = 46;
         public const double MeetingBadgeWidthDip = 58;
 
+        public const double ExpandedTabLogicalWidthDip = 516;
+        public const double DefaultPillCornerRadiusDip = 8;
         public const double ExpandedHeightPaddingDip = 4;
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
+
+        public static double GetExpandedTabLogicalWidth(string activeTab)
+        {
+            return ExpandedTabLogicalWidthDip;
+        }
 
         public const double BaseHoverMarginDip = 16.0;
         public const double BaseDragThresholdDip = 3.0;

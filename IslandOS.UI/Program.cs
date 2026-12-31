@@ -10,9 +10,9 @@ namespace IslandOS.UI
 {
     public static class Program
     {
-        internal const string SingleInstanceMutexName = @"Local\IslandOS_SingleInstance_Mutex_v1";
-        internal const string StartupFlag = "--startup";
-        internal const string SmokeTestFlag = "--smoke-test";
+        internal const string SingleInstanceMutexName = AppLaunchPolicy.SingleInstanceMutexName;
+        internal const string StartupFlag = AppLaunchPolicy.StartupFlag;
+        internal const string SmokeTestFlag = AppLaunchPolicy.SmokeTestFlag;
         private static readonly SingleInstanceLock _singleInstanceLock = new SingleInstanceLock(SingleInstanceMutexName);
         internal static bool IsAutoStartupLaunch { get; private set; }
         internal static bool IsSmokeTest { get; private set; }
@@ -77,8 +77,8 @@ namespace IslandOS.UI
         [STAThread]
         static void Main(string[] args)
         {
-            if (args != null && args.Length > 0 &&
-                string.Equals(args[0], DataGuardPipeProtocol.HelperFlag, StringComparison.Ordinal))
+            var dispatchPlan = AppLaunchPolicy.ResolveStartupRoute(args);
+            if (dispatchPlan.Route == StartupRouteKind.DataGuardHelper)
             {
                 int exitCode;
                 try
@@ -94,18 +94,15 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (args != null && args.Length >= 2 &&
-                (string.Equals(args[0], ScreenRecorderCommandParser.CliFlag, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(args[0], ScreenRecorderCommandParser.LegacyCliFlag, StringComparison.OrdinalIgnoreCase)))
+            if (dispatchPlan.Route == StartupRouteKind.RecorderCliCommand)
             {
-                string cmdText = string.Join(" ", args, 1, args.Length - 1);
-                var result = ScreenRecorderController.SendCliCommandAsync(cmdText).GetAwaiter().GetResult();
+                var result = ScreenRecorderController.SendCliCommandAsync(dispatchPlan.CliCommandText).GetAwaiter().GetResult();
                 try { Console.WriteLine(result.Response); } catch { }
                 Environment.ExitCode = result.Ok ? 0 : 1;
                 return;
             }
 
-            var launchOptions = AppLaunchPolicy.ParseLaunchOptions(args);
+            var launchOptions = dispatchPlan.LaunchOptions;
             IsAutoStartupLaunch = launchOptions.IsAutoStartup;
             IsSmokeTest = launchOptions.IsSmokeTest;
 
@@ -113,68 +110,61 @@ namespace IslandOS.UI
             string logDir = Path.Combine(appData, "IslandOS");
             string logFile = Path.Combine(logDir, "islandos.log");
 
-            bool isPostUpdateRelaunch = AppUpdatePolicy.HasPostUpdateRelaunchArg(args);
+            int uiExitCode = AppLaunchPolicy.ExecuteNormalLaunchLifecycle(
+                launchOptions,
+                dispatchPlan.IsPostUpdateRelaunch,
+                tryAcquireSingleInstanceLock: waitForRelaunch => TryAcquireSingleInstanceLock(waitForRelaunch),
+                onSingleInstanceLockFailed: () =>
+                {
+                    if (IsSmokeTest)
+                    {
+                        AppendLogEntry(logDir, logFile, $"[{DateTime.Now}] FATAL ERROR:\nCould not acquire single-instance mutex during --smoke-test.\n");
+                    }
+                },
+                tryApplyPendingUpdateOnLaunch: () => AppUpdateService.TryApplyPendingUpdateOnLaunch(),
+                onStartingUi: () =>
+                {
+                    string startupMessage = IsSmokeTest
+                        ? $"[{DateTime.Now}] IslandOS starting (--smoke-test)...\n"
+                        : $"[{DateTime.Now}] IslandOS starting...\n";
 
-            if (!TryAcquireSingleInstanceLock(waitForRelaunch: isPostUpdateRelaunch))
+                    if (IsSmokeTest)
+                    {
+                        AppendLogEntry(logDir, logFile, startupMessage);
+                    }
+                    else
+                    {
+                        _ = Task.Run(() => AppendLogEntry(logDir, logFile, startupMessage));
+                    }
+                },
+                verifyNativeCoreLoaded: VerifyNativeCoreLoaded,
+                runUiApplication: () =>
+                {
+                    WinRT.ComWrappersSupport.InitializeComWrappers();
+
+                    Application.Start((p) =>
+                    {
+                        var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
+                        SynchronizationContext.SetSynchronizationContext(context);
+                        new App();
+                    });
+                },
+                hasSmokeTestFailed: () => SmokeTestFailed,
+                onFatalException: ex =>
+                {
+                    string error = $"[{DateTime.Now}] FATAL ERROR:\n{ex.ToString()}\n";
+                    AppendLogEntry(logDir, logFile, error);
+
+                    if (!IsSmokeTest)
+                    {
+                        MessageBox(IntPtr.Zero, $"IslandOS encountered an error:\n\n{ex.Message}\n\nFull log saved to:\n{logFile}", "IslandOS Error", 0x10);
+                    }
+                },
+                releaseSingleInstanceLock: ReleaseSingleInstanceLock);
+
+            if (uiExitCode != 0 || IsSmokeTest)
             {
-                if (IsSmokeTest)
-                {
-                    AppendLogEntry(logDir, logFile, $"[{DateTime.Now}] FATAL ERROR:\nCould not acquire single-instance mutex during --smoke-test.\n");
-                    Environment.ExitCode = 1;
-                }
-                return;
-            }
-
-            try
-            {
-                if (!IsSmokeTest && AppUpdateService.TryApplyPendingUpdateOnLaunch())
-                {
-                    ReleaseSingleInstanceLock();
-                    return;
-                }
-
-                string startupMessage = IsSmokeTest
-                    ? $"[{DateTime.Now}] IslandOS starting (--smoke-test)...\n"
-                    : $"[{DateTime.Now}] IslandOS starting...\n";
-
-                if (IsSmokeTest)
-                {
-                    AppendLogEntry(logDir, logFile, startupMessage);
-                    VerifyNativeCoreLoaded();
-                }
-                else
-                {
-                    _ = Task.Run(() => AppendLogEntry(logDir, logFile, startupMessage));
-                }
-
-                WinRT.ComWrappersSupport.InitializeComWrappers();
-
-                Application.Start((p) =>
-                {
-                    var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
-                    SynchronizationContext.SetSynchronizationContext(context);
-                    new App();
-                });
-
-                if (IsSmokeTest)
-                {
-                    Environment.ExitCode = SmokeTestFailed ? 1 : 0;
-                }
-            }
-            catch (Exception ex)
-            {
-                Environment.ExitCode = 1;
-                string error = $"[{DateTime.Now}] FATAL ERROR:\n{ex.ToString()}\n";
-                AppendLogEntry(logDir, logFile, error);
-
-                if (!IsSmokeTest)
-                {
-                    MessageBox(IntPtr.Zero, $"IslandOS encountered an error:\n\n{ex.Message}\n\nFull log saved to:\n{logFile}", "IslandOS Error", 0x10);
-                }
-            }
-            finally
-            {
-                ReleaseSingleInstanceLock();
+                Environment.ExitCode = uiExitCode;
             }
         }
     }

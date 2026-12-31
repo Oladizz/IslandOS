@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Linq;
+using System.Xml.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -9,19 +11,6 @@ namespace IslandOS.Tests
 {
     public sealed class VoiceAndShellTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Theory]
         [InlineData("open chrome", VoiceIntentKind.OpenApp, "chrome")]
@@ -161,56 +150,76 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowXaml_MatchesIconOnlyGuardTopLineVoiceDropdownAndCaptionsContract()
         {
-            string xamlPath = Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml");
-            string xaml = File.ReadAllText(xamlPath);
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
             // Guard collapsed pill indicator is icon-only (no text label inside CollapsedDataGuardIndicator)
-            Assert.Contains("x:Name=\"CollapsedDataGuardIndicator\"", xaml);
-            Assert.DoesNotContain("x:Name=\"CollapsedDataGuardText\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "CollapsedDataGuardIndicator");
+            RepoTestHelper.AssertXNameAbsent(doc, "CollapsedDataGuardText");
 
             // 3-option Voice trigger dropdown
-            Assert.Contains("x:Name=\"VoiceTriggerModeCombo\"", xaml);
-            Assert.Contains("Tag=\"HotkeyOnly\"", xaml);
-            Assert.Contains("Tag=\"SmartPillPrompt\"", xaml);
-            Assert.Contains("Tag=\"AutoListenOnFocus\"", xaml);
+            XElement triggerCombo = RepoTestHelper.RequireByXName(doc, "VoiceTriggerModeCombo", "ComboBox");
+            var tags = triggerCombo.Descendants()
+                .Select(e => RepoTestHelper.GetAttributeValue(e, "Tag"))
+                .Where(v => !string.IsNullOrEmpty(v))
+                .ToList();
+            Assert.Contains("HotkeyOnly", tags);
+            Assert.Contains("SmartPillPrompt", tags);
+            Assert.Contains("AutoListenOnFocus", tags);
 
             // Video captions CC buttons on both recording pill and panel
-            Assert.Contains("x:Name=\"RecPillCcBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordOptCcBtn\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "RecPillCcBtn");
+            RepoTestHelper.RequireByXName(doc, "RecordOptCcBtn");
 
             // Adaptive Top Edge Line & Focus Mode minimal icons
-            Assert.Contains("x:Name=\"CollapsedTopLine\"", xaml);
-            Assert.Contains("x:Name=\"ShellStyleLineBtn\"", xaml);
-            Assert.Contains("x:Name=\"FocusUiModeToggle\"", xaml);
-            Assert.Contains("x:Name=\"MoreTabsButton\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "CollapsedTopLine");
+            RepoTestHelper.RequireByXName(doc, "ShellStyleLineBtn");
+            RepoTestHelper.RequireByXName(doc, "FocusUiModeToggle");
+            RepoTestHelper.RequireByXName(doc, "MoreTabsButton");
         }
 
         [Fact]
         public void MainWindowUi_EnforcesUnifiedWidthIconFirstControlsAndCleanCopy()
         {
-            string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
-            // Unified expanded tab width across all 11 tabs
-            Assert.Contains("double logicalW = 516;", codeBehind);
+            // Unified expanded tab width across all 11 tabs (compiled production math)
+            Assert.Equal(516, IslandLayoutMath.ExpandedTabLogicalWidthDip);
+            string[] allTabs =
+            {
+                "Media", "Calendar", "Tasks", "Clipboard", "Shelf",
+                "Pomodoro", "System", "Settings", "DataGuard", "Record", "Voice"
+            };
+            foreach (string tab in allTabs)
+            {
+                Assert.Equal(516, IslandLayoutMath.GetExpandedTabLogicalWidth(tab));
+            }
 
             // Manual recorder command bar removed; search & voice command bars collapsed behind icon triggers
-            Assert.DoesNotContain("x:Name=\"RecordCommandBox\"", xaml);
-            Assert.Contains("x:Name=\"ClipboardSearchContainer\" Grid.Column=\"0\" Visibility=\"Collapsed\"", xaml);
-            Assert.Contains("x:Name=\"DataGuardSearchContainer\" Visibility=\"Collapsed\"", xaml);
-            Assert.Contains("x:Name=\"VoiceCommandContainer\" Visibility=\"Collapsed\"", xaml);
+            RepoTestHelper.AssertXNameAbsent(doc, "RecordCommandBox");
+
+            XElement clipboardSearch = RepoTestHelper.RequireByXName(doc, "ClipboardSearchContainer", "Grid");
+            RepoTestHelper.AssertAttributeEquals(clipboardSearch, "Grid.Column", "0");
+            RepoTestHelper.AssertAttributeEquals(clipboardSearch, "Visibility", "Collapsed");
+
+            XElement dataGuardSearch = RepoTestHelper.RequireByXName(doc, "DataGuardSearchContainer", "Grid");
+            RepoTestHelper.AssertAttributeEquals(dataGuardSearch, "Visibility", "Collapsed");
+
+            XElement voiceCommand = RepoTestHelper.RequireByXName(doc, "VoiceCommandContainer", "Grid");
+            RepoTestHelper.AssertAttributeEquals(voiceCommand, "Visibility", "Collapsed");
 
             // Circular CPU/RAM gauges preserved
-            Assert.Contains("<ProgressRing x:Name=\"SysCpuBar\"", xaml);
-            Assert.Contains("<ProgressRing x:Name=\"SysRamBar\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "SysCpuBar", "ProgressRing");
+            RepoTestHelper.RequireByXName(doc, "SysRamBar", "ProgressRing");
 
-            // Obvious redundant copy removed
-            Assert.DoesNotContain("\"Mic On\"", xaml);
-            Assert.DoesNotContain("\"Cam Off\"", xaml);
-            Assert.DoesNotContain("Click Play to launch", xaml);
-            Assert.DoesNotContain("RECENTLY PLAYED", xaml);
-            Assert.DoesNotContain("Drop / Add", xaml);
+            // Obvious redundant copy removed from XAML element attributes/text
+            var allCopyValues = doc.Descendants()
+                .SelectMany(e => e.Attributes().Select(a => a.Value).Append(e.Value))
+                .ToList();
+            Assert.DoesNotContain(allCopyValues, v => string.Equals(v, "Mic On", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => string.Equals(v, "Cam Off", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => v.Contains("Click Play to launch", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => v.Contains("RECENTLY PLAYED", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => v.Contains("Drop / Add", StringComparison.Ordinal));
         }
 
         [Theory]
@@ -291,48 +300,89 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowXaml_AppliesLolaUnwrappedLayoutFocusRingTaskPlaceholderHoverMoreAndRectPill()
         {
-            string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml")).Replace("\r\n", "\n");
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
             // Collapsed rectangular pill (8px radius) & GPU-composited transparent canvas
-            Assert.Contains("x:Name=\"RootLayout\"\n          Background=\"Transparent\"", xaml);
-            Assert.Contains("x:Name=\"RootBorder\"\n                Width=\"138\"\n                Height=\"42\"\n                Background=\"#000000\"\n                BorderBrush=\"Transparent\"\n                BorderThickness=\"0\"\n                CornerRadius=\"8\"", xaml);
-            Assert.Contains("CornerRadius=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\">", xaml);
-            Assert.Contains("TransparentDirectCompositionBackdrop", codeBehind);
-            Assert.Contains("CreateRoundedRectangleGeometry()", codeBehind);
-            Assert.Contains("CreateGeometricClip(", codeBehind);
-            Assert.DoesNotContain("CreateRoundRectRgn", codeBehind);
-            Assert.DoesNotContain("SetWindowRgn", codeBehind);
+            XElement rootLayout = RepoTestHelper.RequireByXName(doc, "RootLayout", "Grid");
+            RepoTestHelper.AssertAttributeEquals(rootLayout, "Background", "Transparent");
+
+            XElement rootBorder = RepoTestHelper.RequireByXName(doc, "RootBorder", "Border");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Width", "138");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Background", "#000000");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderBrush", "Transparent");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "0");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "8");
+
+            XElement rootGrid = RepoTestHelper.RequireByXName(doc, "RootGrid", "Grid");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "8");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "HorizontalAlignment", "Center");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "VerticalAlignment", "Top");
+
+            // GPU pill clip math matches the 8px rectangular pill geometry
+            Assert.Equal(8, IslandLayoutMath.DefaultPillCornerRadiusDip);
+            var clip = IslandLayoutMath.ComputePillClipBounds(138, 42, IslandLayoutMath.DefaultPillCornerRadiusDip);
+            Assert.Equal(138f, clip.WidthDip);
+            Assert.Equal(42f, clip.HeightDip);
+            Assert.Equal(8f, clip.CornerRadiusDip);
 
             // More modules opens on hover
-            Assert.Contains("PointerEntered=\"MoreTabsButton_PointerEntered\"", xaml);
-            Assert.Contains("x:Name=\"MoreTabsFlyout\"", xaml);
+            XElement moreTabsBtn = RepoTestHelper.RequireByXName(doc, "MoreTabsButton");
+            RepoTestHelper.AssertAttributeEquals(moreTabsBtn, "PointerEntered", "MoreTabsButton_PointerEntered");
+            RepoTestHelper.RequireByXName(doc, "MoreTabsFlyout");
 
             // Task input placeholder
-            Assert.Contains("PlaceholderText=\"Add a task here\"", xaml);
+            Assert.Contains(doc.Descendants(), e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "PlaceholderText"), "Add a task here", StringComparison.Ordinal));
 
             // Upgraded Focus countdown ring & mode switch
-            Assert.Contains("x:Name=\"FocusProgressRing\"", xaml);
-            Assert.Contains("x:Name=\"FocusModeBtn\"", xaml);
-            Assert.Contains("x:Name=\"BreakModeBtn\"", xaml);
-            Assert.Contains("x:Name=\"TimerEtaText\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "FocusProgressRing");
+            RepoTestHelper.RequireByXName(doc, "FocusModeBtn");
+            RepoTestHelper.RequireByXName(doc, "BreakModeBtn");
+            RepoTestHelper.RequireByXName(doc, "TimerEtaText");
 
             // Lola panel: renamed, NC button, friendly trigger copy, live meter directly under Lola header
-            Assert.Contains("Text=\"Lola\"", xaml);
-            Assert.DoesNotContain("Voice &amp; Assistant", xaml);
-            Assert.DoesNotContain("Typing Trigger", xaml);
-            Assert.Contains("Text=\"Voice typing\"", xaml);
-            Assert.Contains("Content=\"Show mic when typing\"", xaml);
-            Assert.Contains("Content=\"Listen automatically when typing\"", xaml);
-            Assert.Contains("x:Name=\"VoiceNoiseCancelBtn\"", xaml);
-            Assert.Contains("Content=\"Ask Lola\"", xaml);
+            XElement lolaTitle = doc.Descendants().FirstOrDefault(e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Text"), "Lola", StringComparison.Ordinal) &&
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Foreground"), "#F4F4F6", StringComparison.Ordinal));
+            Assert.True(lolaTitle != null, "Expected Lola header TextBlock with Text=\"Lola\" and Foreground=\"#F4F4F6\".");
 
-            int lolaTitleIdx = xaml.IndexOf("Text=\"Lola\" Foreground=\"#F4F4F6\"", StringComparison.Ordinal);
-            int meterIdx = xaml.IndexOf("x:Name=\"VoiceLiveMeterBar\"", StringComparison.Ordinal);
-            int triggerIdx = xaml.IndexOf("x:Name=\"VoiceTriggerModeCombo\"", StringComparison.Ordinal);
-            Assert.True(lolaTitleIdx > 0 && meterIdx > lolaTitleIdx && triggerIdx > meterIdx,
+            XElement meter = RepoTestHelper.RequireByXName(doc, "VoiceLiveMeterBar");
+            XElement trigger = RepoTestHelper.RequireByXName(doc, "VoiceTriggerModeCombo");
+            RepoTestHelper.RequireByXName(doc, "VoiceNoiseCancelBtn");
+
+            Assert.True(
+                RepoTestHelper.IsBeforeInDocumentOrder(doc, lolaTitle, meter) &&
+                RepoTestHelper.IsBeforeInDocumentOrder(doc, meter, trigger),
                 "VoiceLiveMeterBar must appear directly underneath the Lola header and above the trigger dropdown.");
+
+            var attrValues = doc.Descendants().SelectMany(e => e.Attributes().Select(a => a.Value)).ToList();
+            Assert.DoesNotContain(attrValues, v => v.Contains("Voice & Assistant", StringComparison.Ordinal));
+            Assert.DoesNotContain(attrValues, v => v.Contains("Typing Trigger", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Voice typing", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Show mic when typing", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Listen automatically when typing", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Ask Lola", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void XDocumentQueries_SurviveCrlfLineEndingsAndReorderedAttributes()
+        {
+            string crlfReorderedXaml =
+                "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\r\n" +
+                "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\r\n" +
+                "  <Grid Background=\"Transparent\" x:Name=\"RootLayout\">\r\n" +
+                "    <Border CornerRadius=\"8\" BorderThickness=\"0\" BorderBrush=\"Transparent\"\r\n" +
+                "            Background=\"#000000\" Height=\"42\" Width=\"138\" x:Name=\"RootBorder\" />\r\n" +
+                "  </Grid>\r\n" +
+                "</Window>\r\n";
+
+            XDocument doc = RepoTestHelper.ParseXml(crlfReorderedXaml);
+            XElement rootBorder = RepoTestHelper.RequireByXName(doc, "RootBorder", "Border");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Width", "138");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Background", "#000000");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "8");
         }
 
         private sealed class FakeTinyAsrNativeBridge : ITinyAsrNativeBridge

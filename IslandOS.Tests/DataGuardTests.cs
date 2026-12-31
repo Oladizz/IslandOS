@@ -14,19 +14,6 @@ namespace IslandOS.Tests
 {
     public sealed class DataGuardTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         private sealed class SingleByteReadStream : Stream
         {
@@ -649,33 +636,19 @@ namespace IslandOS.Tests
         [Fact]
         public void DataGuard_IsWiredInProgramAndMainWindow()
         {
-            string root = GetRepoRoot();
-            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
-            string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            // Startup routing dispatches --data-guard-helper before Application.Start.
+            Assert.Equal("--data-guard-helper", DataGuardPipeProtocol.HelperFlag);
+            var helperDispatch = AppLaunchPolicy.ResolveStartupRoute(new[] { DataGuardPipeProtocol.HelperFlag, "--pipe", "test" });
+            Assert.Equal(StartupRouteKind.DataGuardHelper, helperDispatch.Route);
 
-            int helperCheckIndex = programCs.IndexOf("DataGuardPipeProtocol.HelperFlag", StringComparison.Ordinal);
-            if (helperCheckIndex < 0)
-            {
-                helperCheckIndex = programCs.IndexOf("--data-guard-helper", StringComparison.Ordinal);
-            }
-            int appStartIndex = programCs.IndexOf("Application.Start", StringComparison.Ordinal);
+            var normalDispatch = AppLaunchPolicy.ResolveStartupRoute(new[] { "--startup" });
+            Assert.Equal(StartupRouteKind.NormalUi, normalDispatch.Route);
 
-            Assert.True(helperCheckIndex >= 0, "Program.cs must check for --data-guard-helper / DataGuardPipeProtocol.HelperFlag.");
-            Assert.True(appStartIndex > helperCheckIndex, "Helper flag check in Program.cs must run before Application.Start.");
-            Assert.Contains("DataGuardHelperHost.RunAsync", programCs);
-
-            Assert.Contains("DataGuardTab", mainWindowXaml);
-            Assert.Contains("DataGuardPanel", mainWindowXaml);
-            Assert.Contains("CollapsedDataGuardIndicator", mainWindowXaml);
-
-            Assert.Contains("DataGuardController", mainWindowCs);
-            Assert.Contains("DataGuardTab", mainWindowCs);
-            Assert.Contains("DataGuardPanel", mainWindowCs);
-            Assert.Contains("CollapsedDataGuardIndicator", mainWindowCs);
-            Assert.True(
-                Regex.IsMatch(mainWindowCs, @"_dataGuardController\??\.Dispose\(\)"),
-                "MainWindow.xaml.cs must dispose _dataGuardController.");
+            // Required Data Guard XAML elements exist.
+            var mainWindowXaml = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
+            RepoTestHelper.RequireByXName(mainWindowXaml, "DataGuardTab");
+            RepoTestHelper.RequireByXName(mainWindowXaml, "DataGuardPanel");
+            RepoTestHelper.RequireByXName(mainWindowXaml, "CollapsedDataGuardIndicator");
         }
 
         [Fact]
@@ -1460,16 +1433,46 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void MainWindow_DataGuardPersistenceRoutesThroughAsyncJsonStore()
+        public async Task MainWindow_DataGuardPersistenceRoutesThroughAsyncJsonStore()
         {
-            string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_DataGuardAsyncStore_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string storePath = Path.Combine(tempDir, "dataguard.json");
+                using var jsonStore = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromSeconds(10));
+                var store = new DataGuardStore(storePath, jsonStore);
 
-            Assert.Contains("new DataGuardStore(storePath, _jsonStore)", mainWindowCs);
-            Assert.Contains("LoadDataGuardSettingsAsync()", mainWindowCs);
-            Assert.Contains("_dataGuardSettingsModifiedByUser", mainWindowCs);
-            Assert.Contains("_dataGuardStore.ScheduleSave(_dataGuardSettings)", mainWindowCs);
-            Assert.DoesNotContain("_dataGuardStore.Save(", mainWindowCs);
+                var settings = new DataGuardSettings
+                {
+                    AutoAllowEssentials = false,
+                    AllowedApps = new List<DataGuardSavedApp>
+                    {
+                        new DataGuardSavedApp
+                        {
+                            DisplayName = "Browser",
+                            ExecutablePath = @"C:\Program Files\Browser\browser.exe",
+                            IsAllowed = true
+                        }
+                    }
+                };
+                store.ScheduleSave(settings);
+
+                // Debounced save stays pending until flushed via AsyncJsonStore.
+                await jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+                Assert.True(File.Exists(storePath));
+
+                var loaded = await store.LoadAsync();
+                Assert.False(loaded.AutoAllowEssentials);
+                Assert.Single(loaded.AllowedApps);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
         }
 
         [Fact]
@@ -1506,42 +1509,32 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void DataGuardShutdown_SourceCheck_IsNonBlockingOnCallerThread()
+        public async Task DataGuardShutdown_SourceCheck_IsNonBlockingOnCallerThread()
         {
-            string root = GetRepoRoot();
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            // DataGuardController.Dispose returns immediately without blocking the caller thread.
+            using var controller = new DataGuardController();
+            Stopwatch sw = Stopwatch.StartNew();
+            controller.Dispose();
+            sw.Stop();
+            Assert.True(sw.ElapsedMilliseconds < 100, $"DataGuardController.Dispose blocked for {sw.ElapsedMilliseconds} ms.");
 
-            Assert.DoesNotContain("StopHelperSynchronously", controllerCs);
-            Assert.DoesNotContain(".GetAwaiter().GetResult()", controllerCs);
+            // App exit sequence awaits async Data Guard shutdown before cleaning up hardware monitors and exiting.
+            var steps = new List<string>();
+            await ShellLifecycleCoordinator.ExecuteAppExitSequenceAsync(
+                shutdownDataGuardAsync: async () =>
+                {
+                    await Task.Yield();
+                    steps.Add("shutdown-dataguard");
+                },
+                cleanupHardwareMonitors: () => steps.Add("cleanup-monitors"),
+                flushAndDisposeResourcesAsync: () =>
+                {
+                    steps.Add("flush-resources");
+                    return Task.CompletedTask;
+                },
+                exitApplication: () => steps.Add("exit-app"));
 
-            Match disposeMatch = Regex.Match(
-                controllerCs,
-                @"public void Dispose\(\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
-                RegexOptions.Multiline);
-            Assert.True(disposeMatch.Success, "Could not locate DataGuardController.Dispose() method.");
-
-            string disposeBody = disposeMatch.Groups["body"].Value;
-            Assert.DoesNotContain("_gate.Wait(StopTimeout)", disposeBody);
-            Assert.DoesNotContain("WaitForExit(", disposeBody);
-            Assert.Contains("_gate.Wait(0)", disposeBody);
-
-            Match exitClickMatch = Regex.Match(
-                mainWindowCs,
-                @"private (?:async )?void ExitApp_Click\([^\)]*\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
-                RegexOptions.Multiline);
-            Assert.True(exitClickMatch.Success, "Could not locate ExitApp_Click in MainWindow.xaml.cs.");
-
-            string exitClickBody = exitClickMatch.Groups["body"].Value;
-            int asyncShutdownIndex = exitClickBody.IndexOf("ShutdownDataGuardBeforeExitAsync", StringComparison.Ordinal);
-            if (asyncShutdownIndex < 0)
-            {
-                asyncShutdownIndex = exitClickBody.IndexOf("DisableAsync", StringComparison.Ordinal);
-            }
-            int cleanupIndex = exitClickBody.IndexOf("CleanupHardwareMonitors()", StringComparison.Ordinal);
-            Assert.True(asyncShutdownIndex >= 0, "ExitApp_Click must await async Data Guard shutdown.");
-            Assert.True(cleanupIndex > asyncShutdownIndex, "ExitApp_Click must await async Data Guard shutdown before CleanupHardwareMonitors().");
-            Assert.Contains("DisableAsync()", mainWindowCs);
+            Assert.Equal(new[] { "shutdown-dataguard", "cleanup-monitors", "flush-resources", "exit-app" }, steps);
         }
 
         [Fact]

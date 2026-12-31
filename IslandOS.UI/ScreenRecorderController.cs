@@ -188,6 +188,13 @@ namespace IslandOS.UI
 
         internal static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(6);
 
+        internal const PipeOptions CommandPipeServerOptions =
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly;
+        internal const PipeOptions CommandPipeClientOptions =
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+        internal const TokenImpersonationLevel CommandPipeClientImpersonationLevel =
+            TokenImpersonationLevel.Identification;
+
         private readonly object _lock = new object();
         private readonly Func<int> _isNativeRecording;
         private readonly Func<string> _getNativeLastError;
@@ -889,7 +896,7 @@ namespace IslandOS.UI
                         PipeDirection.InOut,
                         maxNumberOfServerInstances: 1,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly,
+                        CommandPipeServerOptions,
                         inBufferSize: 4096,
                         outBufferSize: 4096);
                 }
@@ -1009,8 +1016,8 @@ namespace IslandOS.UI
                     ".",
                     pipeName,
                     PipeDirection.InOut,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                    TokenImpersonationLevel.Identification);
+                    CommandPipeClientOptions,
+                    CommandPipeClientImpersonationLevel);
                 await client.ConnectAsync(timeoutMs).ConfigureAwait(false);
 
                 using var writer = new StreamWriter(client, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };

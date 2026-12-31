@@ -262,7 +262,8 @@ namespace IslandOS.UI
         private bool _mouseRawInputRegistered = false;
         private bool _isCapsLockMonitoringActive = false;
         private bool _capsLockEventSubscribed = false;
-        private bool _hardwareMonitorsDisposed = false;
+        private readonly HardwareMonitorLifecycleController _hardwareMonitorLifecycle = new HardwareMonitorLifecycleController();
+        private bool _hardwareMonitorsDisposed => _hardwareMonitorLifecycle.IsDisposed;
         private EventHandler<object> _batteryStatusChangedHandler;
         private EventHandler<object> _batteryChargeChangedHandler;
         private Windows.Networking.Connectivity.NetworkStatusChangedEventHandler _networkStatusChangedHandler;
@@ -271,7 +272,7 @@ namespace IslandOS.UI
         private readonly Dictionary<uint, SolidColorBrush> _brushCache = new Dictionary<uint, SolidColorBrush>();
         private readonly Dictionary<uint, LinearGradientBrush> _gradientBrushCache = new Dictionary<uint, LinearGradientBrush>();
         private readonly Dictionary<uint, LinearGradientBrush> _bevelBorderBrushCache = new Dictionary<uint, LinearGradientBrush>();
-        private bool _expandedTreeStyled = false;
+        private readonly DeferredExpandedStyleGate _expandedStyleGate = new DeferredExpandedStyleGate();
         private bool _deferredStartupStarted = false;
         private bool _mediaHistoryUiDirty = false;
         private int _mediaHistoryRenderGeneration = 0;
@@ -2490,11 +2491,11 @@ namespace IslandOS.UI
         {
             if (_isExpanded)
             {
-                double logicalW = 516;
+                double logicalW = IslandLayoutMath.GetExpandedTabLogicalWidth(_activeTab);
 
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
-                _targetRadius = 8;
+                _targetRadius = IslandLayoutMath.DefaultPillCornerRadiusDip;
             }
             else if (_isNotificationShowing)
             {
@@ -3441,14 +3442,13 @@ namespace IslandOS.UI
 
         private void EnsureExpandedTreeStyled()
         {
-            if (_expandedTreeStyled) return;
-            _expandedTreeStyled = true;
-            _tabPanelCoordinator.EnsureTopNavStyled(() => ApplyDepthAndNoiseToTree(TopNav));
+            _expandedStyleGate.EnsureStyled(() =>
+                _tabPanelCoordinator.EnsureTopNavStyled(() => ApplyDepthAndNoiseToTree(TopNav)));
         }
 
         private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
         {
-            if (_isRecordingActive)
+            if (!RecordingInteractionPolicy.CanExpandIsland(_isRecordingActive))
             {
                 HandleRecordingPillActivation(activationSource);
                 return;
@@ -3645,7 +3645,12 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _cursorOutsideStartTick = 0;
-            if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive && !_isRecordingActive)
+            if (RecordingInteractionPolicy.CanExpandOnHover(
+                    _expandOnClick,
+                    _isExpanded,
+                    _isDraggingWindow,
+                    _isOsdHudActive,
+                    _isRecordingActive))
             {
                 ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
             }
@@ -3980,11 +3985,11 @@ namespace IslandOS.UI
                 _isExiting = true;
                 EndHotkeyCapture(demoteFocus: false);
                 _hotkeyManager.UnregisterAll();
-                await ShutdownDataGuardBeforeExitAsync();
-                await CleanupHardwareMonitorsAsync();
-                CleanupHardwareMonitors();
-                await FlushAndDisposeShutdownResourcesAsync();
-                Application.Current.Exit();
+                await ShellLifecycleCoordinator.ExecuteAppExitSequenceAsync(
+                    shutdownDataGuardAsync: ShutdownDataGuardBeforeExitAsync,
+                    cleanupHardwareMonitors: CleanupHardwareMonitors,
+                    flushAndDisposeResourcesAsync: FlushAndDisposeShutdownResourcesAsync,
+                    exitApplication: () => Application.Current.Exit());
             });
         }
 
@@ -6567,8 +6572,7 @@ namespace IslandOS.UI
 
         private (DataGuardController DataGuard, ScreenRecorderController Recorder) CleanupHardwareMonitorsUiOnly()
         {
-            if (_hardwareMonitorsDisposed) return (null, null);
-            _hardwareMonitorsDisposed = true;
+            if (!_hardwareMonitorLifecycle.TryBeginDispose()) return (null, null);
 
             DataGuardController dataGuardToDispose = null;
             ScreenRecorderController recorderToDispose = null;
@@ -10975,7 +10979,10 @@ namespace IslandOS.UI
             }
             else if (ok && !string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
             {
-                bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;
+                bool generateCaptions = RecordingInteractionPolicy.ShouldGenerateCaptionsAfterStop(
+                    _recorderController.State.HadCaptionAudioThisSession,
+                    hasOutputFile: true,
+                    unexpectedNativeError: null);
                 if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(outputPath);
                 if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
                 if (RecordStatusText != null) RecordStatusText.Text = generateCaptions
@@ -13613,7 +13620,7 @@ namespace IslandOS.UI
                     return;
                 }
 
-                if (_isRecordingActive)
+                if (!RecordingInteractionPolicy.CanInstallUpdateNow(_isRecordingActive))
                 {
                     if (UpdateStatusText != null)
                     {
@@ -13626,33 +13633,31 @@ namespace IslandOS.UI
                 _isLaunchingUpdate = true;
                 if (InstallUpdateBtn != null) InstallUpdateBtn.IsEnabled = false;
 
-                try
-                {
-                    await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
-                }
-                catch { }
+                string launchErr = "";
+                bool launched = await ShellLifecycleCoordinator.ExecuteUpdateInstallSequenceAsync(
+                    flushJsonStoreAsync: () => _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3)),
+                    releaseSingleInstanceLock: Program.ReleaseSingleInstanceLock,
+                    tryLaunchPendingUpdate: () => _appUpdateService.TryLaunchPendingUpdateNow(out launchErr),
+                    shutdownAndExitAsync: async () =>
+                    {
+                        _isExiting = true;
+                        if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                        await ShellLifecycleCoordinator.ExecuteAppExitSequenceAsync(
+                            shutdownDataGuardAsync: ShutdownDataGuardBeforeExitAsync,
+                            cleanupHardwareMonitors: CleanupHardwareMonitors,
+                            flushAndDisposeResourcesAsync: FlushAndDisposeShutdownResourcesAsync,
+                            exitApplication: () => Application.Current.Exit());
+                    },
+                    reacquireSingleInstanceLock: () => Program.TryAcquireSingleInstanceLock());
 
-                Program.ReleaseSingleInstanceLock();
-
-                if (_appUpdateService.TryLaunchPendingUpdateNow(out string err))
-                {
-                    _isExiting = true;
-                    EndHotkeyCapture(demoteFocus: false);
-                    _hotkeyManager.UnregisterAll();
-                    await ShutdownDataGuardBeforeExitAsync();
-                    await CleanupHardwareMonitorsAsync();
-                    await FlushAndDisposeShutdownResourcesAsync();
-                    Application.Current.Exit();
-                }
-                else
+                if (!launched)
                 {
                     _isLaunchingUpdate = false;
-                    Program.TryAcquireSingleInstanceLock();
                     ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
                     if (InstallUpdateBtn != null) InstallUpdateBtn.IsEnabled = true;
-                    if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+                    if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(launchErr))
                     {
-                        UpdateStatusText.Text = err;
+                        UpdateStatusText.Text = launchErr;
                     }
                 }
             });
@@ -13764,11 +13769,12 @@ namespace IslandOS.UI
                 int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), monitor.Y, monitor.Y + Math.Max(1, monitor.Height) - 1);
 
                 Span<(byte R, byte G, byte B)> samples = stackalloc (byte R, byte G, byte B)[3];
-                Span<int> xs = stackalloc int[3] { centerX - spread, centerX, centerX + spread };
+                Span<int> xs = stackalloc int[3];
+                TopLineContrastDebouncePolicy.ComputeSampleXPositions(centerX, spread, monitor.X, monitor.Width, xs);
                 int sampleCount = 0;
                 for (int i = 0; i < xs.Length; i++)
                 {
-                    int sx = Math.Clamp(xs[i], monitor.X, monitor.X + Math.Max(1, monitor.Width) - 1);
+                    int sx = xs[i];
                     uint raw = GetPixel(hdc, sx, sampleY);
                     if (raw == 0xFFFFFFFF) continue;
                     byte r = (byte)(raw & 0xFF);
@@ -13797,19 +13803,24 @@ namespace IslandOS.UI
 
         private void TopLineContrastTimer_Tick(object sender, object e)
         {
-            _topLineContrastTimer?.Stop();
-            SampleTopLineBackdropContrast();
+            TopLineContrastDebouncePolicy.ExecuteOneShotTick(
+                () => _topLineContrastTimer?.Stop(),
+                SampleTopLineBackdropContrast);
         }
 
         private void ScheduleTopLineContrastRefresh()
         {
-            if (_hardwareMonitorsDisposed || _isHidden || !IsCollapsedTopLineActive() || _topLineContrastTimer == null)
+            if (_topLineContrastTimer == null)
             {
                 return;
             }
 
-            _topLineContrastTimer.Stop();
-            _topLineContrastTimer.Start();
+            TopLineContrastDebouncePolicy.ScheduleOneShotRefresh(
+                _hardwareMonitorsDisposed,
+                _isHidden,
+                IsCollapsedTopLineActive(),
+                () => _topLineContrastTimer.Stop(),
+                () => _topLineContrastTimer.Start());
         }
 
         private void OnTopLineWinEvent(

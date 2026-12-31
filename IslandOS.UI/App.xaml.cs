@@ -49,7 +49,7 @@ namespace IslandOS.UI
                     mainWindow.ShowWithoutActivation();
                 }
 
-                if (Program.IsSmokeTest)
+                if (AppLaunchPolicy.ShouldScheduleSmokeTestExit(Program.IsSmokeTest))
                 {
                     ScheduleSmokeTestExit();
                 }
@@ -65,7 +65,7 @@ namespace IslandOS.UI
         {
             var timer = new DispatcherTimer
             {
-                Interval = TimeSpan.FromSeconds(2)
+                Interval = AppLaunchPolicy.SmokeTestExitDelay
             };
             timer.Tick += (_, _) =>
             {

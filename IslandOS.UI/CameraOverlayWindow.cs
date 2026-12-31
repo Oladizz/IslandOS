@@ -131,12 +131,12 @@ namespace IslandOS.UI
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
 
-        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
-        private const int DWMWCP_DONOTROUND = 1;
-        private const int DWMWA_BORDER_COLOR = 34;
-        private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = CameraOverlayDwmPolicy.DwmWindowCornerPreferenceAttribute;
+        private const int DWMWCP_DONOTROUND = CameraOverlayDwmPolicy.DwmCornerDoNotRound;
+        private const int DWMWA_BORDER_COLOR = CameraOverlayDwmPolicy.DwmBorderColorAttribute;
+        private const uint DWMWA_COLOR_NONE = CameraOverlayDwmPolicy.DwmColorNone;
 
-        private const int BubbleLogicalSize = 188;
+        private const int BubbleLogicalSize = CameraOverlayDwmPolicy.BubbleLogicalSizeDip;
         private const int KeyboardNudgeStepLogical = 20;
 
         private Window _window;
