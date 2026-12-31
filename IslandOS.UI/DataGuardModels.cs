@@ -296,13 +296,6 @@ namespace IslandOS.UI
         public bool AllowEssentials { get; set; } = true;
     }
 
-    public class DataGuardBlockedEvent
-    {
-        public string ExecutablePath { get; set; } = "";
-        public string DisplayName { get; set; } = "";
-        public DateTime BlockedAtUtc { get; set; }
-    }
-
     public class DataGuardResponse
     {
         public bool Ok { get; set; }

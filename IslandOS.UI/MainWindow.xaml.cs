@@ -13641,7 +13641,8 @@ namespace IslandOS.UI
                     shutdownAndExitAsync: async () =>
                     {
                         _isExiting = true;
-                        if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                        EndHotkeyCapture(demoteFocus: false);
+                        _hotkeyManager.UnregisterAll();
                         await ShellLifecycleCoordinator.ExecuteAppExitSequenceAsync(
                             shutdownDataGuardAsync: ShutdownDataGuardBeforeExitAsync,
                             cleanupHardwareMonitors: CleanupHardwareMonitors,

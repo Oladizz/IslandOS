@@ -267,7 +267,7 @@ namespace IslandOS.Tests
         [Fact]
         public void WifiSessionSampling_OffloadedDeduplicatedAndDiffUpdated()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
             // 1. SampleAndRenderWifiSession runs off the UI thread with single-flight coalescing
@@ -326,6 +326,9 @@ namespace IslandOS.Tests
             string renderBody = renderMatch.Groups["body"].Value;
             Assert.Contains("WifiSessionFormatter.SyncAppsCollection(_wifiSessionApps, rec.TopApps);", renderBody);
             Assert.DoesNotContain("_wifiSessionApps.Clear()", renderBody);
+        }
+
+        [Fact]
         public void IsMeteredConnectionCost_DetectsFixedVariableRoamingAndLimitFlags()
         {
             Assert.False(WifiSessionFormatter.IsMeteredConnectionCost(0, false, false, false)); // Unknown

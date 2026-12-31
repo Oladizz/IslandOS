@@ -626,7 +626,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowCodeBehind_ChecksTinyAsrServiceActivityAndTouchesAllLoadPaths()
         {
-            string codeBehind = File.ReadAllText(Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
 
             Assert.Contains("_tinyAsrService.IsIdlePastThreshold(nowTick, TinyAsrService.DefaultIdleUnloadMs, _lastVoiceActiveTick)", codeBehind);
             Assert.Contains("private void TouchVoiceModelActivity()", codeBehind);

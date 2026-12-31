@@ -1083,7 +1083,10 @@ namespace IslandOS.UI
             bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
             if (shouldStopRecording)
             {
-                TryStopRecordingWithTimeout(TimeSpan.FromSeconds(4));
+                Task stopTask = StopRecordingAsync();
+                _ = stopTask.ContinueWith(
+                    static t => _ = t.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted);
             }
         }
     }

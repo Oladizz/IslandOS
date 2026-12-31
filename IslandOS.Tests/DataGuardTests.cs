@@ -1991,7 +1991,7 @@ namespace IslandOS.Tests
         [Fact]
         public void DataGuardController_ImplementsIAsyncDisposableAndUsesAsyncWaitForExitInStopLockedAsync()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
 
             Assert.True(typeof(IAsyncDisposable).IsAssignableFrom(typeof(DataGuardController)));
@@ -2005,6 +2005,9 @@ namespace IslandOS.Tests
             string stopLockedBody = stopLockedMatch.Groups["body"].Value;
             Assert.DoesNotContain("helper.WaitForExit(", stopLockedBody);
             Assert.Contains("WaitForExitAsync(", stopLockedBody);
+        }
+
+        [Fact]
         public void StatusFormatter_SurfacesUacCancelSkippedAndDisconnectMessages()
         {
             var uacWait = new DataGuardStatus
@@ -2262,7 +2265,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindow_DataGuardStateIntegrityAndUiFeatures_AreWired()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
             string cs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 

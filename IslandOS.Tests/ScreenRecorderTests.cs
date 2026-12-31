@@ -374,7 +374,7 @@ namespace IslandOS.Tests
         [Fact]
         public void CameraNudgeAndShelfCopyWiring_ProvidesKeyboardAndSinglePointerAlternatives()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
             string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
@@ -418,6 +418,8 @@ namespace IslandOS.Tests
             Assert.Contains("public string CopyAccessibleName", codeBehind);
             Assert.Contains("_isSettingClipboardInternally = true;", codeBehind);
             Assert.Contains("HandleMissingShelfFileAsync(item.FilePath)", codeBehind);
+        }
+
         [Fact]
         public async Task EnumerateCapturableWindows_HonorsCancellationToken()
         {
@@ -471,7 +473,7 @@ namespace IslandOS.Tests
         [Fact]
         public void CapturableWindowEnumeration_UsesAsyncPathAndCachedWin32ProcessLookup()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
@@ -490,6 +492,8 @@ namespace IslandOS.Tests
             Assert.Contains("StartScreenRecordingAsync()", codeBehind);
             Assert.Contains("_capturableWindowsRefreshVersion", codeBehind);
             Assert.Contains("_isStartingRecording", codeBehind);
+        }
+
         private sealed class FakeCameraOverlay : IRecorderCameraOverlay
         {
             private readonly TaskCompletionSource<(bool Ok, string Error)> _startTcs =
@@ -652,7 +656,7 @@ namespace IslandOS.Tests
         [Fact]
         public void RecorderGuardsWiring_EnforcesPostAwaitDisposalMicTestCheckPipeDispatchAndWarningSeparation()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
             string recorderRs = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "src", "recorder.rs"));
@@ -673,6 +677,8 @@ namespace IslandOS.Tests
             Assert.Contains("islandos_recorder_get_last_warning", recorderRs);
             Assert.Contains("set_last_warning(format!(\"Mic warning: {err}\"))", recorderRs);
             Assert.DoesNotContain("GetNextPacketSize().unwrap_or(0)", recorderRs);
+        }
+
         [Fact]
         public async Task StopRecordingAsync_RunsOffCallerThread_DoesNotHoldLockAndDeduplicatesConcurrentCalls()
         {
@@ -797,6 +803,8 @@ namespace IslandOS.Tests
             Assert.True(
                 sw.ElapsedMilliseconds < 100,
                 $"Expected synchronous Dispose to return immediately, blocked for {sw.ElapsedMilliseconds} ms.");
+        }
+
         [Fact]
         public void TryStopRecordingWithTimeout_WhenNotRecording_ReturnsTrueImmediately()
         {
@@ -808,7 +816,7 @@ namespace IslandOS.Tests
         [Fact]
         public void ShutdownHooksAndStopGating_AreWiredInMainWindowAppAndRecorderCore()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
             string appCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "App.xaml.cs"));
             string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
@@ -836,11 +844,11 @@ namespace IslandOS.Tests
             Assert.Contains("MediaFoundationGuard::new()", recorderRs);
             Assert.Contains("StagingFileGuard::new(", recorderRs);
             Assert.Contains("GdiCaptureSurface::new(", recorderRs);
-            Assert.Contains("AudioThreadsGuard::new(", recorderRs);
+            Assert.Contains("AudioWorkersGuard::new(", recorderRs);
             Assert.Contains("staging_guard.commit()?", recorderRs);
 
             int gdiIdx = recorderRs.IndexOf("let gdi_surface = GdiCaptureSurface::new(", StringComparison.Ordinal);
-            int audioIdx = recorderRs.IndexOf("let audio_threads = AudioThreadsGuard::new(", StringComparison.Ordinal);
+            int audioIdx = recorderRs.IndexOf("AudioWorkersGuard::new(", StringComparison.Ordinal);
             Assert.True(gdiIdx > 0 && audioIdx > gdiIdx, "GDI resources must be allocated before spawning audio threads.");
 
             int finalizeIdx = recorderRs.IndexOf(".Finalize()", StringComparison.Ordinal);

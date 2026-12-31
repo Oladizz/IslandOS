@@ -481,7 +481,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindow_IdleMemoryHygiene_WiresShelfEvictionNotificationReconciliationWeakButtonsAndMediaArtPruning()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
             // 1. Shelf idle eviction & reload on reopen

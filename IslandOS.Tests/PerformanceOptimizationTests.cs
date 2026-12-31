@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Linq;
 using IslandOS.UI;
@@ -154,7 +155,7 @@ namespace IslandOS.Tests
         [Fact]
         public void ClipboardListView_WiresContainerContentChangingAndLoadsRealizedThumbnailsAsynchronously()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
@@ -184,7 +185,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MediaHistoryUI_OffloadsDiskChecksAndAvoidsDuplicateRecalculateOnTabSwitch()
         {
-            string root = GetRepoRoot();
+            string root = RepoTestHelper.GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
             // SelectTabUI avoids duplicate RecalculateTargetSize pass on Media switch

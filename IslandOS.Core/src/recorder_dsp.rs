@@ -895,6 +895,9 @@ mod tests {
         let fresh = vec![0.1, -0.2, 0.3];
         denoiser.process_chunk(&fresh, false, &mut out);
         assert_eq!(out, fresh);
+    }
+
+    #[test]
     fn recorder_diagnostics_keeps_warnings_separate_from_fatal_errors() {
         let mut diag = RecorderDiagnostics::new();
         assert!(diag.error().is_empty());
@@ -922,6 +925,9 @@ mod tests {
         diag.clear_all();
         assert!(diag.error().is_empty());
         assert!(diag.warning().is_empty());
+    }
+
+    #[test]
     fn join_worker_with_timeout_joins_fast_worker_and_times_out_stalled_worker() {
         // Fast worker completes well before deadline.
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
