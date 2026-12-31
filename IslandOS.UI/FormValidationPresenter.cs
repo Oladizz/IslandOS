@@ -35,7 +35,7 @@ namespace IslandOS.UI
 
         private SolidColorBrush GetFallbackDefaultBorderBrush()
         {
-            return _fallbackDefaultBorderBrush ??= new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+            return _fallbackDefaultBorderBrush ??= new SolidColorBrush(IslandContrastTokens.InputBorder.ToWinUiColor());
         }
 
         public bool HasError(TextBlock errorTextBlock)
