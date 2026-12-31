@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace IslandOS.UI
 {
@@ -13,7 +14,66 @@ namespace IslandOS.UI
         int CornerDiameterPx);
 
     /// <summary>
-    /// Pure layout and GDI region math helpers decoupled from WinUI / Win32 APIs for testability.
+    /// Immutable physical-pixel bounds and identity of a connected display monitor.
+    /// </summary>
+    internal readonly record struct DisplayMonitorInfo(
+        string Id,
+        string Label,
+        int X,
+        int Y,
+        int Width,
+        int Height,
+        bool IsPrimary)
+    {
+        public int Right => X + Width;
+        public int Bottom => Y + Height;
+
+        public bool ContainsPoint(int px, int py)
+        {
+            return px >= X && px < Right && py >= Y && py < Bottom;
+        }
+    }
+
+    /// <summary>
+    /// Result of computing clamped physical canvas bounds without mutating stored logical offsets.
+    /// </summary>
+    internal readonly record struct CanvasPlacementResult(
+        int CanvasX,
+        int CanvasY,
+        int CanvasW,
+        int CanvasH,
+        double ClampedOffsetX,
+        double ClampedOffsetY,
+        bool WasClamped);
+
+    /// <summary>
+    /// Result of dragging the island across one or more connected monitors.
+    /// </summary>
+    internal readonly record struct CrossMonitorDragResult(
+        DisplayMonitorInfo ActiveMonitor,
+        int CanvasX,
+        int CanvasY,
+        double OffsetX,
+        double OffsetY);
+
+    /// <summary>
+    /// Inclusive physical-pixel screen rectangle for cursor hit-testing.
+    /// </summary>
+    internal readonly record struct ScreenRect(
+        int Left,
+        int Top,
+        int Right,
+        int Bottom)
+    {
+        public bool Contains(int x, int y)
+        {
+            return x >= Left && x <= Right && y >= Top && y <= Bottom;
+        }
+    }
+
+    /// <summary>
+    /// Pure layout, multi-monitor clamping, cross-monitor drag, DPI scaling, and GDI region math helpers
+    /// decoupled from WinUI / Win32 APIs for unit testability.
     /// </summary>
     internal static class IslandLayoutMath
     {
@@ -27,6 +87,302 @@ namespace IslandOS.UI
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
+
+        public const double BaseHoverMarginDip = 16.0;
+        public const double BaseDragThresholdDip = 3.0;
+        public const double BaseClickThresholdDip = 4.0;
+        public const double MoreTabsButtonPaddingDip = 10.0;
+        public const double FlyoutPopupPaddingDip = 12.0;
+        public const double FallbackMenuLeftOffsetDip = 185.0;
+        public const double FallbackMenuRightPadDip = 12.0;
+        public const double FallbackMenuBottomExtendDip = 210.0;
+
+        public static double NormalizeDpiScale(double dpiScale)
+        {
+            return dpiScale > 0 && !double.IsNaN(dpiScale) && !double.IsInfinity(dpiScale)
+                ? dpiScale
+                : 1.0;
+        }
+
+        public static double DpiToScale(uint dpi)
+        {
+            return dpi > 0 ? dpi / 96.0 : 1.0;
+        }
+
+        public static int GetScaledHoverMarginPx(double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            return Math.Max(1, (int)Math.Round(BaseHoverMarginDip * scale));
+        }
+
+        public static double GetScaledDragThresholdPx(double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            return Math.Max(1.0, BaseDragThresholdDip * scale);
+        }
+
+        public static double GetScaledClickThresholdPx(double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            return Math.Max(1.0, BaseClickThresholdDip * scale);
+        }
+
+        public static (int OriginX, int OriginY) GetActiveWindowOrigin(
+            bool isCompactHwndActive,
+            int compactHwndX,
+            int compactHwndY,
+            int canvasX,
+            int canvasY)
+        {
+            return isCompactHwndActive
+                ? (compactHwndX, compactHwndY)
+                : (canvasX, canvasY);
+        }
+
+        public static ScreenRect ComputePaddedScreenRect(
+            int originX,
+            int originY,
+            double dipX,
+            double dipY,
+            double dipWidth,
+            double dipHeight,
+            double padDip,
+            double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            int padPx = Math.Max(0, (int)Math.Round(padDip * scale));
+            int xPx = originX + (int)Math.Round(dipX * scale);
+            int yPx = originY + (int)Math.Round(dipY * scale);
+            int wPx = Math.Max(0, (int)Math.Round(dipWidth * scale));
+            int hPx = Math.Max(0, (int)Math.Round(dipHeight * scale));
+
+            return new ScreenRect(
+                Left: xPx - padPx,
+                Top: yPx - padPx,
+                Right: xPx + wPx + padPx,
+                Bottom: yPx + hPx + padPx);
+        }
+
+        public static bool IsPointInMoreTabsOrFlyout(
+            int cursorX,
+            int cursorY,
+            int originX,
+            int originY,
+            double buttonDipX,
+            double buttonDipY,
+            double buttonDipWidth,
+            double buttonDipHeight,
+            IReadOnlyList<(double X, double Y, double Width, double Height)> openPopupBoundsDip,
+            double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+
+            ScreenRect buttonRect = ComputePaddedScreenRect(
+                originX,
+                originY,
+                buttonDipX,
+                buttonDipY,
+                buttonDipWidth,
+                buttonDipHeight,
+                MoreTabsButtonPaddingDip,
+                scale);
+
+            if (buttonRect.Contains(cursorX, cursorY))
+            {
+                return true;
+            }
+
+            if (openPopupBoundsDip != null)
+            {
+                for (int i = 0; i < openPopupBoundsDip.Count; i++)
+                {
+                    var pop = openPopupBoundsDip[i];
+                    if (pop.Width <= 0 || pop.Height <= 0) continue;
+
+                    ScreenRect popupRect = ComputePaddedScreenRect(
+                        originX,
+                        originY,
+                        pop.X,
+                        pop.Y,
+                        pop.Width,
+                        pop.Height,
+                        FlyoutPopupPaddingDip,
+                        scale);
+
+                    if (popupRect.Contains(cursorX, cursorY))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Fallback bridge directly below MoreTabsButton
+            int menuLeft = buttonRect.Right - (int)Math.Round(FallbackMenuLeftOffsetDip * scale);
+            int menuRight = buttonRect.Right + (int)Math.Round(FallbackMenuRightPadDip * scale);
+            int menuTop = buttonRect.Top;
+            int menuBottom = buttonRect.Bottom + (int)Math.Round(FallbackMenuBottomExtendDip * scale);
+            var fallbackBridge = new ScreenRect(menuLeft, menuTop, menuRight, menuBottom);
+            return fallbackBridge.Contains(cursorX, cursorY);
+        }
+
+        public static bool TrySelectTargetMonitor(
+            IReadOnlyList<DisplayMonitorInfo> monitors,
+            string preferredMonitorId,
+            out DisplayMonitorInfo selected)
+        {
+            if (monitors == null || monitors.Count == 0)
+            {
+                selected = default;
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(preferredMonitorId))
+            {
+                for (int i = 0; i < monitors.Count; i++)
+                {
+                    if (string.Equals(monitors[i].Id, preferredMonitorId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selected = monitors[i];
+                        return true;
+                    }
+                }
+            }
+
+            for (int i = 0; i < monitors.Count; i++)
+            {
+                if (monitors[i].IsPrimary)
+                {
+                    selected = monitors[i];
+                    return true;
+                }
+            }
+
+            selected = monitors[0];
+            return true;
+        }
+
+        public static DisplayMonitorInfo FindMonitorForPoint(
+            IReadOnlyList<DisplayMonitorInfo> monitors,
+            int x,
+            int y,
+            DisplayMonitorInfo fallback)
+        {
+            if (monitors == null || monitors.Count == 0)
+            {
+                return fallback;
+            }
+
+            for (int i = 0; i < monitors.Count; i++)
+            {
+                if (monitors[i].ContainsPoint(x, y))
+                {
+                    return monitors[i];
+                }
+            }
+
+            // Nearest monitor by squared distance to monitor rectangle
+            DisplayMonitorInfo nearest = monitors[0];
+            long bestDistSq = long.MaxValue;
+            for (int i = 0; i < monitors.Count; i++)
+            {
+                var m = monitors[i];
+                int maxX = Math.Max(m.X, m.Right - 1);
+                int maxY = Math.Max(m.Y, m.Bottom - 1);
+                int clampedX = Math.Clamp(x, m.X, maxX);
+                int clampedY = Math.Clamp(y, m.Y, maxY);
+                long dx = (long)x - clampedX;
+                long dy = (long)y - clampedY;
+                long distSq = dx * dx + dy * dy;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    nearest = m;
+                }
+            }
+
+            return nearest;
+        }
+
+        public static (int MinX, int MaxX, int MinY, int MaxY) ComputeCanvasClampBounds(
+            DisplayMonitorInfo monitor,
+            int canvasW,
+            int canvasH,
+            double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            int halfSlackX = (canvasW - (int)Math.Round(160 * scale)) / 2;
+            int rawMinX = monitor.X - halfSlackX;
+            int rawMaxX = monitor.X + monitor.Width - canvasW + halfSlackX;
+            int minX = Math.Min(rawMinX, rawMaxX);
+            int maxX = Math.Max(rawMinX, rawMaxX);
+
+            int minY = monitor.Y;
+            int maxY = Math.Max(monitor.Y, monitor.Y + monitor.Height - (int)Math.Round(60 * scale));
+            return (minX, maxX, minY, maxY);
+        }
+
+        public static CanvasPlacementResult ComputeClampedCanvasPlacement(
+            DisplayMonitorInfo monitor,
+            double customOffsetX,
+            double customOffsetY,
+            bool isTopEdgeLine,
+            double dpiScale,
+            double canvasLogicalW = DefaultCanvasLogicalWidth,
+            double canvasLogicalH = DefaultCanvasLogicalHeight)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            int canvasW = (int)Math.Round(canvasLogicalW * scale);
+            int canvasH = (int)Math.Round(canvasLogicalH * scale);
+
+            int baseCenterX = monitor.X + (monitor.Width - canvasW) / 2;
+            int desiredX = baseCenterX + (int)Math.Round(customOffsetX * scale);
+            double effectiveOffsetY = (isTopEdgeLine && Math.Abs(customOffsetY - 8) < 2)
+                ? 0
+                : customOffsetY;
+            int desiredY = monitor.Y + (int)Math.Round(effectiveOffsetY * scale);
+
+            var (minX, maxX, minY, maxY) = ComputeCanvasClampBounds(monitor, canvasW, canvasH, scale);
+            int canvasX = Math.Clamp(desiredX, minX, maxX);
+            int canvasY = Math.Clamp(desiredY, minY, maxY);
+
+            double clampedOffsetX = (canvasX - baseCenterX) / scale;
+            double clampedOffsetY = (canvasY - monitor.Y) / scale;
+            bool wasClamped = canvasX != desiredX || canvasY != desiredY;
+
+            return new CanvasPlacementResult(
+                canvasX,
+                canvasY,
+                canvasW,
+                canvasH,
+                clampedOffsetX,
+                clampedOffsetY,
+                wasClamped);
+        }
+
+        public static CrossMonitorDragResult ComputeCrossMonitorDrag(
+            IReadOnlyList<DisplayMonitorInfo> monitors,
+            DisplayMonitorInfo fallbackMonitor,
+            int cursorX,
+            int cursorY,
+            int proposedCanvasX,
+            int proposedCanvasY,
+            int canvasW,
+            int canvasH,
+            double dpiScale)
+        {
+            double scale = NormalizeDpiScale(dpiScale);
+            DisplayMonitorInfo activeMonitor = FindMonitorForPoint(monitors, cursorX, cursorY, fallbackMonitor);
+            var (minX, maxX, minY, maxY) = ComputeCanvasClampBounds(activeMonitor, canvasW, canvasH, scale);
+
+            int canvasX = Math.Clamp(proposedCanvasX, minX, maxX);
+            int canvasY = Math.Clamp(proposedCanvasY, minY, maxY);
+
+            int baseCenterX = activeMonitor.X + (activeMonitor.Width - canvasW) / 2;
+            double offsetX = (canvasX - baseCenterX) / scale;
+            double offsetY = (canvasY - activeMonitor.Y) / scale;
+
+            return new CrossMonitorDragResult(activeMonitor, canvasX, canvasY, offsetX, offsetY);
+        }
 
         public static bool ShouldUseCompactHwnd(bool isExpanded, bool isNotificationShowing, bool isAnimating)
         {
