@@ -106,6 +106,10 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern int islandos_asr_is_loaded();
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
+        public static extern int islandos_asr_unload_models();
+
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern int islandos_asr_transcribe_recording_to_srt(

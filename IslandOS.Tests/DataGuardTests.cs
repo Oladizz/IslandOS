@@ -577,5 +577,34 @@ namespace IslandOS.Tests
                 Regex.IsMatch(mainWindowCs, @"_dataGuardController\??\.Dispose\(\)"),
                 "MainWindow.xaml.cs must dispose _dataGuardController.");
         }
+
+        [Fact]
+        public void BuildAppList_IncludesIslandOsProcessSoUserCanAllowIt()
+        {
+            const string islandExe = @"C:\Program Files\IslandOS\IslandOS.exe";
+            var runningProcesses = new List<RunningAppProcessInfo>
+            {
+                new RunningAppProcessInfo
+                {
+                    ProcessId = 777,
+                    ProcessName = "IslandOS",
+                    ExecutablePath = islandExe,
+                    FileDescription = "IslandOS"
+                }
+            };
+
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(
+                Array.Empty<DataGuardSavedApp>(),
+                runningProcesses,
+                _ => Array.Empty<string>());
+
+            DataGuardAppEntry islandEntry = Assert.Single(entries);
+            Assert.Equal("IslandOS", islandEntry.DisplayName);
+            Assert.Equal(islandExe, islandEntry.ExecutablePath);
+            Assert.True(islandEntry.IsRunning);
+            Assert.False(islandEntry.IsAllowed);
+            Assert.Equal("IslandOS", DataGuardAppResolver.GetFriendlyAppName(islandExe));
+        }
     }
 }
+

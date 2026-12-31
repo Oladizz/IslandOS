@@ -166,6 +166,15 @@ namespace IslandOS.UI
 
         // Reusable Status Brushes (avoid per-tick SolidColorBrush allocations)
         private readonly Dictionary<uint, SolidColorBrush> _brushCache = new Dictionary<uint, SolidColorBrush>();
+        private readonly Dictionary<uint, LinearGradientBrush> _gradientBrushCache = new Dictionary<uint, LinearGradientBrush>();
+        private readonly Dictionary<uint, LinearGradientBrush> _bevelBorderBrushCache = new Dictionary<uint, LinearGradientBrush>();
+        private bool _expandedTreeStyled = false;
+        private bool _deferredStartupStarted = false;
+        private bool _mediaHistoryUiDirty = false;
+        private bool _isRefreshingDataGuardApps = false;
+        private bool _isCollectingSystemMetrics = false;
+        private long _lastCollapsedTick = 0;
+        private long _lastVoiceActiveTick = 0;
 
         private string _preferredMusicApp = "Spotify";
         private bool _isLaunchingMusicApp = false;
@@ -340,7 +349,6 @@ namespace IslandOS.UI
         private bool _isSettingClipboardInternally = false;
         private bool _clipboardCaptureInFlight = false;
         private bool _clipboardCapturePending = false;
-        private WriteableBitmap _noiseBitmap;
         private byte[] _tactileClickWav;
         private HashSet<int> _styledButtonHashes = new HashSet<int>();
 
@@ -559,9 +567,6 @@ namespace IslandOS.UI
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _localAppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslandOS");
                 _clipboardImagesDir = Path.Combine(_localAppDataDir, "clipboard_images");
-                Directory.CreateDirectory(_appDataDir);
-                Directory.CreateDirectory(_localAppDataDir);
-                Directory.CreateDirectory(_clipboardImagesDir);
 
                 _shelfDataPath = Path.Combine(_appDataDir, "shelf.json");
                 _settingsDataPath = Path.Combine(_appDataDir, "settings.json");
@@ -610,23 +615,9 @@ namespace IslandOS.UI
                 _notificationAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4200) };
                 _notificationAutoHideTimer.Tick += NotificationAutoHideTimer_Tick;
 
-                EnsureNoiseTextureAndTactileSound();
-                ApplyDepthAndNoiseToTree(RootLayout);
+                ApplyDepthAndNoiseToTree(CollapsedContent);
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
-
-                _ = InitializePersistenceAndHydrateAsync();
-                InitializeDataGuard();
-                InitializeScreenRecorder();
-                InitializeAppUpdater();
-                InitializeVoiceAndShellTimers();
                 UpdatePomodoroDotsUI();
-
-                SetupMediaSync();
-                SetupClipboardManager();
-                SetupBatteryMonitor();
-                SetupWifiMonitor();
-                InitializeSystemNotificationListener();
-                InitializeHardwareBaselines();
 
                 foreach (var layer in new FrameworkElement[]
                 {
@@ -650,7 +641,49 @@ namespace IslandOS.UI
             }
         }
 
-        private async Task InitializePersistenceAndHydrateAsync()
+        private async Task StartDeferredStartupAsync()
+        {
+            if (_deferredStartupStarted || _hardwareMonitorsDisposed) return;
+            _deferredStartupStarted = true;
+
+            try
+            {
+                // Wave 1: essential lightweight state right after first paint
+                await LoadSettingsAsync();
+                SetupBatteryMonitor();
+                InitializeVoiceAndShellTimers();
+                InitializeScreenRecorder();
+                InitializeAppUpdater();
+                SetupMediaSync();
+                SetupClipboardManager();
+                await InitializeDataGuardAsync();
+                SyncActiveTimers();
+
+                // Wave 2: stagger secondary hydration & WinRT/COM brokers after boot spikes clear
+                int wave2DelayMs = Program.IsAutoStartupLaunch ? 2500 : 800;
+                await Task.Delay(wave2DelayMs);
+                if (_hardwareMonitorsDisposed) return;
+
+                await Task.WhenAll(
+                    InitializeSecondaryPersistenceAsync(),
+                    InitializeHardwareBaselinesAsync(),
+                    SetupWifiMonitorAsync());
+                InitializeSystemNotificationListener();
+
+                // Wave 3: gently trim cold startup pages if still collapsed & idle
+                await Task.Delay(8000);
+                if (!_hardwareMonitorsDisposed && !_isExpanded && !_isRecordingActive && !_isVoiceListeningActive)
+                {
+                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("StartDeferredStartupAsync failed", ex);
+            }
+        }
+
+        private async Task InitializeSecondaryPersistenceAsync()
         {
             try
             {
@@ -659,6 +692,7 @@ namespace IslandOS.UI
                     try
                     {
                         Directory.CreateDirectory(_appDataDir);
+                        Directory.CreateDirectory(_localAppDataDir);
                         Directory.CreateDirectory(_clipboardImagesDir);
                         Directory.CreateDirectory(_mediaArtDir);
                     }
@@ -667,7 +701,6 @@ namespace IslandOS.UI
 
                 await Task.WhenAll(
                     ensureDirsTask,
-                    LoadSettingsAsync(),
                     LoadTasksAsync(),
                     LoadClipboardHistoryAsync(),
                     LoadShelfAsync(),
@@ -1304,7 +1337,7 @@ namespace IslandOS.UI
                 }
 
                 UpdatePositionLockUI();
-                SelectTabUI(_activeTab);
+                if (_isExpanded) SelectTabUI(_activeTab);
                 RecalculateTargetSize(immediate: true);
                 PlaceCanvasWindow();
 
@@ -1328,6 +1361,7 @@ namespace IslandOS.UI
 
                 // Hover/click-outside hit-testing timer only runs while expanded (saves CPU when idle)
                 _instance = this;
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _ = StartDeferredStartupAsync());
             }
             catch (Exception ex)
             {
@@ -2034,12 +2068,21 @@ namespace IslandOS.UI
             sb.Begin();
         }
 
+        private void EnsureExpandedTreeStyled()
+        {
+            if (_expandedTreeStyled) return;
+            _expandedTreeStyled = true;
+            ApplyDepthAndNoiseToTree(ExpandedContent);
+        }
+
         private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
         {
             if (_isRecordingActive)
             {
                 return;
             }
+
+            EnsureExpandedTreeStyled();
 
             if (!string.IsNullOrWhiteSpace(targetTab))
             {
@@ -2125,6 +2168,7 @@ namespace IslandOS.UI
             catch { }
 
             _isExpanded = false;
+            _lastCollapsedTick = Environment.TickCount64;
             _cursorOutsideStartTick = 0;
             _wasEscapePressedOutside = false;
             _isKeyboardNavigatingTopNav = false;
@@ -2622,63 +2666,39 @@ namespace IslandOS.UI
         // ====================================================================
         // 4B. 3D BUTTON DEPTH + FILM-GRAIN NOISE TEXTURE + TACTILE CLICK
         // ====================================================================
-        private void EnsureNoiseTextureAndTactileSound()
+        private void EnsureTactileClickWav()
         {
+            if (_tactileClickWav != null) return;
             try
             {
-                if (_noiseBitmap == null)
+                // Synthesize a crisp 8ms soft mechanical button tick WAV lazily on first click
+                int sampleRate = 44100;
+                int numSamples = 360;
+                int dataBytes = numSamples * 2;
+                using var ms = new MemoryStream(44 + dataBytes);
+                using var bw = new BinaryWriter(ms);
+                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                bw.Write(36 + dataBytes);
+                bw.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+                bw.Write(16);
+                bw.Write((short)1);
+                bw.Write((short)1);
+                bw.Write(sampleRate);
+                bw.Write(sampleRate * 2);
+                bw.Write((short)2);
+                bw.Write((short)16);
+                bw.Write(Encoding.ASCII.GetBytes("data"));
+                bw.Write(dataBytes);
+                var clickRng = new Random(42);
+                for (int i = 0; i < numSamples; i++)
                 {
-                    int w = 96;
-                    int h = 96;
-                    _noiseBitmap = new WriteableBitmap(w, h);
-                    byte[] pixels = new byte[w * h * 4];
-                    var rng = new Random(1337);
-                    for (int i = 0; i < pixels.Length; i += 4)
-                    {
-                        bool bright = rng.Next(2) == 0;
-                        byte a = (byte)rng.Next(18, 68);
-                        byte c = bright ? a : (byte)0;
-                        pixels[i + 0] = c; // B (premultiplied)
-                        pixels[i + 1] = c; // G
-                        pixels[i + 2] = c; // R
-                        pixels[i + 3] = a; // A
-                    }
-                    using var stream = _noiseBitmap.PixelBuffer.AsStream();
-                    stream.Write(pixels, 0, pixels.Length);
-                    _noiseBitmap.Invalidate();
+                    double env = Math.Exp(-i / 48.0);
+                    double tone = Math.Sin(2.0 * Math.PI * 1350.0 * i / sampleRate) * 0.65
+                                + (clickRng.NextDouble() * 2.0 - 1.0) * 0.35;
+                    short sample = (short)(tone * env * 5200);
+                    bw.Write(sample);
                 }
-
-                if (_tactileClickWav == null)
-                {
-                    // Synthesize a crisp 8ms soft mechanical button tick WAV in memory (44.1kHz 16-bit mono)
-                    int sampleRate = 44100;
-                    int numSamples = 360;
-                    int dataBytes = numSamples * 2;
-                    using var ms = new MemoryStream(44 + dataBytes);
-                    using var bw = new BinaryWriter(ms);
-                    bw.Write(Encoding.ASCII.GetBytes("RIFF"));
-                    bw.Write(36 + dataBytes);
-                    bw.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-                    bw.Write(16);
-                    bw.Write((short)1);
-                    bw.Write((short)1);
-                    bw.Write(sampleRate);
-                    bw.Write(sampleRate * 2);
-                    bw.Write((short)2);
-                    bw.Write((short)16);
-                    bw.Write(Encoding.ASCII.GetBytes("data"));
-                    bw.Write(dataBytes);
-                    var clickRng = new Random(42);
-                    for (int i = 0; i < numSamples; i++)
-                    {
-                        double env = Math.Exp(-i / 48.0);
-                        double tone = Math.Sin(2.0 * Math.PI * 1350.0 * i / sampleRate) * 0.65
-                                    + (clickRng.NextDouble() * 2.0 - 1.0) * 0.35;
-                        short sample = (short)(tone * env * 5200);
-                        bw.Write(sample);
-                    }
-                    _tactileClickWav = ms.ToArray();
-                }
+                _tactileClickWav = ms.ToArray();
             }
             catch { }
         }
@@ -2687,6 +2707,7 @@ namespace IslandOS.UI
         {
             try
             {
+                EnsureTactileClickWav();
                 if (_tactileClickWav != null)
                 {
                     // SND_MEMORY (0x0004) | SND_ASYNC (0x0001) | SND_NODEFAULT (0x0002)
@@ -2698,12 +2719,17 @@ namespace IslandOS.UI
 
         private LinearGradientBrush Create3DGradientBrush(Windows.UI.Color baseColor)
         {
-            // Master UI Obsidian raised face: subtle 2-tone surface (never heavy glossy bevel)
+            // Master UI Obsidian raised face: subtle 2-tone surface (cached to avoid duplicate DirectComposition brushes)
             bool isNeutralFallback = baseColor.A < 35;
             byte a = isNeutralFallback ? (byte)255 : baseColor.A;
             byte r = isNeutralFallback ? (byte)32 : baseColor.R;
             byte g = isNeutralFallback ? (byte)34 : baseColor.G;
             byte b = isNeutralFallback ? (byte)39 : baseColor.B;
+            uint key = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
+            if (_gradientBrushCache.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
 
             var topColor = Windows.UI.Color.FromArgb(
                 a,
@@ -2724,11 +2750,20 @@ namespace IslandOS.UI
             };
             brush.GradientStops.Add(new GradientStop { Color = topColor, Offset = 0.0 });
             brush.GradientStops.Add(new GradientStop { Color = botColor, Offset = 1.0 });
+            _gradientBrushCache[key] = brush;
             return brush;
         }
 
         private LinearGradientBrush Create3DBevelBorderBrush(Windows.UI.Color? accentTint = null)
         {
+            uint key = accentTint.HasValue
+                ? (0x80000000u | ((uint)accentTint.Value.R << 16) | ((uint)accentTint.Value.G << 8) | accentTint.Value.B)
+                : 0u;
+            if (_bevelBorderBrushCache.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
             // Whisper-thin top-lit optical contour matching Master UI Obsidian (no heavy black bottom bevel)
             var topRim = accentTint.HasValue
                 ? Windows.UI.Color.FromArgb(44,
@@ -2751,6 +2786,7 @@ namespace IslandOS.UI
             brush.GradientStops.Add(new GradientStop { Color = topRim, Offset = 0.0 });
             brush.GradientStops.Add(new GradientStop { Color = midRim, Offset = 0.45 });
             brush.GradientStops.Add(new GradientStop { Color = botRim, Offset = 1.0 });
+            _bevelBorderBrushCache[key] = brush;
             return brush;
         }
 
@@ -2807,8 +2843,6 @@ namespace IslandOS.UI
 
             try
             {
-                EnsureNoiseTextureAndTactileSound();
-
                 // Enforce crisp square/rectangular geometry (Master UI concentric control radii: 7-8px)
                 double h = !double.IsNaN(btn.Height) ? btn.Height : 32;
                 double targetRadius = h <= 26 ? 7 : 8;
@@ -2891,7 +2925,7 @@ namespace IslandOS.UI
 
             RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             var activeInk = GetCachedBrush(255, 244, 244, 246);
-            var transparentBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            var transparentBrush = GetCachedBrush(0, 0, 0, 0);
 
             foreach (var tab in tabs)
             {
@@ -2927,7 +2961,7 @@ namespace IslandOS.UI
                 {
                     if (sp.Children[0] is FontIcon icon)
                     {
-                        icon.Foreground = new SolidColorBrush(tabColor);
+                        icon.Foreground = GetCachedBrush(tabColor.A, tabColor.R, tabColor.G, tabColor.B);
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
@@ -2939,6 +2973,10 @@ namespace IslandOS.UI
 
             if (tag == "Media")
             {
+                if (_isExpanded && _mediaHistoryUiDirty)
+                {
+                    RefreshMediaHistoryUI();
+                }
                 if (_isExpanded && _currentSession != null)
                 {
                     UpdateTimeline(_currentSession);
@@ -2967,9 +3005,13 @@ namespace IslandOS.UI
                 UpdateBluetoothStatusUI(_cachedBluetoothDevices);
                 SampleAndRenderWifiSession(refreshApps: false);
             }
+            else if (tag == "Clipboard" && _isExpanded)
+            {
+                EnsureClipboardThumbnailsLoaded();
+            }
             else if (tag == "DataGuard" && _isExpanded)
             {
-                RefreshDataGuardApps();
+                _ = RefreshDataGuardAppsAsync();
                 SampleAndRenderWifiSession(refreshApps: _isDataGuardWifiView);
             }
             else if (tag == "Shelf")
@@ -3240,37 +3282,43 @@ namespace IslandOS.UI
             return brush;
         }
 
-        private void InitializeHardwareBaselines()
+        private Task InitializeHardwareBaselinesAsync()
         {
             try
             {
-                AudioVolumeController.VolumeChanged += OnCoreAudioVolumeChanged;
-                AudioVolumeController.MicMuteChanged += OnCoreAudioMicMuteChanged;
-                AudioVolumeController.DefaultOutputDeviceChanged += OnCoreAudioOutputDeviceChanged;
-                AudioVolumeController.StartMonitoring();
-
-                _cachedAudioDeviceName = AudioVolumeController.GetDefaultOutputDeviceName();
-                if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
-                {
-                    _lastVolumePercent = vol;
-                    _lastVolumeMuted = muted;
-                }
-                if (AudioVolumeController.TryGetMicMute(out bool micMuted))
-                {
-                    _lastMicMuted = micMuted;
-                }
-
                 _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
                 _capsLockInitialized = true;
-
-                // Lightweight RAM-only baseline on startup (no NIC scan while collapsed)
                 var initialRam = _metricsCollector.CollectRamOnly();
                 ApplyRamOnlySnapshot(initialRam, allowAlerts: false);
-
-                BluetoothMonitor.ConnectedDevicesChanged += OnBluetoothDevicesChanged;
-                BluetoothMonitor.StartWatching();
             }
             catch { }
+
+            return Task.Run(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                try
+                {
+                    AudioVolumeController.VolumeChanged += OnCoreAudioVolumeChanged;
+                    AudioVolumeController.MicMuteChanged += OnCoreAudioMicMuteChanged;
+                    AudioVolumeController.DefaultOutputDeviceChanged += OnCoreAudioOutputDeviceChanged;
+                    AudioVolumeController.StartMonitoring();
+
+                    _cachedAudioDeviceName = AudioVolumeController.GetDefaultOutputDeviceName();
+                    if (AudioVolumeController.TryGetVolume(out int vol, out bool muted))
+                    {
+                        _lastVolumePercent = vol;
+                        _lastVolumeMuted = muted;
+                    }
+                    if (AudioVolumeController.TryGetMicMute(out bool micMuted))
+                    {
+                        _lastMicMuted = micMuted;
+                    }
+
+                    BluetoothMonitor.ConnectedDevicesChanged += OnBluetoothDevicesChanged;
+                    BluetoothMonitor.StartWatching();
+                }
+                catch { }
+            });
         }
 
         private void OnCoreAudioVolumeChanged(int vol, bool muted)
@@ -3547,10 +3595,26 @@ namespace IslandOS.UI
 
         private void RefreshSystemMetricsUI()
         {
-            if (!IsSystemPanelVisible) return;
-            var snap = _metricsCollector.Collect();
-            ApplySystemMetricsSnapshot(snap, allowAlerts: true);
-            SampleAndRenderWifiSession(refreshApps: false);
+            if (!IsSystemPanelVisible || _isCollectingSystemMetrics) return;
+            _isCollectingSystemMetrics = true;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var snap = _metricsCollector.Collect();
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _isCollectingSystemMetrics = false;
+                        if (!IsSystemPanelVisible) return;
+                        ApplySystemMetricsSnapshot(snap, allowAlerts: true);
+                        SampleAndRenderWifiSession(refreshApps: false);
+                    });
+                }
+                catch
+                {
+                    DispatcherQueue.TryEnqueue(() => _isCollectingSystemMetrics = false);
+                }
+            });
         }
 
         private void ApplyRamOnlySnapshot(RamMetricsSnapshot ram, bool allowAlerts)
@@ -3973,6 +4037,25 @@ namespace IslandOS.UI
             catch { }
 
             await CheckSystemNotificationsAsync();
+
+            if (!_isExpanded && !_isRecordingActive && !_isVoiceListeningActive && !_isMicTestRecording)
+            {
+                long nowTick = Environment.TickCount64;
+                if (_lastCollapsedTick > 0 && (nowTick - _lastCollapsedTick) >= 25_000)
+                {
+                    ReleaseHiddenClipboardThumbnails();
+                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true);
+                    _lastCollapsedTick = 0;
+                }
+                if (_tinyAsrService != null && _tinyAsrService.IsLoaded && _lastVoiceActiveTick > 0 && (nowTick - _lastVoiceActiveTick) >= 180_000)
+                {
+                    if (_tinyAsrService.TryUnloadModelsIfIdle())
+                    {
+                        MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: false);
+                    }
+                    _lastVoiceActiveTick = 0;
+                }
+            }
         }
 
         private void CleanupHardwareMonitors()
@@ -4555,6 +4638,12 @@ namespace IslandOS.UI
         private void RefreshMediaHistoryUI()
         {
             if (MediaHistoryPanel == null || MediaHistorySection == null) return;
+            if (!(_isExpanded && _activeTab == "Media"))
+            {
+                _mediaHistoryUiDirty = true;
+                return;
+            }
+            _mediaHistoryUiDirty = false;
             try
             {
                 MediaHistoryPanel.Children.Clear();
@@ -4581,7 +4670,7 @@ namespace IslandOS.UI
                         Width = 28,
                         Height = 28,
                         CornerRadius = new CornerRadius(7),
-                        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 22, 27, 38))
+                        Background = GetCachedBrush(255, 22, 27, 38)
                     };
                     if (!string.IsNullOrEmpty(item.ThumbnailPath) && File.Exists(item.ThumbnailPath))
                     {
@@ -4603,7 +4692,7 @@ namespace IslandOS.UI
                         {
                             Glyph = "\uE189",
                             FontSize = 12,
-                            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 185, 84)),
+                            Foreground = GetCachedBrush(255, 29, 185, 84),
                             HorizontalAlignment = HorizontalAlignment.Center,
                             VerticalAlignment = VerticalAlignment.Center
                         };
@@ -4615,7 +4704,7 @@ namespace IslandOS.UI
                     textStack.Children.Add(new TextBlock
                     {
                         Text = item.Title,
-                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 241, 245, 249)),
+                        Foreground = GetCachedBrush(255, 241, 245, 249),
                         FontSize = 11.5,
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                         TextTrimming = TextTrimming.CharacterEllipsis,
@@ -4624,7 +4713,7 @@ namespace IslandOS.UI
                     textStack.Children.Add(new TextBlock
                     {
                         Text = $"{item.Artist} • {item.AppName}",
-                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184)),
+                        Foreground = GetCachedBrush(255, 148, 163, 184),
                         FontSize = 10,
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         MaxLines = 1
@@ -4647,7 +4736,7 @@ namespace IslandOS.UI
                     var rowButton = new Button
                     {
                         Style = Application.Current.Resources["IslandCardButtonStyle"] as Style,
-                        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255)),
+                        Background = GetCachedBrush(18, 255, 255, 255),
                         CornerRadius = new CornerRadius(8),
                         Padding = new Thickness(7, 5, 10, 5),
                         HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -4664,11 +4753,11 @@ namespace IslandOS.UI
                     bool capturedIsTop = isMostRecent;
                     rowButton.PointerEntered += (s, ev) =>
                     {
-                        rowButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(34, 29, 185, 84));
+                        rowButton.Background = GetCachedBrush(34, 29, 185, 84);
                     };
                     rowButton.PointerExited += (s, ev) =>
                     {
-                        rowButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, 255, 255, 255));
+                        rowButton.Background = GetCachedBrush(18, 255, 255, 255);
                     };
                     rowButton.Click += async (s, ev) =>
                     {
@@ -5176,16 +5265,28 @@ namespace IslandOS.UI
             });
         }
 
-        private void SetupWifiMonitor()
+        private async Task SetupWifiMonitorAsync()
         {
             try
             {
-                CheckWifiConnectionStatus(allowAlert: false);
-                _networkStatusChangedHandler = (s) =>
+                await Task.Run(() =>
                 {
-                    DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: true));
-                };
-                Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _networkStatusChangedHandler;
+                    if (_hardwareMonitorsDisposed) return;
+                    try
+                    {
+                        _ = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+                        _networkStatusChangedHandler = (s) =>
+                        {
+                            DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: true));
+                        };
+                        Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _networkStatusChangedHandler;
+                    }
+                    catch { }
+                });
+                if (!_hardwareMonitorsDisposed)
+                {
+                    DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: false));
+                }
             }
             catch { }
         }
@@ -5701,6 +5802,22 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void EnsureClipboardThumbnailsLoaded()
+        {
+            for (int i = 0; i < _filteredClipboardHistory.Count; i++)
+            {
+                _filteredClipboardHistory[i].EnsureImagePreviewLoaded();
+            }
+        }
+
+        private void ReleaseHiddenClipboardThumbnails()
+        {
+            for (int i = 0; i < _allClipboardItems.Count; i++)
+            {
+                _allClipboardItems[i].ReleaseImagePreview();
+            }
+        }
+
         private ClipboardItem CreateClipboardItem(
             string text,
             string sourceApp,
@@ -5725,7 +5842,8 @@ namespace IslandOS.UI
                 ImagePath = imagePath ?? "",
                 ImageDimensions = imageDimensions ?? ""
             };
-            item.ComputeVisuals(imageFileVerified);
+            bool loadThumb = _isExpanded && _activeTab == "Clipboard";
+            item.ComputeVisuals(imageFileVerified, loadThumbnail: loadThumb);
             return item;
         }
 
@@ -5748,7 +5866,6 @@ namespace IslandOS.UI
         private void SetupClipboardManager()
         {
             try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
-            _ = CaptureCurrentClipboardAsync();
             Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += (s, e) =>
             {
                 try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
@@ -7220,7 +7337,8 @@ namespace IslandOS.UI
                 _recorderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
                 _recorderTimer.Tick += RecorderTimer_Tick;
 
-                _recorderController.StartCommandPipeServer(commandText =>
+                var recController = _recorderController;
+                _ = Task.Run(() => recController.StartCommandPipeServer(commandText =>
                 {
                     var tcs = new TaskCompletionSource<string>();
                     DispatcherQueue.TryEnqueue(async () =>
@@ -7236,7 +7354,7 @@ namespace IslandOS.UI
                         }
                     });
                     return tcs.Task;
-                });
+                }));
 
                 SyncRecorderToggleVisuals();
             }
@@ -8042,15 +8160,17 @@ namespace IslandOS.UI
         // ====================================================================
         // 11. DATA GUARD MODULE (SIMPLE APP ALLOWLIST FIREWALL)
         // ====================================================================
-        private void InitializeDataGuard()
+        private async Task InitializeDataGuardAsync()
         {
             try
             {
                 string storePath = Path.Combine(_appDataDir, "dataguard.json");
-                _dataGuardStore = new DataGuardStore(storePath);
-                _dataGuardSettings = _dataGuardStore.Load() ?? new DataGuardSettings();
-                _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                var store = new DataGuardStore(storePath);
+                var loaded = await Task.Run(() => store.Load()) ?? new DataGuardSettings();
+                loaded.AllowedApps ??= new List<DataGuardSavedApp>();
 
+                _dataGuardStore = store;
+                _dataGuardSettings = loaded;
                 _dataGuardController = new DataGuardController();
                 _dataGuardController.StatusChanged += OnDataGuardStatusChanged;
 
@@ -8059,7 +8179,7 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
-                App.WriteCrashLog("InitializeDataGuard failed", ex);
+                App.WriteCrashLog("InitializeDataGuardAsync failed", ex);
             }
         }
 
@@ -8084,17 +8204,21 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private void RefreshDataGuardApps()
+        private async Task RefreshDataGuardAppsAsync()
         {
-            if (_dataGuardController == null) return;
+            if (_dataGuardController == null || _isRefreshingDataGuardApps) return;
+            _isRefreshingDataGuardApps = true;
 
             try
             {
                 _dataGuardSettings ??= new DataGuardSettings();
                 _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
-                _dataGuardAllApps = _dataGuardController.RefreshApps(_dataGuardSettings.AllowedApps) ?? new List<DataGuardAppEntry>();
+                var savedSnapshot = _dataGuardSettings.AllowedApps.ToList();
+                var controller = _dataGuardController;
+                var apps = await Task.Run(() => controller.RefreshApps(savedSnapshot)) ?? new List<DataGuardAppEntry>();
+                _dataGuardAllApps = apps;
                 ApplyDataGuardFilter();
-                UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                UpdateDataGuardStatusUI(controller.CurrentStatus);
 
                 if (_isExpanded && _activeTab == "DataGuard")
                 {
@@ -8111,6 +8235,10 @@ namespace IslandOS.UI
                         DataGuardStatusText.Foreground = _brushDataGuardErrorText;
                     }
                 }
+            }
+            finally
+            {
+                _isRefreshingDataGuardApps = false;
             }
         }
 
@@ -8239,7 +8367,7 @@ namespace IslandOS.UI
                 {
                     if (_dataGuardAllApps.Count == 0)
                     {
-                        RefreshDataGuardApps();
+                        await RefreshDataGuardAppsAsync();
                     }
 
                     bool enabled = await _dataGuardController.EnableAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
@@ -8398,7 +8526,7 @@ namespace IslandOS.UI
                 }
 
                 SaveDataGuardSettings();
-                RefreshDataGuardApps();
+                await RefreshDataGuardAppsAsync();
 
                 if (_dataGuardController.CurrentStatus.IsEnabled)
                 {
@@ -8437,7 +8565,7 @@ namespace IslandOS.UI
                     string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
 
                 SaveDataGuardSettings();
-                RefreshDataGuardApps();
+                await RefreshDataGuardAppsAsync();
 
                 if (_dataGuardController.CurrentStatus.IsEnabled)
                 {
@@ -8457,7 +8585,7 @@ namespace IslandOS.UI
 
         private void DataGuardRefresh_Click(object sender, RoutedEventArgs e)
         {
-            RefreshDataGuardApps();
+            _ = RefreshDataGuardAppsAsync();
         }
 
         private async void DataGuardClearAllowed_Click(object sender, RoutedEventArgs e)
@@ -8478,7 +8606,7 @@ namespace IslandOS.UI
                 }
 
                 SaveDataGuardSettings();
-                RefreshDataGuardApps();
+                await RefreshDataGuardAppsAsync();
 
                 if (_dataGuardController.CurrentStatus.IsEnabled)
                 {
@@ -9369,6 +9497,7 @@ namespace IslandOS.UI
 
             bool wasAssistant = _tinyAsrService.IsAssistantMode;
             _isVoiceListeningActive = false;
+            _lastVoiceActiveTick = Environment.TickCount64;
             _voicePollTimer?.Stop();
 
             string tail = _tinyAsrService.StopListening();
@@ -9689,7 +9818,7 @@ namespace IslandOS.UI
                         {
                             if (enable)
                             {
-                                if (_dataGuardAllApps.Count == 0) RefreshDataGuardApps();
+                                if (_dataGuardAllApps.Count == 0) await RefreshDataGuardAppsAsync();
                                 bool ok = await _dataGuardController.EnableAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
                                 reply = ok ? "Data Guard ON." : "Data Guard requires approval / failed to enable.";
                             }
@@ -9977,36 +10106,58 @@ namespace IslandOS.UI
             }
         }
 
-        public SolidColorBrush PinBackground => _isPinned
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 30, 41, 59));
+        private static readonly SolidColorBrush PinBgActive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
+        private static readonly SolidColorBrush PinBgIdle = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 30, 41, 59));
+        private static readonly SolidColorBrush PinFgActive = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 11, 12, 16));
+        private static readonly SolidColorBrush PinFgIdle = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184));
+        private static readonly SolidColorBrush BadgeImage = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 6, 182, 212));
+        private static readonly SolidColorBrush BadgeUrl = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 37, 99, 235));
+        private static readonly SolidColorBrush BadgeCode = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 147, 51, 234));
+        private static readonly SolidColorBrush BadgeText = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 8, 145, 178));
 
-        public SolidColorBrush PinForeground => _isPinned
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 11, 12, 16))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184));
+        public SolidColorBrush PinBackground => _isPinned ? PinBgActive : PinBgIdle;
+        public SolidColorBrush PinForeground => _isPinned ? PinFgActive : PinFgIdle;
 
-        public SolidColorBrush BadgeBrush { get; set; } = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 6, 182, 212));
+        public SolidColorBrush BadgeBrush { get; set; } = BadgeImage;
         public string BadgeGlyph { get; set; } = "\uE8C8";
 
-        public void ComputeVisuals(bool imageFileVerified = false)
+        public void EnsureImagePreviewLoaded(bool imageFileVerified = false)
+        {
+            if (!IsImage || _isMasked || ImagePreviewSource != null) return;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(ImagePath) && (imageFileVerified || File.Exists(ImagePath)))
+                {
+                    var bmp = new BitmapImage { DecodePixelHeight = 56 };
+                    bmp.UriSource = new Uri(ImagePath);
+                    ImagePreviewSource = bmp;
+                    Notify(nameof(ImagePreviewSource));
+                    Notify(nameof(ThumbnailAccessibleName));
+                    Notify(nameof(ThumbnailAccessibilityView));
+                }
+            }
+            catch { }
+        }
+
+        public void ReleaseImagePreview()
+        {
+            if (!IsImage || ImagePreviewSource == null) return;
+            ImagePreviewSource = null;
+            Notify(nameof(ImagePreviewSource));
+            Notify(nameof(ThumbnailAccessibleName));
+            Notify(nameof(ThumbnailAccessibilityView));
+        }
+
+        public void ComputeVisuals(bool imageFileVerified = false, bool loadThumbnail = false)
         {
             if (IsImage)
             {
-                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 6, 182, 212));
+                BadgeBrush = BadgeImage;
                 BadgeGlyph = "\uEB9F";
-                try
+                if (loadThumbnail)
                 {
-                    if (!string.IsNullOrWhiteSpace(ImagePath) && (imageFileVerified || File.Exists(ImagePath)))
-                    {
-                        var bmp = new BitmapImage
-                        {
-                            DecodePixelHeight = 56
-                        };
-                        bmp.UriSource = new Uri(ImagePath);
-                        ImagePreviewSource = bmp;
-                    }
+                    EnsureImagePreviewLoaded(imageFileVerified);
                 }
-                catch { }
                 return;
             }
 
@@ -10025,19 +10176,19 @@ namespace IslandOS.UI
 
             if (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
-                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 37, 99, 235));
+                BadgeBrush = BadgeUrl;
                 BadgeGlyph = "\uE71B";
                 return;
             }
 
             if (t.Contains("=") || t.Contains("{") || t.Contains("function") || t.Contains("public "))
             {
-                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 147, 51, 234));
+                BadgeBrush = BadgeCode;
                 BadgeGlyph = "\uE943";
                 return;
             }
 
-            BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 8, 145, 178));
+            BadgeBrush = BadgeText;
             BadgeGlyph = "\uE8C8";
         }
 

@@ -45,7 +45,8 @@ namespace IslandOS.UI
                 ["obs64.exe"] = "OBS Studio",
                 ["figma.exe"] = "Figma",
                 ["notion.exe"] = "Notion",
-                ["postman.exe"] = "Postman"
+                ["postman.exe"] = "Postman",
+                ["islandos.exe"] = "IslandOS"
             };
 
         private static readonly HashSet<string> GenericDescriptions =
@@ -159,9 +160,7 @@ namespace IslandOS.UI
                 "musnotificationux",
                 "musnotificationux.exe",
                 "compattelrunner",
-                "compattelrunner.exe",
-                "islandos",
-                "islandos.exe"
+                "compattelrunner.exe"
             };
 
         private static readonly HashSet<string> UnsafeProfileChildFolders =

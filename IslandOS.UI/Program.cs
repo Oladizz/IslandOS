@@ -10,7 +10,10 @@ namespace IslandOS.UI
 {
     public static class Program
     {
+        internal static bool IsAutoStartupLaunch { get; private set; }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
 
         [STAThread]
@@ -44,7 +47,28 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        IsAutoStartupLaunch = true;
+                        break;
+                    }
+                }
+            }
+
             if (AppUpdateService.TryApplyPendingUpdateOnLaunch())
+            {
+                return;
+            }
+
+            using var singleInstanceMutex = new Mutex(
+                initiallyOwned: true,
+                name: @"Local\IslandOS_SingleInstance_Mutex_v1",
+                out bool createdNew);
+            if (!createdNew)
             {
                 return;
             }

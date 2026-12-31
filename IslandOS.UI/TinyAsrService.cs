@@ -118,12 +118,13 @@ namespace IslandOS.UI
         private const int GWL_STYLE = -16;
         private const int ES_PASSWORD = 0x0020;
 
-        private static readonly HttpClient SharedHttp = CreateHttpClient(useProxy: true);
-        private static readonly HttpClient DirectHttp = CreateHttpClient(useProxy: false);
+        private static readonly Lazy<HttpClient> SharedHttp = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: true));
+        private static readonly Lazy<HttpClient> DirectHttp = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
 
         private readonly SemaphoreSlim _downloadGate = new SemaphoreSlim(1, 1);
         private readonly byte[] _committedBuf = new byte[8192];
         private readonly byte[] _partialBuf = new byte[4096];
+        private volatile bool _modelsLoaded;
         private bool _isDownloading;
         private int _downloadPct;
         private bool _isListening;
@@ -180,14 +181,38 @@ namespace IslandOS.UI
             }
         }
 
-        public bool IsLoaded => NativeInterop.islandos_asr_is_loaded() != 0;
+        public bool IsLoaded => _modelsLoaded;
         public bool IsListening => _isListening;
         public bool IsAssistantMode => _isAssistantMode;
+
+        public bool TryUnloadModelsIfIdle()
+        {
+            if (_isListening || _isDownloading || !_modelsLoaded)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (NativeInterop.islandos_asr_unload_models() != 0)
+                {
+                    _modelsLoaded = false;
+                    _statusMessage = AreModelsDownloaded()
+                        ? "TinyASR ready (offline — idle unloaded)"
+                        : "Download Telegram TinyASR (~34 MB) for offline voice & captions";
+                    Publish();
+                    return true;
+                }
+            }
+            catch { }
+
+            return false;
+        }
 
         public TinyAsrStatusSnapshot GetSnapshot() => new TinyAsrStatusSnapshot
         {
             ModelsDownloaded = AreModelsDownloaded(),
-            ModelsLoaded = IsLoaded,
+            ModelsLoaded = _modelsLoaded,
             IsDownloading = _isDownloading,
             DownloadPercent = _downloadPct,
             IsListening = _isListening,
@@ -198,7 +223,7 @@ namespace IslandOS.UI
 
         public async Task<(bool Ok, string Message)> EnsureModelsReadyAsync(CancellationToken ct = default)
         {
-            if (IsLoaded)
+            if (_modelsLoaded)
             {
                 return (true, "TinyASR ready (offline).");
             }
@@ -221,6 +246,7 @@ namespace IslandOS.UI
                     return (false, err);
                 }
 
+                _modelsLoaded = true;
                 UpdateStatus("TinyASR loaded — 100% offline & ready.");
                 return (true, "TinyASR ready.");
             }, ct).ConfigureAwait(false);
@@ -269,6 +295,7 @@ namespace IslandOS.UI
                     return (false, err);
                 }
 
+                _modelsLoaded = true;
                 _downloadPct = 100;
                 UpdateStatus("TinyASR ready — offline speech & captions active.");
                 return (true, "TinyASR downloaded & ready!");
@@ -367,11 +394,11 @@ namespace IslandOS.UI
         {
             try
             {
-                return await SharedHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                return await SharedHttp.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException)
             {
-                return await DirectHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                return await DirectHttp.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
         }
 

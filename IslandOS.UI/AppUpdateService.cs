@@ -31,8 +31,8 @@ namespace IslandOS.UI
     /// </summary>
     public sealed class AppUpdateService : IDisposable
     {
-        private static readonly HttpClient SharedHttpClient = CreateHttpClient(useProxy: true);
-        private static readonly HttpClient DirectHttpClient = CreateHttpClient(useProxy: false);
+        private static readonly Lazy<HttpClient> SharedHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: true));
+        private static readonly Lazy<HttpClient> DirectHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
         private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
         private CancellationTokenSource _cts = new CancellationTokenSource();
         private PendingUpdateState _pending;
@@ -66,8 +66,6 @@ namespace IslandOS.UI
                 Message = $"v{AppUpdatePolicy.FormatVersion(CurrentVersion)}",
                 IsInstalledCopy = IsInstalledCopy
             };
-
-            LoadExistingPendingState();
         }
 
         private static HttpClient CreateHttpClient(bool useProxy)
@@ -94,12 +92,12 @@ namespace IslandOS.UI
         {
             try
             {
-                return await SharedHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                return await SharedHttpClient.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException)
             {
                 // Retry once bypassing any stale Windows system proxy / WPAD configuration.
-                return await DirectHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                return await DirectHttpClient.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
         }
 
@@ -272,6 +270,7 @@ namespace IslandOS.UI
             {
                 try
                 {
+                    LoadExistingPendingState();
                     await Task.Delay(AppUpdatePolicy.InitialCheckDelay, token).ConfigureAwait(false);
                     while (!token.IsCancellationRequested)
                     {

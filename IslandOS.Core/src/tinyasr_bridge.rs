@@ -41,7 +41,7 @@ pub fn resample_48k_to_16k(samples_48k: &[f32]) -> Vec<f32> {
 /// generate `.srt` captions when the recording finishes.
 pub fn clear_recording_caption_audio() {
     if let Ok(mut buf) = LAST_RECORDING_AUDIO_16K.lock() {
-        buf.clear();
+        *buf = Vec::new();
     }
 }
 
@@ -397,6 +397,26 @@ pub extern "C" fn islandos_asr_is_loaded() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn islandos_asr_unload_models() -> i32 {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(guard) = ACTIVE_DICTATION.lock() {
+            if let Some(ref active) = *guard {
+                if active.shared.is_active.load(Ordering::Acquire) {
+                    return 0;
+                }
+            }
+        }
+    }
+
+    if let Ok(mut g) = LOADED_MODELS.lock() {
+        *g = None;
+        return 1;
+    }
+    0
+}
+
+#[no_mangle]
 pub extern "C" fn islandos_asr_transcribe_recording_to_srt(
     srt_path_utf8: *const c_char,
     lang_utf8: *const c_char,
@@ -434,7 +454,7 @@ pub extern "C" fn islandos_asr_transcribe_recording_to_srt(
     };
 
     let audio_16k = match LAST_RECORDING_AUDIO_16K.lock() {
-        Ok(buf) => buf.clone(),
+        Ok(mut buf) => std::mem::take(&mut *buf),
         Err(_) => {
             set_asr_error("Caption audio buffer lock poisoned.");
             return -4;

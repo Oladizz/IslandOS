@@ -35,6 +35,9 @@ namespace IslandOS.UI
         private static readonly TimeSpan PipeConnectTimeout = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+        private const int MaxFileDescriptionCacheEntries = 512;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _fileDescriptionCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private readonly object _stateLock = new object();
@@ -55,6 +58,32 @@ namespace IslandOS.UI
                     return CloneStatus(_status);
                 }
             }
+        }
+
+        private static string GetCachedFileDescription(string exePath)
+        {
+            if (string.IsNullOrWhiteSpace(exePath)) return "";
+            if (_fileDescriptionCache.TryGetValue(exePath, out string cached))
+            {
+                return cached;
+            }
+
+            string description = "";
+            try
+            {
+                FileVersionInfo versionInfo = FileVersionInfo.GetVersionInfo(exePath);
+                description = versionInfo.FileDescription ?? "";
+            }
+            catch
+            {
+            }
+
+            if (_fileDescriptionCache.Count >= MaxFileDescriptionCacheEntries)
+            {
+                _fileDescriptionCache.Clear();
+            }
+            _fileDescriptionCache[exePath] = description;
+            return description;
         }
 
         public List<DataGuardAppEntry> RefreshApps(IEnumerable<DataGuardSavedApp> savedApps)
@@ -90,15 +119,7 @@ namespace IslandOS.UI
                             continue;
                         }
 
-                        string description = "";
-                        try
-                        {
-                            FileVersionInfo versionInfo = FileVersionInfo.GetVersionInfo(exePath);
-                            description = versionInfo.FileDescription ?? "";
-                        }
-                        catch
-                        {
-                        }
+                        string description = GetCachedFileDescription(exePath);
 
                         string procName = "";
                         try

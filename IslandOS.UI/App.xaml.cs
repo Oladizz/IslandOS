@@ -18,7 +18,6 @@ namespace IslandOS.UI
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(CrashLogPath)!);
                 AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
                 this.UnhandledException += App_UnhandledException;
                 this.InitializeComponent();
