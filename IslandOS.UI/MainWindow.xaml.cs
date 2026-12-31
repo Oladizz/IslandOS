@@ -2759,11 +2759,36 @@ namespace IslandOS.UI
             SyncAudioWaveformState();
         }
 
+        private async Task ShutdownDataGuardBeforeExitAsync()
+        {
+            var controller = _dataGuardController;
+            if (controller == null) return;
+
+            try
+            {
+                controller.StatusChanged -= OnDataGuardStatusChanged;
+                Task disableTask = controller.DisableAsync();
+                Task completed = await Task.WhenAny(disableTask, Task.Delay(TimeSpan.FromSeconds(2)));
+                if (completed == disableTask)
+                {
+                    await disableTask;
+                }
+                else
+                {
+                    _ = disableTask.ContinueWith(
+                        static t => _ = t.Exception,
+                        TaskContinuationOptions.OnlyOnFaulted);
+                }
+            }
+            catch { }
+        }
+
         private async void ExitApp_Click(object sender, RoutedEventArgs e)
         {
             if (_isExiting) return;
             _isExiting = true;
             if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+            await ShutdownDataGuardBeforeExitAsync();
             CleanupHardwareMonitors();
             try
             {
@@ -9540,6 +9565,7 @@ namespace IslandOS.UI
             {
                 _isExiting = true;
                 if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                await ShutdownDataGuardBeforeExitAsync();
                 CleanupHardwareMonitors();
                 try
                 {

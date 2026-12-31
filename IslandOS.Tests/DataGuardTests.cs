@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1077,6 +1079,115 @@ namespace IslandOS.Tests
             Assert.Single(snapshot.AllowedExecutablePaths);
             Assert.Equal(@"C:\Program Files\Google\Chrome\Application\chrome.exe", snapshot.AllowedExecutablePaths[0]);
             Assert.True(snapshot.AllowEssentials);
+        }
+
+        [Fact]
+        public void Dispose_WhenGateIsContended_ReturnsImmediatelyWithoutBlockingOrThrowing()
+        {
+            var controller = new DataGuardController();
+            FieldInfo gateField = typeof(DataGuardController).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(gateField);
+
+            var gate = Assert.IsType<SemaphoreSlim>(gateField.GetValue(controller));
+            gate.Wait();
+
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                controller.Dispose();
+                sw.Stop();
+
+                Assert.True(
+                    sw.ElapsedMilliseconds < 100,
+                    $"DataGuardController.Dispose blocked for {sw.ElapsedMilliseconds} ms while _gate was held.");
+
+                // Repeated Dispose must remain idempotent and non-blocking.
+                Stopwatch secondSw = Stopwatch.StartNew();
+                controller.Dispose();
+                secondSw.Stop();
+                Assert.True(
+                    secondSw.ElapsedMilliseconds < 100,
+                    $"Repeated DataGuardController.Dispose blocked for {secondSw.ElapsedMilliseconds} ms.");
+
+                // The active operation holding _gate must still be able to release it without ObjectDisposedException.
+                gate.Release();
+            }
+            finally
+            {
+                gate.Dispose();
+            }
+        }
+
+        [Fact]
+        public async Task Dispose_ConcurrentWithAsyncOperationsAndRepeatedCalls_ReturnsQuicklyWithoutThrowing()
+        {
+            var controller = new DataGuardController();
+            var apps = new List<DataGuardAppEntry>
+            {
+                new DataGuardAppEntry
+                {
+                    DisplayName = "Chrome",
+                    ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    IsAllowed = true,
+                    ResolvedExecutablePaths = new List<string>
+                    {
+                        @"C:\Program Files\Google\Chrome\Application\chrome.exe"
+                    }
+                }
+            };
+
+            Task syncTask = controller.SyncAllowedAppsAsync(apps, allowEssentials: true);
+            Task disableTask = controller.DisableAsync();
+
+            Stopwatch sw = Stopwatch.StartNew();
+            controller.Dispose();
+            controller.Dispose();
+            sw.Stop();
+
+            Assert.True(
+                sw.ElapsedMilliseconds < 100,
+                $"Concurrent DataGuardController.Dispose blocked for {sw.ElapsedMilliseconds} ms.");
+
+            await Task.WhenAll(syncTask, disableTask);
+        }
+
+        [Fact]
+        public void DataGuardShutdown_SourceCheck_IsNonBlockingOnCallerThread()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.DoesNotContain("StopHelperSynchronously", controllerCs);
+            Assert.DoesNotContain(".GetAwaiter().GetResult()", controllerCs);
+
+            Match disposeMatch = Regex.Match(
+                controllerCs,
+                @"public void Dispose\(\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
+                RegexOptions.Multiline);
+            Assert.True(disposeMatch.Success, "Could not locate DataGuardController.Dispose() method.");
+
+            string disposeBody = disposeMatch.Groups["body"].Value;
+            Assert.DoesNotContain("_gate.Wait(StopTimeout)", disposeBody);
+            Assert.DoesNotContain("WaitForExit(", disposeBody);
+            Assert.Contains("_gate.Wait(0)", disposeBody);
+
+            Match exitClickMatch = Regex.Match(
+                mainWindowCs,
+                @"private async void ExitApp_Click\([^\)]*\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
+                RegexOptions.Multiline);
+            Assert.True(exitClickMatch.Success, "Could not locate ExitApp_Click in MainWindow.xaml.cs.");
+
+            string exitClickBody = exitClickMatch.Groups["body"].Value;
+            int asyncShutdownIndex = exitClickBody.IndexOf("ShutdownDataGuardBeforeExitAsync", StringComparison.Ordinal);
+            if (asyncShutdownIndex < 0)
+            {
+                asyncShutdownIndex = exitClickBody.IndexOf("DisableAsync", StringComparison.Ordinal);
+            }
+            int cleanupIndex = exitClickBody.IndexOf("CleanupHardwareMonitors()", StringComparison.Ordinal);
+            Assert.True(asyncShutdownIndex >= 0, "ExitApp_Click must await async Data Guard shutdown.");
+            Assert.True(cleanupIndex > asyncShutdownIndex, "ExitApp_Click must await async Data Guard shutdown before CleanupHardwareMonitors().");
+            Assert.Contains("DisableAsync()", mainWindowCs);
         }
     }
 }
