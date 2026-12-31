@@ -316,6 +316,10 @@ namespace IslandOS.UI
         private DataGuardSettings _dataGuardSettings = new();
         private List<DataGuardAppEntry> _dataGuardAllApps = new();
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
+        private readonly ObservableCollection<DataGuardBlockedEvent> _dataGuardBlockedApps = new();
+        private DispatcherTimer _dataGuardBlockedPollTimer;
+        private bool _isPollingDataGuardBlocked = false;
+        private bool _wasDataGuardEnabled = false;
         private bool _isUpdatingDataGuardToggle = false;
         private CancellationTokenSource _dataGuardRefreshCts;
         private long _dataGuardRefreshSequence;
@@ -326,6 +330,10 @@ namespace IslandOS.UI
         private readonly ObservableCollection<WifiSessionAppUsage> _wifiSessionApps = new();
         private string _wifiSessionDataPath;
         private bool _isDataGuardWifiView = false;
+        private bool _isCurrentWifiMetered = false;
+        private string _currentWifiMeteredSsid = "";
+        private string _dismissedMeteredSsid = "";
+        private string _notifiedMeteredSsid = "";
 
         // Screen Recorder State (Phase 1)
         private ScreenRecorderController _recorderController;
@@ -4094,9 +4102,12 @@ namespace IslandOS.UI
 
                 case "DataGuard":
                     if (DataGuardAppsListView != null) DataGuardAppsListView.ItemsSource = _dataGuardVisibleApps;
+                    if (DataGuardBlockedListView != null) DataGuardBlockedListView.ItemsSource = _dataGuardBlockedApps;
                     if (WifiSessionAppsListView != null) WifiSessionAppsListView.ItemsSource = _wifiSessionApps;
                     if (_dataGuardController != null) UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                     ApplyDataGuardFilter();
+                    UpdateDataGuardMeteredBannerUI();
+                    UpdateDataGuardBlockedSectionVisibility();
                     SetDataGuardSubView(_isDataGuardWifiView);
                     break;
 
@@ -4273,6 +4284,10 @@ namespace IslandOS.UI
             {
                 _ = RefreshDataGuardAppsAsync();
                 SampleAndRenderWifiSession(refreshApps: _isDataGuardWifiView);
+                if (_dataGuardController?.CurrentStatus.IsEnabled == true)
+                {
+                    _ = RefreshDataGuardBlockedEventsAsync();
+                }
             }
             else if (tag == "Shelf")
             {
@@ -5207,6 +5222,17 @@ namespace IslandOS.UI
                 else if (!runMaint && _idleMaintenanceTimer.IsEnabled) _idleMaintenanceTimer.Stop();
             }
 
+            if (_dataGuardBlockedPollTimer != null)
+            {
+                bool runBlockedPoll = !_isHidden &&
+                    _isExpanded &&
+                    _activeTab == "DataGuard" &&
+                    !_isDataGuardWifiView &&
+                    _dataGuardController?.CurrentStatus.IsEnabled == true;
+                if (runBlockedPoll && !_dataGuardBlockedPollTimer.IsEnabled) _dataGuardBlockedPollTimer.Start();
+                else if (!runBlockedPoll && _dataGuardBlockedPollTimer.IsEnabled) _dataGuardBlockedPollTimer.Stop();
+            }
+
             SyncVoiceAndTopLineTimers();
         }
 
@@ -5442,6 +5468,7 @@ namespace IslandOS.UI
 
             try
             {
+                _dataGuardBlockedPollTimer?.Stop();
                 CancelDataGuardRefresh();
                 if (_dataGuardController != null)
                 {
@@ -9835,6 +9862,12 @@ namespace IslandOS.UI
                 _dataGuardController = new DataGuardController();
                 _dataGuardController.StatusChanged += OnDataGuardStatusChanged;
 
+                _dataGuardBlockedPollTimer = new DispatcherTimer
+                {
+                    Interval = TimeSpan.FromSeconds(2)
+                };
+                _dataGuardBlockedPollTimer.Tick += (_, _) => _ = RefreshDataGuardBlockedEventsAsync();
+
                 // Never auto-enable Data Guard on startup (avoid surprise UAC or silently cutting off internet).
                 UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
             }
@@ -9883,9 +9916,93 @@ namespace IslandOS.UI
         {
             DispatcherQueue.TryEnqueue(() =>
             {
+                status ??= new DataGuardStatus();
+                bool unexpectedStop = _wasDataGuardEnabled && !status.IsEnabled && !string.IsNullOrWhiteSpace(status.LastError);
+                _wasDataGuardEnabled = status.IsEnabled;
+
+                if (!status.IsEnabled && _dataGuardBlockedApps.Count > 0)
+                {
+                    _dataGuardBlockedApps.Clear();
+                    UpdateDataGuardBlockedSectionVisibility();
+                }
+
                 UpdateDataGuardStatusUI(status);
                 UpdateCollapsedState();
+                SyncActiveTimers();
+
+                if (status.IsEnabled && _isExpanded && _activeTab == "DataGuard" && !_isDataGuardWifiView)
+                {
+                    _ = RefreshDataGuardBlockedEventsAsync();
+                }
+
+                if (unexpectedStop)
+                {
+                    ShowNotificationBanner(
+                        "DATA GUARD",
+                        "Data Guard stopped unexpectedly",
+                        status.LastError,
+                        "\uE7BA",
+                        "DataGuard");
+                }
             });
+        }
+
+        private static List<DataGuardSavedApp> CloneSavedApps(List<DataGuardSavedApp> source)
+        {
+            if (source == null) return new List<DataGuardSavedApp>();
+            return source
+                .Where(s => s != null)
+                .Select(s => new DataGuardSavedApp
+                {
+                    DisplayName = s.DisplayName,
+                    ExecutablePath = s.ExecutablePath,
+                    IsAllowed = s.IsAllowed,
+                    IsUserAdded = s.IsUserAdded
+                })
+                .ToList();
+        }
+
+        private static Dictionary<string, bool> SnapshotAllowedStates(IEnumerable<DataGuardAppEntry> entries)
+        {
+            var map = new Dictionary<string, bool>(StringComparer.Ordinal);
+            if (entries == null) return map;
+            foreach (var entry in entries)
+            {
+                if (entry == null || string.IsNullOrWhiteSpace(entry.ExecutablePath)) continue;
+                string key = DataGuardAppResolver.NormalizePathKey(entry.ExecutablePath);
+                if (!string.IsNullOrEmpty(key))
+                {
+                    map[key] = entry.IsAllowed;
+                }
+            }
+            return map;
+        }
+
+        private void RestoreDataGuardState(List<DataGuardSavedApp> savedSnapshot, Dictionary<string, bool> allowedSnapshot)
+        {
+            _dataGuardSettings ??= new DataGuardSettings();
+            _dataGuardSettings.AllowedApps = savedSnapshot ?? new List<DataGuardSavedApp>();
+
+            if (allowedSnapshot != null)
+            {
+                foreach (var entry in _dataGuardAllApps)
+                {
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.ExecutablePath)) continue;
+                    string key = DataGuardAppResolver.NormalizePathKey(entry.ExecutablePath);
+                    if (allowedSnapshot.TryGetValue(key, out bool prevAllowed))
+                    {
+                        entry.IsAllowed = prevAllowed;
+                    }
+                }
+            }
+
+            SaveDataGuardSettings();
+            ApplyDataGuardFilter();
+            SyncWifiSessionAppsDataGuardState();
+            if (_dataGuardController != null)
+            {
+                UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+            }
         }
 
         private void SaveDataGuardSettings()
@@ -9954,6 +10071,7 @@ namespace IslandOS.UI
 
                 _dataGuardAllApps = apps;
                 ApplyDataGuardFilter();
+                SyncWifiSessionAppsDataGuardState();
                 UpdateDataGuardStatusUI(controller.CurrentStatus);
 
                 if (_isExpanded && _activeTab == "DataGuard")
@@ -10028,7 +10146,9 @@ namespace IslandOS.UI
 
             if (DataGuardStatusText != null)
             {
-                DataGuardStatusText.Text = AccessibleStateFormatter.FormatDataGuardErrorText(errorMessage);
+                string formattedError = AccessibleStateFormatter.FormatDataGuardErrorText(errorMessage);
+                DataGuardStatusText.Text = formattedError;
+                ToolTipService.SetToolTip(DataGuardStatusText, formattedError);
                 if (_brushDataGuardErrorText != null)
                 {
                     DataGuardStatusText.Foreground = _brushDataGuardErrorText;
@@ -10045,6 +10165,7 @@ namespace IslandOS.UI
             }
 
             status ??= new DataGuardStatus();
+            int allowedAppsCount = _dataGuardAllApps.Count(a => a.IsAllowed);
 
             if (status.IsBusy)
             {
@@ -10053,11 +10174,12 @@ namespace IslandOS.UI
                 DataGuardStatusBadge.Background = _brushDataGuardBusyBg;
                 DataGuardStatusBadgeText.Foreground = _brushDataGuardBusyText;
                 DataGuardStatusBadgeText.Text = "BUSY";
-                DataGuardStatusText.Text = string.IsNullOrWhiteSpace(status.Message)
-                    ? "Updating Data Guard rules..."
-                    : status.Message;
+                string busyText = DataGuardStatusFormatter.FormatStatusText(status, allowedAppsCount);
+                DataGuardStatusText.Text = busyText;
+                ToolTipService.SetToolTip(DataGuardStatusText, busyText);
                 DataGuardStatusText.Foreground = _brushDataGuardBusyText;
                 DataGuardMasterToggle.IsEnabled = false;
+                UpdateDataGuardMeteredBannerUI();
                 return;
             }
 
@@ -10076,15 +10198,18 @@ namespace IslandOS.UI
                 _isUpdatingDataGuardToggle = false;
             }
 
-            int allowedAppsCount = _dataGuardAllApps.Count(a => a.IsAllowed);
-
             if (!string.IsNullOrWhiteSpace(status.LastError))
             {
                 ShowDataGuardError(status.LastError);
+                UpdateDataGuardMeteredBannerUI();
                 return;
             }
 
             if (DataGuardErrorIcon != null) DataGuardErrorIcon.Visibility = Visibility.Collapsed;
+
+            string statusText = DataGuardStatusFormatter.FormatStatusText(status, allowedAppsCount);
+            DataGuardStatusText.Text = statusText;
+            ToolTipService.SetToolTip(DataGuardStatusText, statusText);
 
             if (status.IsEnabled)
             {
@@ -10093,32 +10218,22 @@ namespace IslandOS.UI
                 DataGuardStatusBadgeText.Foreground = _brushDataGuardOnText;
                 DataGuardStatusBadgeText.Text = "ON";
 
-                if (allowedAppsCount == 0)
+                if (allowedAppsCount == 0 && status.AllowedAppCount == 0)
                 {
-                    DataGuardStatusText.Text = "Blocking all";
                     DataGuardStatusText.Foreground = _brushDataGuardBusyText;
                 }
                 else
                 {
-                    DataGuardStatusText.Text = $"{status.AllowedAppCount} allowed";
                     DataGuardStatusText.Foreground = _brushDataGuardStatusOn;
                 }
             }
             else
             {
                 DataGuardStatusBadge.Visibility = Visibility.Collapsed;
-
-                if (allowedAppsCount > 0)
-                {
-                    DataGuardStatusText.Text = $"Off · {allowedAppsCount} selected";
-                    DataGuardStatusText.Foreground = _brushDataGuardOffText;
-                }
-                else
-                {
-                    DataGuardStatusText.Text = "Off";
-                    DataGuardStatusText.Foreground = _brushDataGuardOffText;
-                }
+                DataGuardStatusText.Foreground = _brushDataGuardOffText;
             }
+
+            UpdateDataGuardMeteredBannerUI();
         }
 
         private void DataGuardMasterToggle_Toggled(object sender, RoutedEventArgs e)
@@ -10204,6 +10319,9 @@ namespace IslandOS.UI
                     }
 
                     bool isAllowed = !entry.IsAllowed;
+                    var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                    var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
+
                     entry.IsAllowed = isAllowed;
 
                     _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
@@ -10228,12 +10346,22 @@ namespace IslandOS.UI
                     }
 
                     SaveDataGuardSettings();
+                    SyncWifiSessionAppsDataGuardState();
                     UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        if (!synced)
+                        {
+                            RestoreDataGuardState(prevSaved, prevAllowed);
+                            return;
+                        }
                         UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                        if (isAllowed)
+                        {
+                            RemoveBlockedFeedEntriesForPath(entry.ExecutablePath);
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -10241,6 +10369,68 @@ namespace IslandOS.UI
                     ShowDataGuardError($"Could not update app rule: {ex.Message}");
                 }
             });
+        }
+
+        private async Task AddDataGuardAppFromPickerAsync()
+        {
+            if (_dataGuardController == null) return;
+
+            var picker = new FileOpenPicker();
+            InitializeWithWindow.Initialize(picker, _hwnd);
+            picker.FileTypeFilter.Add(".exe");
+            var file = await picker.PickSingleFileAsync();
+            if (file == null)
+            {
+                return;
+            }
+
+            if (!DataGuardAppResolver.IsValidWindowsExecutablePath(file.Path, out string validationError))
+            {
+                ShowDataGuardError(string.IsNullOrWhiteSpace(validationError)
+                    ? "Please select a valid Windows .exe file."
+                    : validationError);
+                return;
+            }
+
+            _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+            var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+            var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
+
+            string pathKey = DataGuardAppResolver.NormalizePathKey(file.Path);
+            var existing = _dataGuardSettings.AllowedApps.FirstOrDefault(s =>
+                string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
+
+            if (existing != null)
+            {
+                existing.IsAllowed = true;
+                existing.IsUserAdded = true;
+            }
+            else
+            {
+                _dataGuardSettings.AllowedApps.Add(new DataGuardSavedApp
+                {
+                    DisplayName = DataGuardAppResolver.GetFriendlyAppName(file.Path),
+                    ExecutablePath = file.Path,
+                    IsAllowed = true,
+                    IsUserAdded = true
+                });
+            }
+
+            SaveDataGuardSettings();
+            await RefreshDataGuardAppsAsync();
+
+            if (_dataGuardController.CurrentStatus.IsEnabled)
+            {
+                bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                if (!synced)
+                {
+                    RestoreDataGuardState(prevSaved, prevAllowed);
+                    await RefreshDataGuardAppsAsync();
+                    return;
+                }
+                UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                RemoveBlockedFeedEntriesForPath(file.Path);
+            }
         }
 
         private void DataGuardAddApp_Click(object sender, RoutedEventArgs e)
@@ -10251,52 +10441,7 @@ namespace IslandOS.UI
 
                 try
                 {
-                    var picker = new FileOpenPicker();
-                    InitializeWithWindow.Initialize(picker, _hwnd);
-                    picker.FileTypeFilter.Add(".exe");
-                    var file = await picker.PickSingleFileAsync();
-                    if (file == null)
-                    {
-                        return;
-                    }
-
-                    if (!DataGuardAppResolver.IsValidWindowsExecutablePath(file.Path, out string validationError))
-                    {
-                        ShowDataGuardError(string.IsNullOrWhiteSpace(validationError)
-                            ? "Please select a valid Windows .exe file."
-                            : validationError);
-                        return;
-                    }
-
-                    _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
-                    string pathKey = DataGuardAppResolver.NormalizePathKey(file.Path);
-                    var existing = _dataGuardSettings.AllowedApps.FirstOrDefault(s =>
-                        string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
-
-                    if (existing != null)
-                    {
-                        existing.IsAllowed = true;
-                        existing.IsUserAdded = true;
-                    }
-                    else
-                    {
-                        _dataGuardSettings.AllowedApps.Add(new DataGuardSavedApp
-                        {
-                            DisplayName = DataGuardAppResolver.GetFriendlyAppName(file.Path),
-                            ExecutablePath = file.Path,
-                            IsAllowed = true,
-                            IsUserAdded = true
-                        });
-                    }
-
-                    SaveDataGuardSettings();
-                    await RefreshDataGuardAppsAsync();
-
-                    if (_dataGuardController.CurrentStatus.IsEnabled)
-                    {
-                        await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
-                        UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
-                    }
+                    await AddDataGuardAppFromPickerAsync();
                 }
                 catch (Exception ex)
                 {
@@ -10323,6 +10468,9 @@ namespace IslandOS.UI
                     }
 
                     _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                    var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                    var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
+
                     string pathKey = DataGuardAppResolver.NormalizePathKey(entry.ExecutablePath);
                     _dataGuardSettings.AllowedApps.RemoveAll(s =>
                         string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
@@ -10332,7 +10480,13 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        if (!synced)
+                        {
+                            RestoreDataGuardState(prevSaved, prevAllowed);
+                            await RefreshDataGuardAppsAsync();
+                            return;
+                        }
                         UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                     }
                 }
@@ -10346,17 +10500,74 @@ namespace IslandOS.UI
         private void DataGuardRefresh_Click(object sender, RoutedEventArgs e)
         {
             _ = RefreshDataGuardAppsAsync();
+            if (_dataGuardController?.CurrentStatus.IsEnabled == true)
+            {
+                _ = RefreshDataGuardBlockedEventsAsync();
+            }
         }
 
         private void DataGuardClearAllowed_Click(object sender, RoutedEventArgs e)
         {
-            RunUiAction(nameof(DataGuardClearAllowed_Click), async () =>
+            if (_dataGuardController == null) return;
+
+            int allowedCount = _dataGuardAllApps.Count(a => a.IsAllowed);
+            if (allowedCount == 0)
+            {
+                allowedCount = _dataGuardSettings?.AllowedApps?.Count(s => s != null && s.IsAllowed) ?? 0;
+            }
+
+            if (allowedCount == 0)
+            {
+                if (DataGuardClearConfirmBar != null) DataGuardClearConfirmBar.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            if (DataGuardClearConfirmText != null)
+            {
+                DataGuardClearConfirmText.Text = _dataGuardController.CurrentStatus.IsEnabled
+                    ? $"Clear {allowedCount} allowed {(allowedCount == 1 ? "app" : "apps")}? Non-essential traffic will be blocked."
+                    : $"Clear {allowedCount} allowed {(allowedCount == 1 ? "app" : "apps")}?";
+            }
+
+            if (DataGuardClearConfirmBar != null)
+            {
+                DataGuardClearConfirmBar.Visibility = Visibility.Visible;
+                if (_isExpanded && _activeTab == "DataGuard")
+                {
+                    RecalculateTargetSize();
+                }
+            }
+        }
+
+        private void DataGuardClearCancel_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataGuardClearConfirmBar != null)
+            {
+                DataGuardClearConfirmBar.Visibility = Visibility.Collapsed;
+                if (_isExpanded && _activeTab == "DataGuard")
+                {
+                    RecalculateTargetSize();
+                }
+            }
+        }
+
+        private void DataGuardClearConfirm_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataGuardClearConfirmBar != null)
+            {
+                DataGuardClearConfirmBar.Visibility = Visibility.Collapsed;
+            }
+
+            RunUiAction(nameof(DataGuardClearConfirm_Click), async () =>
             {
                 if (_dataGuardController == null) return;
 
                 try
                 {
                     _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                    var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                    var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
+
                     foreach (var saved in _dataGuardSettings.AllowedApps)
                     {
                         saved.IsAllowed = false;
@@ -10372,7 +10583,13 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        if (!synced)
+                        {
+                            RestoreDataGuardState(prevSaved, prevAllowed);
+                            await RefreshDataGuardAppsAsync();
+                            return;
+                        }
                     }
 
                     UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
@@ -10382,6 +10599,230 @@ namespace IslandOS.UI
                     ShowDataGuardError($"Could not clear apps: {ex.Message}");
                 }
             });
+        }
+
+        private void UpdateDataGuardBlockedSectionVisibility()
+        {
+            if (DataGuardBlockedSection == null) return;
+
+            bool shouldShow = _dataGuardController?.CurrentStatus.IsEnabled == true && _dataGuardBlockedApps.Count > 0;
+            Visibility target = shouldShow ? Visibility.Visible : Visibility.Collapsed;
+            bool changed = DataGuardBlockedSection.Visibility != target;
+            DataGuardBlockedSection.Visibility = target;
+
+            if (DataGuardBlockedCountText != null)
+            {
+                DataGuardBlockedCountText.Text = _dataGuardBlockedApps.Count.ToString();
+            }
+
+            if (changed && _isExpanded && _activeTab == "DataGuard")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void RemoveBlockedFeedEntriesForPath(string executablePath)
+        {
+            string key = DataGuardAppResolver.NormalizePathKey(executablePath);
+            if (string.IsNullOrEmpty(key)) return;
+
+            bool removed = false;
+            for (int i = _dataGuardBlockedApps.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(DataGuardAppResolver.NormalizePathKey(_dataGuardBlockedApps[i].ExecutablePath), key, StringComparison.Ordinal))
+                {
+                    _dataGuardBlockedApps.RemoveAt(i);
+                    removed = true;
+                }
+            }
+
+            if (removed)
+            {
+                UpdateDataGuardBlockedSectionVisibility();
+            }
+        }
+
+        private async Task RefreshDataGuardBlockedEventsAsync()
+        {
+            var controller = _dataGuardController;
+            if (controller == null || _isExiting || _isPollingDataGuardBlocked || !controller.CurrentStatus.IsEnabled)
+            {
+                return;
+            }
+
+            _isPollingDataGuardBlocked = true;
+            try
+            {
+                var events = await controller.GetBlockedEventsAsync();
+                if (_isExiting || _dataGuardController == null || !controller.CurrentStatus.IsEnabled)
+                {
+                    return;
+                }
+
+                var allowedKeys = new HashSet<string>(
+                    _dataGuardAllApps
+                        .Where(a => a != null && a.IsAllowed && !string.IsNullOrWhiteSpace(a.ExecutablePath))
+                        .Select(a => DataGuardAppResolver.NormalizePathKey(a.ExecutablePath)),
+                    StringComparer.Ordinal);
+
+                var filtered = (events ?? new List<DataGuardBlockedEvent>())
+                    .Where(e => e != null && !string.IsNullOrWhiteSpace(e.ExecutablePath))
+                    .Where(e => !allowedKeys.Contains(DataGuardAppResolver.NormalizePathKey(e.ExecutablePath)))
+                    .ToList();
+
+                _dataGuardBlockedApps.Clear();
+                foreach (var item in filtered)
+                {
+                    _dataGuardBlockedApps.Add(item);
+                }
+
+                UpdateDataGuardBlockedSectionVisibility();
+            }
+            catch { }
+            finally
+            {
+                _isPollingDataGuardBlocked = false;
+            }
+        }
+
+        private void DataGuardAllowBlockedApp_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(DataGuardAllowBlockedApp_Click), async () =>
+            {
+                if (sender is not FrameworkElement el || _dataGuardController == null) return;
+
+                string exePath = el.Tag as string;
+                if (string.IsNullOrWhiteSpace(exePath) && el.DataContext is DataGuardBlockedEvent ev)
+                {
+                    exePath = ev.ExecutablePath;
+                }
+
+                if (string.IsNullOrWhiteSpace(exePath) ||
+                    !DataGuardAppResolver.IsValidWindowsExecutablePath(exePath, out _))
+                {
+                    return;
+                }
+
+                try
+                {
+                    _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                    var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                    var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
+
+                    string pathKey = DataGuardAppResolver.NormalizePathKey(exePath);
+                    string friendly = DataGuardAppResolver.GetFriendlyAppName(exePath);
+
+                    var existingEntry = _dataGuardAllApps.FirstOrDefault(a =>
+                        string.Equals(DataGuardAppResolver.NormalizePathKey(a.ExecutablePath), pathKey, StringComparison.Ordinal));
+                    if (existingEntry != null)
+                    {
+                        existingEntry.IsAllowed = true;
+                    }
+
+                    var saved = _dataGuardSettings.AllowedApps.FirstOrDefault(s =>
+                        string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
+                    if (saved != null)
+                    {
+                        saved.IsAllowed = true;
+                        saved.DisplayName = friendly;
+                    }
+                    else
+                    {
+                        _dataGuardSettings.AllowedApps.Add(new DataGuardSavedApp
+                        {
+                            DisplayName = friendly,
+                            ExecutablePath = exePath,
+                            IsAllowed = true,
+                            IsUserAdded = true
+                        });
+                    }
+
+                    SaveDataGuardSettings();
+                    await RefreshDataGuardAppsAsync();
+
+                    if (_dataGuardController.CurrentStatus.IsEnabled)
+                    {
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        if (!synced)
+                        {
+                            RestoreDataGuardState(prevSaved, prevAllowed);
+                            await RefreshDataGuardAppsAsync();
+                            return;
+                        }
+                        UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                    }
+
+                    RemoveBlockedFeedEntriesForPath(exePath);
+                }
+                catch (Exception ex)
+                {
+                    ShowDataGuardError($"Could not allow app: {ex.Message}");
+                }
+            });
+        }
+
+        private void UpdateDataGuardMeteredBannerUI()
+        {
+            if (DataGuardMeteredBadge != null)
+            {
+                DataGuardMeteredBadge.Visibility = _isCurrentWifiMetered ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (DataGuardMeteredBanner == null) return;
+
+            bool isGuardOn = _dataGuardController?.CurrentStatus.IsEnabled == true;
+            bool isDismissed = !string.IsNullOrEmpty(_currentWifiMeteredSsid) &&
+                string.Equals(_dismissedMeteredSsid, _currentWifiMeteredSsid, StringComparison.OrdinalIgnoreCase);
+
+            bool showBanner = _isCurrentWifiMetered && !isGuardOn && !isDismissed;
+            Visibility target = showBanner ? Visibility.Visible : Visibility.Collapsed;
+            bool changed = DataGuardMeteredBanner.Visibility != target;
+            DataGuardMeteredBanner.Visibility = target;
+
+            if (showBanner && DataGuardMeteredBannerText != null)
+            {
+                DataGuardMeteredBannerText.Text = string.IsNullOrWhiteSpace(_currentWifiMeteredSsid)
+                    ? "Metered Wi-Fi detected"
+                    : $"Metered: {_currentWifiMeteredSsid}";
+            }
+
+            if (changed && _isExpanded && _activeTab == "DataGuard")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void DataGuardMeteredEnable_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(DataGuardMeteredEnable_Click), async () =>
+            {
+                if (_dataGuardController == null || _dataGuardController.CurrentStatus.IsEnabled)
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (_dataGuardAllApps.Count == 0)
+                    {
+                        await RefreshDataGuardAppsAsync();
+                    }
+
+                    await _dataGuardController.EnableAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                    UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                    UpdateCollapsedState();
+                }
+                catch (Exception ex)
+                {
+                    ShowDataGuardError($"Data Guard error: {ex.Message}");
+                }
+            });
+        }
+
+        private void DataGuardMeteredDismiss_Click(object sender, RoutedEventArgs e)
+        {
+            _dismissedMeteredSsid = _currentWifiMeteredSsid;
+            UpdateDataGuardMeteredBannerUI();
         }
 
         private void SetDataGuardSearchOpen(bool open)
@@ -10528,6 +10969,35 @@ namespace IslandOS.UI
                 }
             }
 
+            bool showMetered = snap.IsConnected && snap.IsMetered;
+            _isCurrentWifiMetered = showMetered;
+            _currentWifiMeteredSsid = snap.IsConnected ? (rec?.Ssid ?? "") : "";
+            if (!showMetered)
+            {
+                _notifiedMeteredSsid = "";
+            }
+
+            if (WifiMeteredBadge != null)
+            {
+                WifiMeteredBadge.Visibility = showMetered ? Visibility.Visible : Visibility.Collapsed;
+            }
+            UpdateDataGuardMeteredBannerUI();
+
+            if (snap.MeteredJustDetected && showMetered && _dataGuardController?.CurrentStatus.IsEnabled != true)
+            {
+                string ssidKey = _currentWifiMeteredSsid ?? "";
+                if (!string.Equals(_notifiedMeteredSsid, ssidKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    _notifiedMeteredSsid = ssidKey;
+                    ShowNotificationBanner(
+                        "METERED WI-FI",
+                        string.IsNullOrWhiteSpace(ssidKey) ? "Metered network detected" : $"Metered: {ssidKey}",
+                        "Open Data Guard to turn on protection and save data",
+                        "\uE701",
+                        "DataGuard");
+                }
+            }
+
             if (WifiSessionResetBtn != null)
             {
                 WifiSessionResetBtn.Visibility = snap.IsConnected ? Visibility.Visible : Visibility.Collapsed;
@@ -10568,6 +11038,8 @@ namespace IslandOS.UI
                 }
             }
 
+            SyncWifiSessionAppsDataGuardState();
+
             if (WifiSessionAppsEmptyText != null)
             {
                 WifiSessionAppsEmptyText.Visibility = _wifiSessionApps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -10576,6 +11048,93 @@ namespace IslandOS.UI
                     WifiSessionAppsEmptyText.Text = "No app data yet";
                 }
             }
+        }
+
+        private void SyncWifiSessionAppsDataGuardState()
+        {
+            foreach (var app in _wifiSessionApps)
+            {
+                if (app == null) continue;
+                var match = DataGuardAppResolver.FindMatchingAppEntry(app.AppName, app.AttributionId, _dataGuardAllApps);
+                app.IsAllowedInDataGuard = match?.IsAllowed ?? false;
+                app.MatchedExecutablePath = match?.ExecutablePath ?? "";
+            }
+        }
+
+        private void WifiSessionAppAction_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(WifiSessionAppAction_Click), async () =>
+            {
+                if (sender is not FrameworkElement el || el.DataContext is not WifiSessionAppUsage usage || _dataGuardController == null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (_dataGuardAllApps.Count == 0)
+                    {
+                        await RefreshDataGuardAppsAsync();
+                    }
+
+                    var match = DataGuardAppResolver.FindMatchingAppEntry(usage.AppName, usage.AttributionId, _dataGuardAllApps);
+                    if (match == null)
+                    {
+                        await AddDataGuardAppFromPickerAsync();
+                        SyncWifiSessionAppsDataGuardState();
+                        return;
+                    }
+
+                    bool targetAllowed = !match.IsAllowed;
+                    var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                    var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
+
+                    match.IsAllowed = targetAllowed;
+                    _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                    string pathKey = DataGuardAppResolver.NormalizePathKey(match.ExecutablePath);
+                    var saved = _dataGuardSettings.AllowedApps.FirstOrDefault(s =>
+                        string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
+
+                    if (saved != null)
+                    {
+                        saved.IsAllowed = targetAllowed;
+                        saved.DisplayName = match.DisplayName;
+                    }
+                    else if (targetAllowed)
+                    {
+                        _dataGuardSettings.AllowedApps.Add(new DataGuardSavedApp
+                        {
+                            DisplayName = match.DisplayName,
+                            ExecutablePath = match.ExecutablePath,
+                            IsAllowed = true,
+                            IsUserAdded = match.IsUserAdded
+                        });
+                    }
+
+                    SaveDataGuardSettings();
+                    SyncWifiSessionAppsDataGuardState();
+                    UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+
+                    if (_dataGuardController.CurrentStatus.IsEnabled)
+                    {
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        if (!synced)
+                        {
+                            RestoreDataGuardState(prevSaved, prevAllowed);
+                            return;
+                        }
+                        UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                        if (targetAllowed)
+                        {
+                            RemoveBlockedFeedEntriesForPath(match.ExecutablePath);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShowDataGuardError($"Could not update app rule: {ex.Message}");
+                }
+            });
         }
 
         private void SetDataGuardSubView(bool showWifiUsage)
@@ -10597,6 +11156,12 @@ namespace IslandOS.UI
             {
                 SampleAndRenderWifiSession(refreshApps: true);
             }
+            else if (_dataGuardController?.CurrentStatus.IsEnabled == true && _isExpanded && _activeTab == "DataGuard")
+            {
+                _ = RefreshDataGuardBlockedEventsAsync();
+            }
+
+            SyncActiveTimers();
 
             if (_isExpanded && _activeTab == "DataGuard")
             {
@@ -12004,6 +12569,8 @@ namespace IslandOS.UI
                                 string friendly = DataGuardAppResolver.GetFriendlyAppName(appInfo.ExePath);
                                 var match = _dataGuardAllApps.FirstOrDefault(a =>
                                     string.Equals(DataGuardAppResolver.NormalizePathKey(a.ExecutablePath), key, StringComparison.Ordinal));
+                                var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                                var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
                                 if (match != null)
                                 {
                                     match.IsAllowed = allow;
@@ -12027,10 +12594,17 @@ namespace IslandOS.UI
                                     });
                                 }
                                 SaveDataGuardSettings();
+                                SyncWifiSessionAppsDataGuardState();
                                 UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                                 if (_dataGuardController.CurrentStatus.IsEnabled)
                                 {
-                                    await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                                    bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                                    if (!synced)
+                                    {
+                                        RestoreDataGuardState(prevSaved, prevAllowed);
+                                        reply = $"Failed to update {friendly} in Guard.";
+                                        break;
+                                    }
                                     UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                                 }
                                 reply = allow ? $"Allowed {friendly} in Guard." : $"Blocked {friendly} in Guard.";
@@ -12346,6 +12920,8 @@ namespace IslandOS.UI
                             break;
                         }
 
+                        var prevSaved = CloneSavedApps(_dataGuardSettings.AllowedApps);
+                        var prevAllowed = SnapshotAllowedStates(_dataGuardAllApps);
                         match.IsAllowed = allow;
                         _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
                         string pathKey = DataGuardAppResolver.NormalizePathKey(match.ExecutablePath);
@@ -12367,10 +12943,17 @@ namespace IslandOS.UI
                             });
                         }
                         SaveDataGuardSettings();
+                        SyncWifiSessionAppsDataGuardState();
                         UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                         if (_dataGuardController.CurrentStatus.IsEnabled)
                         {
-                            await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                            bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                            if (!synced)
+                            {
+                                RestoreDataGuardState(prevSaved, prevAllowed);
+                                reply = $"Failed to update {match.DisplayName} in Guard.";
+                                break;
+                            }
                             UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                         }
                         reply = allow ? $"Allowed {match.DisplayName} in Guard." : $"Blocked {match.DisplayName} in Guard.";

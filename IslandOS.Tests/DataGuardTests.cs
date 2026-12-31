@@ -1949,6 +1949,289 @@ namespace IslandOS.Tests
                 cachedWatch.ElapsedTicks < uncachedWatch.ElapsedTicks,
                 $"Expected cached BuildAppList ({cachedWatch.Elapsed.TotalMilliseconds:F2} ms, {cachedEnumerations} scans) to be faster than uncached expansion ({uncachedWatch.Elapsed.TotalMilliseconds:F2} ms, {uncachedEnumerations} scans).");
         }
+
+        [Fact]
+        public void StatusFormatter_SurfacesUacCancelSkippedAndDisconnectMessages()
+        {
+            var uacWait = new DataGuardStatus
+            {
+                IsBusy = true,
+                IsEnabled = false,
+                Message = "Waiting for administrator approval (UAC)..."
+            };
+            Assert.Equal("Waiting for administrator approval (UAC)...", DataGuardStatusFormatter.FormatStatusText(uacWait, 3));
+
+            var uacCancelled = new DataGuardStatus
+            {
+                IsEnabled = false,
+                Message = "Administrator approval was canceled."
+            };
+            Assert.Equal("Administrator approval was canceled.", DataGuardStatusFormatter.FormatStatusText(uacCancelled, 2));
+
+            var skippedNotice = new DataGuardStatus
+            {
+                IsEnabled = true,
+                AllowedAppCount = 2,
+                Message = "Data Guard active: 2 allowed app(s) (1 missing skipped)."
+            };
+            Assert.Equal("Data Guard active: 2 allowed app(s) (1 missing skipped).", DataGuardStatusFormatter.FormatStatusText(skippedNotice, 3));
+
+            var genericOffWithSelection = new DataGuardStatus
+            {
+                IsEnabled = false,
+                Message = "Data Guard is off."
+            };
+            Assert.Equal("Off · 4 selected", DataGuardStatusFormatter.FormatStatusText(genericOffWithSelection, 4));
+            Assert.Equal("Off", DataGuardStatusFormatter.FormatStatusText(genericOffWithSelection, 0));
+
+            var blockingAll = new DataGuardStatus
+            {
+                IsEnabled = true,
+                AllowedAppCount = 0,
+                Message = ""
+            };
+            Assert.Equal("Blocking all", DataGuardStatusFormatter.FormatStatusText(blockingAll, 0));
+        }
+
+        [Fact]
+        public async Task SyncCoalescer_PropagatesFailureResult_AndControllerSyncReturnsFalseWhenDisabled()
+        {
+            var okCoalescer = new DataGuardSyncCoalescer<int>();
+            Assert.True(await okCoalescer.EnqueueAndDrainAsync(1, _ => Task.FromResult(true)));
+
+            var failCoalescer = new DataGuardSyncCoalescer<int>();
+            Assert.False(await failCoalescer.EnqueueAndDrainAsync(1, _ => Task.FromResult(false)));
+
+            using var controller = new DataGuardController();
+            bool synced = await controller.SyncAllowedAppsAsync(
+                new[] { new DataGuardAppEntry { DisplayName = "App", ExecutablePath = @"C:\Apps\app.exe", IsAllowed = true } },
+                allowEssentials: true);
+            Assert.False(synced);
+        }
+
+        [Fact]
+        public async Task PersistentHelperExitMonitor_DetectsUnexpectedCrashImmediately_AndDetachesOnDispose()
+        {
+            static Process StartSleepProcess()
+            {
+                var psi = OperatingSystem.IsWindows()
+                    ? new ProcessStartInfo("cmd.exe", "/c ping -n 10 127.0.0.1 >nul")
+                    : new ProcessStartInfo("/bin/sh", "-c \"sleep 10\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                return Process.Start(psi);
+            }
+
+            // 1. Unexpected helper exit triggers immediate StatusChanged with IsEnabled=false and LastError.
+            using (var controller = new DataGuardController())
+            {
+                var crashedTcs = new TaskCompletionSource<DataGuardStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+                controller.StatusChanged += s =>
+                {
+                    if (!s.IsEnabled && !string.IsNullOrWhiteSpace(s.LastError))
+                    {
+                        crashedTcs.TrySetResult(s);
+                    }
+                };
+
+                using Process proc = StartSleepProcess();
+                Assert.NotNull(proc);
+                controller.AttachHelperProcessMonitorForTest(proc);
+
+                var sw = Stopwatch.StartNew();
+                proc.Kill(entireProcessTree: true);
+
+                Task completed = await Task.WhenAny(crashedTcs.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+                sw.Stop();
+
+                Assert.Same(crashedTcs.Task, completed);
+                DataGuardStatus crashStatus = await crashedTcs.Task;
+                Assert.False(crashStatus.IsEnabled);
+                Assert.False(string.IsNullOrWhiteSpace(crashStatus.LastError));
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1.5), $"Expected immediate exit detection, took {sw.Elapsed.TotalMilliseconds:F0}ms");
+            }
+
+            // 2. Intentional Dispose detaches listener so killing helper afterward does not emit crash alert.
+            using Process proc2 = StartSleepProcess();
+            Assert.NotNull(proc2);
+            int unexpectedAlerts = 0;
+            var controller2 = new DataGuardController();
+            controller2.StatusChanged += s =>
+            {
+                if (!string.IsNullOrWhiteSpace(s.LastError))
+                {
+                    Interlocked.Increment(ref unexpectedAlerts);
+                }
+            };
+            controller2.AttachHelperProcessMonitorForTest(proc2);
+            controller2.Dispose();
+
+            try
+            {
+                if (!proc2.HasExited) proc2.Kill(entireProcessTree: true);
+                proc2.WaitForExit(1000);
+            }
+            catch { }
+
+            await Task.Delay(150);
+            Assert.Equal(0, unexpectedAlerts);
+        }
+
+        [Fact]
+        public void BlockedEventBuffer_DeduplicatesAndCapsAt50Entries()
+        {
+            var buffer = new DataGuardBlockedEventBuffer();
+            DateTime t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+            for (int i = 0; i < 65; i++)
+            {
+                buffer.RecordBlocked($@"C:\Apps\App{i}\app{i}.exe", t0.AddSeconds(i));
+            }
+
+            List<DataGuardBlockedEvent> snap = buffer.GetSnapshot();
+            Assert.Equal(DataGuardBlockedEventBuffer.DefaultCapacity, snap.Count);
+            Assert.Equal(@"C:\Apps\App64\app64.exe", snap[0].ExecutablePath);
+            Assert.Equal(@"C:\Apps\App15\app15.exe", snap[^1].ExecutablePath);
+
+            // Re-blocking an existing path deduplicates, increments BlockCount, and moves it to front.
+            buffer.RecordBlocked(@"c:\apps\app20\app20.exe", t0.AddSeconds(100));
+            snap = buffer.GetSnapshot();
+            Assert.Equal(DataGuardBlockedEventBuffer.DefaultCapacity, snap.Count);
+            Assert.Equal(@"C:\Apps\App20\app20.exe", snap[0].ExecutablePath);
+            Assert.Equal(2, snap[0].BlockCount);
+
+            // Removing allowed path removes it from the blocked feed.
+            buffer.RemovePaths(new[] { @"C:\Apps\App20\app20.exe" });
+            snap = buffer.GetSnapshot();
+            Assert.Equal(DataGuardBlockedEventBuffer.DefaultCapacity - 1, snap.Count);
+            Assert.DoesNotContain(snap, e => e.ExecutablePath.EndsWith("app20.exe", StringComparison.OrdinalIgnoreCase));
+
+            buffer.Clear();
+            Assert.Empty(buffer.GetSnapshot());
+        }
+
+        [Fact]
+        public void PipeProtocol_AcceptsBlockedCommand_AndTrimsBlockedEventsWithinMaxMessageBytes()
+        {
+            var req = new DataGuardCommand
+            {
+                Command = "blocked"
+            };
+            DataGuardValidationResult validation = DataGuardPipeProtocol.ValidateRequest(req);
+            Assert.True(validation.IsValid, validation.Error);
+
+            // Construct a response whose BlockedEvents payload exceeds MaxMessageBytes.
+            var resp = new DataGuardResponse
+            {
+                Ok = true,
+                BlockedEvents = new List<DataGuardBlockedEvent>()
+            };
+            string longDir = new string('a', 1500);
+            for (int i = 0; i < 60; i++)
+            {
+                resp.BlockedEvents.Add(new DataGuardBlockedEvent
+                {
+                    ExecutablePath = $@"C:\{longDir}\app{i}.exe",
+                    DisplayName = $"App {i}",
+                    BlockCount = i + 1,
+                    LastBlockedUtc = DateTime.UtcNow
+                });
+            }
+
+            DataGuardPipeProtocol.TrimBlockedEventsToFitMessageLimit(resp);
+            string json = System.Text.Json.JsonSerializer.Serialize(resp);
+            int byteCount = System.Text.Encoding.UTF8.GetByteCount(json);
+            Assert.True(byteCount <= DataGuardPipeProtocol.MaxMessageBytes, $"Serialized payload {byteCount} exceeded {DataGuardPipeProtocol.MaxMessageBytes}");
+            Assert.True(resp.BlockedEvents.Count <= DataGuardPipeProtocol.MaxBlockedEvents);
+            Assert.NotEmpty(resp.BlockedEvents);
+        }
+
+        [Fact]
+        public void WfpEngine_ConvertNtDevicePathToDosPath_AndCatchAllFilterTracking()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [@"\Device\HarddiskVolume3"] = "C:",
+                [@"\Device\HarddiskVolume4"] = "D:"
+            };
+
+            Assert.Equal(
+                @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                DataGuardWfpEngine.ConvertNtDevicePathToDosPath(@"\Device\HarddiskVolume3\Program Files\Google\Chrome\Application\chrome.exe", map));
+            Assert.Equal(
+                @"D:\Games\game.exe",
+                DataGuardWfpEngine.ConvertNtDevicePathToDosPath(@"\Device\HarddiskVolume4\Games\game.exe", map));
+            Assert.Equal(
+                @"C:\AlreadyDos\app.exe",
+                DataGuardWfpEngine.ConvertNtDevicePathToDosPath(@"C:\AlreadyDos\app.exe", map));
+            Assert.Equal("", DataGuardWfpEngine.ConvertNtDevicePathToDosPath(@"\Device\Unknown\foo.exe", map));
+
+            var backend = new FakeWfpBackend();
+            var state = new DataGuardWfpFilterState();
+            state.ApplyDiff(backend, new[] { @"C:\Apps\chrome.exe" }, allowEssentials: false);
+
+            IReadOnlyList<ulong> catchAllIds = state.GetCatchAllFilterIds();
+            Assert.NotEmpty(catchAllIds);
+            Assert.All(catchAllIds, id => Assert.True(state.IsCatchAllFilterId(id)));
+            Assert.False(state.IsCatchAllFilterId(999_999));
+        }
+
+        [Fact]
+        public void AppResolver_FindMatchingAppEntry_MatchesByPathAttributionAndDisplayName()
+        {
+            var chrome = new DataGuardAppEntry
+            {
+                DisplayName = "Google Chrome",
+                ProcessName = "chrome",
+                ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                IsAllowed = true
+            };
+            var spotify = new DataGuardAppEntry
+            {
+                DisplayName = "Spotify",
+                ProcessName = "spotify",
+                ExecutablePath = @"C:\Users\User\AppData\Roaming\Spotify\Spotify.exe",
+                IsAllowed = false
+            };
+            var entries = new[] { chrome, spotify };
+
+            // Exact executable path in AttributionId
+            Assert.Same(chrome, DataGuardAppResolver.FindMatchingAppEntry("Chrome", @"C:\Program Files\Google\Chrome\Application\chrome.exe", entries));
+            // Process name match
+            Assert.Same(chrome, DataGuardAppResolver.FindMatchingAppEntry("chrome", "", entries));
+            // Display name match
+            Assert.Same(spotify, DataGuardAppResolver.FindMatchingAppEntry("Spotify", "", entries));
+            // Unmatched app returns null
+            Assert.Null(DataGuardAppResolver.FindMatchingAppEntry("UnknownApp", "UnknownPkg_1234", entries));
+        }
+
+        [Fact]
+        public void MainWindow_DataGuardStateIntegrityAndUiFeatures_AreWired()
+        {
+            string root = GetRepoRoot();
+            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string cs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // Req 1: Status formatter surfaces status.Message
+            Assert.Contains("DataGuardStatusFormatter.FormatStatusText", cs);
+            // Req 2: Transactional rollback helper on SyncAllowedAppsAsync failure
+            Assert.Contains("RestoreDataGuardState", cs);
+            // Req 4: Confirmation bar for Clear Allowed Apps
+            Assert.Contains("x:Name=\"DataGuardClearConfirmBar\"", xaml);
+            Assert.Contains("DataGuardClearConfirm_Click", cs);
+            Assert.Contains("DataGuardClearCancel_Click", cs);
+            // Req 5: Metered Wi-Fi badge and one-click prompt banner
+            Assert.Contains("x:Name=\"DataGuardMeteredBadge\"", xaml);
+            Assert.Contains("x:Name=\"DataGuardMeteredBanner\"", xaml);
+            Assert.Contains("x:Name=\"WifiMeteredBadge\"", xaml);
+            Assert.Contains("DataGuardMeteredEnable_Click", cs);
+            // Req 7: Recent blocked-app feed with one-click Allow
+            Assert.Contains("x:Name=\"DataGuardBlockedListView\"", xaml);
+            Assert.Contains("DataGuardAllowBlockedApp_Click", cs);
+            // Req 8: Inline Allow/Block button in WifiSessionAppsListView
+            Assert.Contains("WifiSessionAppAction_Click", xaml);
+            Assert.Contains("WifiSessionAppAction_Click", cs);
+        }
     }
 }
 

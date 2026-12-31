@@ -304,6 +304,240 @@ namespace IslandOS.UI
         public int AppliedRuleCount { get; set; }
         public int AllowedExecutableCount { get; set; }
         public List<string> SkippedPaths { get; set; } = new List<string>();
+        public List<DataGuardBlockedEvent> BlockedEvents { get; set; } = new List<DataGuardBlockedEvent>();
+    }
+
+    public sealed class DataGuardBlockedEvent
+    {
+        public string ExecutablePath { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public DateTime LastBlockedUtc { get; set; }
+        public int BlockCount { get; set; } = 1;
+
+        public string Subtitle
+        {
+            get
+            {
+                string countLabel = BlockCount <= 1 ? "Blocked" : $"Blocked {BlockCount}x";
+                string fileName = "";
+                if (!string.IsNullOrWhiteSpace(ExecutablePath))
+                {
+                    int idx = ExecutablePath.LastIndexOfAny(new[] { '\\', '/' });
+                    fileName = idx >= 0 && idx + 1 < ExecutablePath.Length
+                        ? ExecutablePath.Substring(idx + 1)
+                        : ExecutablePath;
+                }
+
+                return string.IsNullOrWhiteSpace(fileName)
+                    ? countLabel
+                    : $"{fileName} \u2022 {countLabel}";
+            }
+        }
+
+        public string AllowAccessibleName => string.IsNullOrWhiteSpace(DisplayName)
+            ? "Allow blocked app"
+            : $"Allow {DisplayName}";
+    }
+
+    /// <summary>
+    /// Thread-safe, bounded in-memory ring buffer of recent deduplicated blocked executables.
+    /// Never persists blocked-app telemetry to disk.
+    /// </summary>
+    public sealed class DataGuardBlockedEventBuffer
+    {
+        public const int DefaultCapacity = 50;
+
+        private readonly object _lock = new object();
+        private readonly int _capacity;
+        private readonly LinkedList<DataGuardBlockedEvent> _entries = new LinkedList<DataGuardBlockedEvent>();
+        private readonly Dictionary<string, LinkedListNode<DataGuardBlockedEvent>> _byKey =
+            new Dictionary<string, LinkedListNode<DataGuardBlockedEvent>>(StringComparer.Ordinal);
+
+        public DataGuardBlockedEventBuffer(int capacity = DefaultCapacity)
+        {
+            _capacity = capacity > 0 ? capacity : DefaultCapacity;
+        }
+
+        public int Capacity => _capacity;
+
+        public int Count
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _entries.Count;
+                }
+            }
+        }
+
+        public bool RecordBlocked(string executablePath, DateTime timestampUtc)
+        {
+            if (!DataGuardAppResolver.IsValidWindowsExecutablePath(executablePath, out _))
+            {
+                return false;
+            }
+
+            string key = DataGuardAppResolver.NormalizePathKey(executablePath);
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            DateTime utc = timestampUtc.Kind == DateTimeKind.Utc
+                ? timestampUtc
+                : timestampUtc.ToUniversalTime();
+
+            lock (_lock)
+            {
+                if (_byKey.TryGetValue(key, out LinkedListNode<DataGuardBlockedEvent> existing))
+                {
+                    existing.Value.BlockCount = existing.Value.BlockCount < int.MaxValue
+                        ? existing.Value.BlockCount + 1
+                        : int.MaxValue;
+                    existing.Value.LastBlockedUtc = utc;
+                    _entries.Remove(existing);
+                    _entries.AddFirst(existing);
+                    return true;
+                }
+
+                var entry = new DataGuardBlockedEvent
+                {
+                    ExecutablePath = executablePath,
+                    DisplayName = DataGuardAppResolver.GetFriendlyAppName(executablePath),
+                    LastBlockedUtc = utc,
+                    BlockCount = 1
+                };
+
+                LinkedListNode<DataGuardBlockedEvent> node = _entries.AddFirst(entry);
+                _byKey[key] = node;
+
+                while (_entries.Count > _capacity)
+                {
+                    LinkedListNode<DataGuardBlockedEvent> oldest = _entries.Last;
+                    if (oldest == null)
+                    {
+                        break;
+                    }
+
+                    string oldestKey = DataGuardAppResolver.NormalizePathKey(oldest.Value.ExecutablePath);
+                    _byKey.Remove(oldestKey);
+                    _entries.RemoveLast();
+                }
+
+                return true;
+            }
+        }
+
+        public void RemovePaths(IEnumerable<string> executablePaths)
+        {
+            if (executablePaths == null)
+            {
+                return;
+            }
+
+            lock (_lock)
+            {
+                foreach (string path in executablePaths)
+                {
+                    string key = DataGuardAppResolver.NormalizePathKey(path);
+                    if (string.IsNullOrEmpty(key))
+                    {
+                        continue;
+                    }
+
+                    if (_byKey.TryGetValue(key, out LinkedListNode<DataGuardBlockedEvent> node))
+                    {
+                        _entries.Remove(node);
+                        _byKey.Remove(key);
+                    }
+                }
+            }
+        }
+
+        public List<DataGuardBlockedEvent> GetSnapshot()
+        {
+            lock (_lock)
+            {
+                var result = new List<DataGuardBlockedEvent>(_entries.Count);
+                for (LinkedListNode<DataGuardBlockedEvent> node = _entries.First; node != null; node = node.Next)
+                {
+                    DataGuardBlockedEvent src = node.Value;
+                    result.Add(new DataGuardBlockedEvent
+                    {
+                        ExecutablePath = src.ExecutablePath,
+                        DisplayName = src.DisplayName,
+                        LastBlockedUtc = src.LastBlockedUtc,
+                        BlockCount = src.BlockCount
+                    });
+                }
+
+                return result;
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_lock)
+            {
+                _entries.Clear();
+                _byKey.Clear();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pure formatter for Data Guard header status text so user-facing controller messages
+    /// (UAC waits, UAC cancellations, skipped missing executables, and helper crashes)
+    /// are consistently surfaced in the UI.
+    /// </summary>
+    public static class DataGuardStatusFormatter
+    {
+        public const string DefaultOffMessage = "Off \u2014 all apps can use data.";
+
+        public static string FormatStatusText(DataGuardStatus status, int selectedAllowedAppsCount)
+        {
+            status ??= new DataGuardStatus();
+
+            if (status.IsBusy)
+            {
+                return string.IsNullOrWhiteSpace(status.Message)
+                    ? "Updating Data Guard rules..."
+                    : status.Message;
+            }
+
+            if (!string.IsNullOrWhiteSpace(status.LastError))
+            {
+                return !string.IsNullOrWhiteSpace(status.Message)
+                    ? status.Message
+                    : status.LastError;
+            }
+
+            if (status.IsEnabled)
+            {
+                if (!string.IsNullOrWhiteSpace(status.Message))
+                {
+                    return status.Message;
+                }
+
+                return selectedAllowedAppsCount == 0
+                    ? "Blocking all"
+                    : $"{status.AllowedAppCount} allowed";
+            }
+
+            string trimmedMessage = status.Message?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(trimmedMessage) &&
+                !string.Equals(trimmedMessage, DefaultOffMessage, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(trimmedMessage, "Data Guard is off.", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(trimmedMessage, "Off", StringComparison.OrdinalIgnoreCase))
+            {
+                return status.Message;
+            }
+
+            return selectedAllowedAppsCount > 0
+                ? $"Off \u00b7 {selectedAllowedAppsCount} selected"
+                : "Off";
+        }
     }
 
     public readonly struct DataGuardValidationResult

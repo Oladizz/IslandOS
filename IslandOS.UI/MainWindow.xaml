@@ -1443,6 +1443,9 @@
                                             <Border x:Name="DataGuardStatusBadge" Visibility="Collapsed" Background="#1E2026" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
                                                 <TextBlock x:Name="DataGuardStatusBadgeText" Text="ON" Foreground="#8E95A2" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             </Border>
+                                            <Border x:Name="DataGuardMeteredBadge" Visibility="Collapsed" Background="#26F59E0B" BorderBrush="#D97706" BorderThickness="1" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
+                                                <TextBlock Text="METERED" Foreground="#FBBF24" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                            </Border>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                             <FontIcon x:Name="DataGuardErrorIcon" Glyph="&#xE7BA;" FontSize="11" Foreground="#FCA5A5" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
@@ -1451,6 +1454,24 @@
                                     </StackPanel>
 
                                     <ToggleSwitch x:Name="DataGuardMasterToggle" Grid.Column="2" IsOn="False" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" Toggled="DataGuardMasterToggle_Toggled" AutomationProperties.Name="Toggle Data Guard"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Metered Wi-Fi One-Click Prompt Banner -->
+                            <Border x:Name="DataGuardMeteredBanner" Visibility="Collapsed" Background="#1F2418" BorderBrush="#D97706" BorderThickness="1" CornerRadius="8" Padding="10,7">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Grid.Column="0" Glyph="&#xE701;" FontSize="12" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="DataGuardMeteredBannerText" Grid.Column="1" Text="Metered Wi-Fi detected" Foreground="#FDE68A" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="2" Click="DataGuardMeteredEnable_Click" Content="Turn on" Background="#14B8A6" Foreground="#042F2E" BorderThickness="0" CornerRadius="6" Padding="9,3" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.Name="Turn on Data Guard for metered Wi-Fi"/>
+                                    <Button Grid.Column="3" Click="DataGuardMeteredDismiss_Click" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="24" Height="24" Padding="0" VerticalAlignment="Center" ToolTipService.ToolTip="Dismiss" AutomationProperties.Name="Dismiss metered Wi-Fi notice">
+                                        <FontIcon Glyph="&#xE711;" FontSize="9" Foreground="#CBD5E1" AutomationProperties.AccessibilityView="Raw"/>
+                                    </Button>
                                 </Grid>
                             </Border>
 
@@ -1481,6 +1502,20 @@
                                     <TextBox x:Name="DataGuardSearchBox" Style="{StaticResource IslandHighContrastTextBoxStyle}" AutomationProperties.Name="Search Data Guard apps" PlaceholderText="Search" TextChanged="DataGuardSearchBox_TextChanged" KeyDown="DataGuardSearchBox_KeyDown" Height="32" VerticalAlignment="Center" Padding="28,5,10,5" FontSize="12"/>
                                     <FontIcon Glyph="&#xE721;" FontSize="11.5" Foreground="#8E95A2" HorizontalAlignment="Left" Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
+
+                                <!-- Inline Confirmation Bar for Clear Allowed Apps -->
+                                <Border x:Name="DataGuardClearConfirmBar" Visibility="Collapsed" Background="#26181A" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="10,7">
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="DataGuardClearConfirmText" Grid.Column="0" Text="Clear all allowed apps?" Foreground="#FECACA" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxLines="2" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Click="DataGuardClearConfirm_Click" Content="Clear All" Background="#DC2626" Foreground="#FFFFFF" BorderThickness="0" CornerRadius="6" Padding="8,3" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.Name="Confirm clear all allowed apps"/>
+                                        <Button Grid.Column="2" Click="DataGuardClearCancel_Click" Content="Cancel" Background="#24262C" Foreground="#E2E8F0" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="8,3" FontSize="11" VerticalAlignment="Center" AutomationProperties.Name="Cancel clear allowed apps"/>
+                                    </Grid>
+                                </Border>
 
                                 <!-- Allowed Apps Checklist -->
                                 <ListView x:Name="DataGuardAppsListView" MaxHeight="175" SelectionMode="None" Padding="0">
@@ -1536,6 +1571,45 @@
                                 </ListView>
 
                                 <TextBlock x:Name="DataGuardEmptyText" Text="No apps" Foreground="#64748B" FontSize="12" HorizontalAlignment="Center" Margin="0,2" Visibility="Collapsed"/>
+
+                                <!-- Recently Blocked Apps Feed (WFP live drop events) -->
+                                <StackPanel x:Name="DataGuardBlockedSection" Visibility="Collapsed" Spacing="5" Margin="0,2,0,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Recently Blocked" Foreground="#FCA5A5" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="DataGuardBlockedCountText" Grid.Column="1" Text="0" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <ListView x:Name="DataGuardBlockedListView" MaxHeight="125" SelectionMode="None" Padding="0">
+                                        <ListView.ItemContainerStyle>
+                                            <Style TargetType="ListViewItem">
+                                                <Setter Property="Padding" Value="0"/>
+                                                <Setter Property="Margin" Value="0,2"/>
+                                                <Setter Property="MinHeight" Value="0"/>
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                            </Style>
+                                        </ListView.ItemContainerStyle>
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="#1B1518" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="9,5" ToolTipService.ToolTip="{Binding ExecutablePath}">
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="1">
+                                                            <TextBlock Text="{Binding DisplayName}" Foreground="#F8FAFC" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                                            <TextBlock Text="{Binding Subtitle}" Foreground="#FCA5A5" FontSize="10" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                                        </StackPanel>
+                                                        <Button Grid.Column="1" Click="DataGuardAllowBlockedApp_Click" Tag="{Binding ExecutablePath}" Content="Allow" Background="#14B8A6" Foreground="#042F2E" BorderThickness="0" CornerRadius="6" Padding="9,3" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.Name="{Binding AllowAccessibleName}"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- Sub-View 2: Compact Wi-Fi Session Data Usage (Current or Last Session + Top Apps) -->
@@ -1552,6 +1626,9 @@
                                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                                 <Border x:Name="WifiSessionBadge" Background="#2610B981" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
                                                     <TextBlock x:Name="WifiSessionBadgeText" Text="CURRENT" Foreground="#34D399" FontSize="9.5" FontWeight="Bold"/>
+                                                </Border>
+                                                <Border x:Name="WifiMeteredBadge" Visibility="Collapsed" Background="#26F59E0B" BorderBrush="#D97706" BorderThickness="1" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
+                                                    <TextBlock Text="METERED" Foreground="#FBBF24" FontSize="9.5" FontWeight="Bold"/>
                                                 </Border>
                                                 <TextBlock x:Name="WifiSessionSsidText" Text="Wi-Fi" Foreground="White" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                                 <TextBlock x:Name="WifiSessionDurationText" Text="• 0m" Foreground="#64748B" FontSize="11" VerticalAlignment="Center"/>
@@ -1589,9 +1666,11 @@
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*"/>
                                                             <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="Auto"/>
                                                         </Grid.ColumnDefinitions>
-                                                        <TextBlock Grid.Column="0" Text="{Binding AppName}" Foreground="#F1F5F9" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
-                                                        <TextBlock Grid.Column="1" Text="{Binding FormattedTotal}" Foreground="#38BDF8" FontSize="11.5" FontWeight="Bold"/>
+                                                        <TextBlock Grid.Column="0" Text="{Binding AppName}" Foreground="#F1F5F9" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding FormattedTotal}" Foreground="#38BDF8" FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                        <Button Grid.Column="2" Click="WifiSessionAppAction_Click" Content="{Binding DataGuardActionLabel}" Background="#1E2026" Foreground="#E2E8F0" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.Name="{Binding DataGuardActionAccessibleName}"/>
                                                     </Grid>
                                                     <ProgressBar Style="{StaticResource IslandProgressBarTrackStyle}" Minimum="0" Maximum="100" Value="{Binding SharePercent}" Height="3" CornerRadius="1.5" Foreground="#14B8A6"/>
                                                 </StackPanel>

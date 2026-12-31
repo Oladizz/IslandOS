@@ -46,6 +46,7 @@ namespace IslandOS.UI
 
         private DataGuardStatus _status = new DataGuardStatus();
         private Process _helperProcess;
+        private EventHandler _helperExitedHandler;
         private NamedPipeClientStream _pipeClient;
         private int _disposed;
 
@@ -430,6 +431,7 @@ namespace IslandOS.UI
                     else
                     {
                         _pipeClient = pipeClient;
+                        AttachPersistentHelperExitMonitorLocked(helperProcess);
                     }
                 }
 
@@ -437,6 +439,30 @@ namespace IslandOS.UI
                 {
                     pipeClient?.Dispose();
                     CleanupConnectionNonBlocking();
+                    return false;
+                }
+
+                bool exitedAfterConnect = false;
+                try
+                {
+                    exitedAfterConnect = helperProcess.HasExited;
+                }
+                catch
+                {
+                    exitedAfterConnect = true;
+                }
+
+                if (exitedAfterConnect)
+                {
+                    CleanupConnectionLocked(killHelper: false);
+                    SetStatus(
+                        false,
+                        false,
+                        false,
+                        0,
+                        0,
+                        "Off \u2014 Data Guard helper exited before applying rules.",
+                        "Helper process exited unexpectedly.");
                     return false;
                 }
 
@@ -475,24 +501,115 @@ namespace IslandOS.UI
             }
         }
 
-        public async Task SyncAllowedAppsAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
+        public async Task<bool> SyncAllowedAppsAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
-                return;
+                return false;
             }
 
             DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
 
             try
             {
-                await _syncCoalescer
+                return await _syncCoalescer
                     .EnqueueAndDrainAsync(snapshot, ExecuteCoalescedSyncLockedAsync, _gate)
                     .ConfigureAwait(false);
             }
             catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
             {
                 // Ignore race with Dispose() closing _gate during shutdown.
+                return false;
+            }
+        }
+
+        public async Task<List<DataGuardBlockedEvent>> GetBlockedEventsAsync()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return new List<DataGuardBlockedEvent>();
+            }
+
+            bool gateAcquired = false;
+            try
+            {
+                await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                gateAcquired = true;
+            }
+            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
+            {
+                return new List<DataGuardBlockedEvent>();
+            }
+
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0 || !IsHelperConnectedLocked())
+                {
+                    return new List<DataGuardBlockedEvent>();
+                }
+
+                NamedPipeClientStream pipe;
+                lock (_stateLock)
+                {
+                    pipe = _pipeClient;
+                }
+
+                if (pipe == null || !pipe.IsConnected)
+                {
+                    return new List<DataGuardBlockedEvent>();
+                }
+
+                using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                cts.CancelAfter(CommandTimeout);
+                await DataGuardPipeProtocol
+                    .WriteMessageAsync(pipe, new DataGuardCommand { Command = "blocked" }, cts.Token)
+                    .ConfigureAwait(false);
+                DataGuardResponse response = await DataGuardPipeProtocol
+                    .ReadMessageAsync<DataGuardResponse>(pipe, cts.Token)
+                    .ConfigureAwait(false);
+
+                return response?.BlockedEvents ?? new List<DataGuardBlockedEvent>();
+            }
+            catch (Exception ex) when (
+                ex is IOException ||
+                ex is EndOfStreamException ||
+                ex is OperationCanceledException ||
+                ex is ObjectDisposedException ||
+                ex is InvalidDataException)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    CleanupConnectionNonBlocking();
+                    return new List<DataGuardBlockedEvent>();
+                }
+
+                bool wasEnabled;
+                lock (_stateLock)
+                {
+                    wasEnabled = _status.IsEnabled || _status.IsHelperRunning;
+                }
+
+                CleanupConnectionLocked(killHelper: true);
+                if (wasEnabled)
+                {
+                    SetStatus(
+                        false,
+                        false,
+                        false,
+                        0,
+                        0,
+                        "Off \u2014 Data Guard helper stopped unexpectedly. Traffic is no longer blocked.",
+                        ex.Message);
+                }
+
+                return new List<DataGuardBlockedEvent>();
+            }
+            finally
+            {
+                if (gateAcquired)
+                {
+                    _gate.Release();
+                }
             }
         }
 
@@ -527,8 +644,8 @@ namespace IslandOS.UI
                 return false;
             }
 
-            await SendSyncLockedAsync(snapshot).ConfigureAwait(false);
-            return Volatile.Read(ref _disposed) == 0 && IsHelperConnectedLocked();
+            bool synced = await SendSyncLockedAsync(snapshot).ConfigureAwait(false);
+            return synced && Volatile.Read(ref _disposed) == 0 && IsHelperConnectedLocked();
         }
 
         public async Task DisableAsync()
@@ -735,6 +852,8 @@ namespace IslandOS.UI
             NamedPipeClientStream pipe;
             lock (_stateLock)
             {
+                // Detach unexpected-exit monitor before requesting intentional shutdown.
+                DetachPersistentHelperExitMonitorLocked(_helperProcess);
                 pipe = _pipeClient;
             }
 
@@ -812,11 +931,131 @@ namespace IslandOS.UI
             SetStatus(false, false, false, 0, 0, "Off \u2014 all apps can use data.", "");
         }
 
+        private void AttachPersistentHelperExitMonitorLocked(Process helperProcess)
+        {
+            if (helperProcess == null)
+            {
+                return;
+            }
+
+            DetachPersistentHelperExitMonitorLocked(helperProcess);
+            EventHandler handler = (_, _) => HandleUnexpectedHelperExit(helperProcess);
+            _helperExitedHandler = handler;
+            try
+            {
+                helperProcess.EnableRaisingEvents = true;
+                helperProcess.Exited += handler;
+            }
+            catch
+            {
+            }
+        }
+
+        private void DetachPersistentHelperExitMonitorLocked(Process helperProcess)
+        {
+            EventHandler handler = _helperExitedHandler;
+            _helperExitedHandler = null;
+            if (helperProcess != null && handler != null)
+            {
+                try
+                {
+                    helperProcess.Exited -= handler;
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private void HandleUnexpectedHelperExit(Process exitedProcess)
+        {
+            if (exitedProcess == null || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            NamedPipeClientStream pipe = null;
+            bool wasActive = false;
+            lock (_stateLock)
+            {
+                if (!ReferenceEquals(_helperProcess, exitedProcess))
+                {
+                    return;
+                }
+
+                DetachPersistentHelperExitMonitorLocked(exitedProcess);
+                _helperProcess = null;
+                pipe = _pipeClient;
+                _pipeClient = null;
+                wasActive = _status.IsEnabled || _status.IsHelperRunning;
+            }
+
+            _syncCoalescer.ClearPending();
+
+            try
+            {
+                pipe?.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                exitedProcess.Dispose();
+            }
+            catch
+            {
+            }
+
+            if (Volatile.Read(ref _disposed) == 0 && wasActive)
+            {
+                SetStatus(
+                    false,
+                    false,
+                    false,
+                    0,
+                    0,
+                    "Off \u2014 Data Guard helper stopped unexpectedly. Traffic is no longer blocked.",
+                    "Helper process exited unexpectedly.");
+            }
+        }
+
+        internal void AttachHelperProcessMonitorForTest(Process helperProcess, bool markEnabled = true)
+        {
+            ArgumentNullException.ThrowIfNull(helperProcess);
+
+            lock (_stateLock)
+            {
+                DetachPersistentHelperExitMonitorLocked(_helperProcess);
+                _helperProcess = helperProcess;
+                AttachPersistentHelperExitMonitorLocked(helperProcess);
+            }
+
+            if (markEnabled)
+            {
+                SetStatus(true, true, false, 1, 1, "Protecting \u2014 1 app allowed (1 executable).", "");
+            }
+
+            try
+            {
+                if (helperProcess.HasExited)
+                {
+                    HandleUnexpectedHelperExit(helperProcess);
+                }
+            }
+            catch
+            {
+                HandleUnexpectedHelperExit(helperProcess);
+            }
+        }
+
         private void CleanupConnectionNonBlocking()
         {
             Process helper;
             lock (_stateLock)
             {
+                DetachPersistentHelperExitMonitorLocked(_helperProcess);
                 helper = _helperProcess;
                 _helperProcess = null;
             }
@@ -919,6 +1158,7 @@ namespace IslandOS.UI
             Process helper;
             lock (_stateLock)
             {
+                DetachPersistentHelperExitMonitorLocked(_helperProcess);
                 helper = _helperProcess;
                 _helperProcess = null;
             }
@@ -1243,7 +1483,7 @@ namespace IslandOS.UI
             }
         }
 
-        public Task EnqueueAndDrainAsync(
+        public Task<bool> EnqueueAndDrainAsync(
             TSnapshot snapshot,
             Func<TSnapshot, Task<bool>> executeSnapshotAsync,
             SemaphoreSlim gate = null)
@@ -1251,7 +1491,7 @@ namespace IslandOS.UI
             ArgumentNullException.ThrowIfNull(executeSnapshotAsync);
 
             TaskCompletionSource<bool> ownedCompletion = null;
-            Task existingTask = null;
+            Task<bool> existingTask = null;
 
             lock (_lock)
             {
@@ -1278,13 +1518,14 @@ namespace IslandOS.UI
             return DrainOwnedAsync(ownedCompletion, executeSnapshotAsync, gate);
         }
 
-        private async Task DrainOwnedAsync(
+        private async Task<bool> DrainOwnedAsync(
             TaskCompletionSource<bool> completion,
             Func<TSnapshot, Task<bool>> executeSnapshotAsync,
             SemaphoreSlim gate)
         {
             Exception failure = null;
             bool gateAcquired = false;
+            bool lastResult = false;
 
             try
             {
@@ -1307,7 +1548,7 @@ namespace IslandOS.UI
                                 _activeCompletion = null;
                             }
 
-                            return;
+                            return lastResult;
                         }
 
                         next = _pending;
@@ -1316,6 +1557,7 @@ namespace IslandOS.UI
                     }
 
                     bool shouldContinue = await executeSnapshotAsync(next).ConfigureAwait(false);
+                    lastResult = shouldContinue;
                     if (!shouldContinue)
                     {
                         lock (_lock)
@@ -1329,7 +1571,7 @@ namespace IslandOS.UI
                             }
                         }
 
-                        return;
+                        return false;
                     }
                 }
             }
@@ -1362,7 +1604,7 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    completion.TrySetResult(true);
+                    completion.TrySetResult(lastResult);
                 }
             }
         }
