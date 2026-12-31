@@ -81,34 +81,52 @@ jobs:
 
     - name: Test Run App
       shell: powershell
+      timeout-minutes: 3
       run: |
-        Write-Host "Starting IslandOS.exe..."
-        $process = Start-Process -FilePath "IslandOS-Release\IslandOS.exe" -PassThru -NoNewWindow
-        Start-Sleep -Seconds 10
-        if ($process.HasExited) {
-            Write-Host "App crashed with exit code: $($process.ExitCode)"
-            if (Test-Path "$env:APPDATA\IslandOS\islandos.log") {
+        $logDir = Join-Path $env:APPDATA "IslandOS"
+        $islandLog = Join-Path $logDir "islandos.log"
+        $launchLog = Join-Path $logDir "launch.log"
+        Remove-Item -Path $islandLog, $launchLog -Force -ErrorAction SilentlyContinue
+
+        Write-Host "Running IslandOS.exe --smoke-test..."
+        $process = Start-Process -FilePath "IslandOS-Release\IslandOS.exe" -ArgumentList "--smoke-test" -PassThru -NoNewWindow
+        $exited = $process.WaitForExit(30000)
+
+        if (-not $exited) {
+            Write-Host "ERROR: IslandOS.exe --smoke-test timed out after 30s!"
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            if (Test-Path $islandLog) {
                 Write-Host "--- islandos.log ---"
-                Get-Content "$env:APPDATA\IslandOS\islandos.log"
+                Get-Content $islandLog
             }
-            if (Test-Path "$env:APPDATA\IslandOS\launch.log") {
+            if (Test-Path $launchLog) {
                 Write-Host "--- launch.log ---"
-                Get-Content "$env:APPDATA\IslandOS\launch.log"
+                Get-Content $launchLog
             }
             exit 1
-        } else {
-            Write-Host "App is running successfully! It did not crash."
-            Stop-Process -Id $process.Id -Force
-            if (Test-Path "$env:APPDATA\IslandOS\launch.log") {
-                Write-Host "--- launch.log ---"
-                $logContent = Get-Content "$env:APPDATA\IslandOS\launch.log" -Raw
+        }
+
+        $exitCode = $process.ExitCode
+        Write-Host "IslandOS.exe --smoke-test exited with code: $exitCode"
+
+        $hasLogErrors = $false
+        foreach ($logPath in @($islandLog, $launchLog)) {
+            if (Test-Path $logPath) {
+                Write-Host "--- $(Split-Path $logPath -Leaf) ---"
+                $logContent = Get-Content $logPath -Raw
                 Write-Host $logContent
-                if ($logContent -match "failed|UnhandledException|Exception") {
-                    Write-Host "ERROR: launch.log recorded startup/runtime exceptions!"
-                    exit 1
+                if ($logContent -match "FATAL ERROR|UnhandledException|Exception|failed") {
+                    Write-Host "ERROR: $(Split-Path $logPath -Leaf) recorded fatal/unhandled errors!"
+                    $hasLogErrors = $true
                 }
             }
         }
+
+        if ($exitCode -ne 0 -or $hasLogErrors) {
+            exit 1
+        }
+
+        Write-Host "Smoke test passed cleanly!"
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length
 
@@ -143,10 +161,8 @@ jobs:
         path: installer.iss
         options: /DMyAppVersion=1.0.${{ github.run_number }}
 
-    - name: Package Standalone Zip & Publish Versioned Release
+    - name: Package Standalone Zip & Generate Update Manifest
       shell: bash
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         set -euo pipefail
         APP_VERSION="1.0.${{ github.run_number }}"
@@ -166,6 +182,172 @@ jobs:
         }
         EOF
         cat update.json
+
+    - name: Verify Installer Lifecycle
+      shell: powershell
+      timeout-minutes: 5
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $expectedVersion = "1.0.${{ github.run_number }}"
+        $setupExe = (Resolve-Path "IslandOS-Installer\IslandOS-Setup.exe").Path
+        $manifestPath = (Resolve-Path "update.json").Path
+        $installDir = Join-Path $env:RUNNER_TEMP "IslandOS-Install-Verify"
+        $installedExe = Join-Path $installDir "IslandOS.exe"
+        $logDir = Join-Path $env:APPDATA "IslandOS"
+        $islandLog = Join-Path $logDir "islandos.log"
+        $launchLog = Join-Path $logDir "launch.log"
+
+        function Assert-CleanLogs {
+            foreach ($logPath in @($islandLog, $launchLog)) {
+                if (Test-Path $logPath) {
+                    $content = Get-Content $logPath -Raw
+                    if ($content -match "FATAL ERROR|UnhandledException|Exception|failed") {
+                        Write-Host "--- $(Split-Path $logPath -Leaf) ---"
+                        Write-Host $content
+                        throw "$(Split-Path $logPath -Leaf) recorded fatal/unhandled errors."
+                    }
+                }
+            }
+        }
+
+        function Invoke-ProcessWithTimeout {
+            param(
+                [string]$FilePath,
+                [string[]]$ArgumentList,
+                [int]$TimeoutMs,
+                [string]$Label
+            )
+            $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -NoNewWindow
+            if (-not $proc.WaitForExit($TimeoutMs)) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                throw "$Label timed out after ${TimeoutMs}ms."
+            }
+            if ($proc.ExitCode -ne 0) {
+                throw "$Label failed with exit code $($proc.ExitCode)."
+            }
+        }
+
+        function Stop-InstalledAppProcesses {
+            Get-Process -Name "IslandOS" -ErrorAction SilentlyContinue | ForEach-Object {
+                try {
+                    if ($_.Path -and ($_.Path -ieq $installedExe)) {
+                        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {}
+            }
+        }
+
+        try {
+            Write-Host "=== 1. Verifying update.json SHA-256 and installer PE version ==="
+            $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+            $actualSha256 = (Get-FileHash -Algorithm SHA256 $setupExe).Hash.ToLowerInvariant()
+            if ($actualSha256 -ne $manifest.sha256.ToLowerInvariant()) {
+                throw "SHA-256 mismatch: expected $($manifest.sha256), got $actualSha256."
+            }
+            if ($manifest.version -ne $expectedVersion) {
+                throw "Version mismatch in update.json: expected $expectedVersion, got $($manifest.version)."
+            }
+            $fileVersion = (Get-Item $setupExe).VersionInfo.FileVersion
+            if ([string]::IsNullOrWhiteSpace($fileVersion)) {
+                throw "IslandOS-Setup.exe is missing VersionInfo FileVersion metadata."
+            }
+            Write-Host "Verified SHA-256 ($actualSha256) and FileVersion ($fileVersion)."
+
+            if (Test-Path $installDir) {
+                Remove-Item -Path $installDir -Recurse -Force
+            }
+            Remove-Item -Path $islandLog, $launchLog -Force -ErrorAction SilentlyContinue
+
+            Write-Host "=== 2. Running silent per-user install ==="
+            Invoke-ProcessWithTimeout -FilePath $setupExe -ArgumentList @(
+                "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$installDir`""
+            ) -TimeoutMs 120000 -Label "Silent install"
+
+            foreach ($requiredFile in @("IslandOS.exe", "islandos_core.dll", "resources.pri", "unins000.exe")) {
+                $p = Join-Path $installDir $requiredFile
+                if (-not (Test-Path $p)) {
+                    throw "Expected installed file missing: $p"
+                }
+            }
+
+            Write-Host "Running --smoke-test on installed copy..."
+            Invoke-ProcessWithTimeout -FilePath $installedExe -ArgumentList @("--smoke-test") -TimeoutMs 30000 -Label "Installed copy smoke test"
+            Assert-CleanLogs
+
+            Write-Host "=== 3. Running silent upgrade with /RELAUNCH=1 ==="
+            Remove-Item -Path $islandLog, $launchLog -Force -ErrorAction SilentlyContinue
+            $runningProc = Start-Process -FilePath $installedExe -PassThru -NoNewWindow
+            Start-Sleep -Seconds 3
+            if ($runningProc.HasExited) {
+                throw "Installed IslandOS.exe exited prematurely before upgrade test (code $($runningProc.ExitCode))."
+            }
+            $oldPid = $runningProc.Id
+
+            Invoke-ProcessWithTimeout -FilePath $setupExe -ArgumentList @(
+                "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH=1", "/CURRENTUSER", "/DIR=`"$installDir`""
+            ) -TimeoutMs 120000 -Label "Silent upgrade (/RELAUNCH=1)"
+
+            $relaunchedProc = $null
+            $deadline = (Get-Date).AddSeconds(15)
+            while ((Get-Date) -lt $deadline) {
+                $relaunchedProc = Get-Process -Name "IslandOS" -ErrorAction SilentlyContinue | Where-Object {
+                    $_.Id -ne $oldPid -and $_.Path -and ($_.Path -ieq $installedExe)
+                } | Select-Object -First 1
+                if ($relaunchedProc) { break }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not $relaunchedProc) {
+                throw "Silent upgrade with /RELAUNCH=1 did not relaunch $installedExe within 15s."
+            }
+            Start-Sleep -Seconds 2
+            if ($relaunchedProc.HasExited) {
+                throw "Relaunched IslandOS.exe crashed immediately after upgrade (code $($relaunchedProc.ExitCode))."
+            }
+            Write-Host "Verified /RELAUNCH=1 restarted IslandOS.exe (PID $($relaunchedProc.Id), previous PID $oldPid)."
+            Stop-InstalledAppProcesses
+            Start-Sleep -Seconds 1
+            Assert-CleanLogs
+
+            Write-Host "=== 4. Running targeted silent uninstall ==="
+            $unrelatedFile = Join-Path $installDir "user-unrelated.txt"
+            Set-Content -Path $unrelatedFile -Value "preserve-me"
+            $uninstaller = Join-Path $installDir "unins000.exe"
+            Invoke-ProcessWithTimeout -FilePath $uninstaller -ArgumentList @(
+                "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+            ) -TimeoutMs 120000 -Label "Silent uninstall"
+
+            $uninstallDeadline = (Get-Date).AddSeconds(15)
+            while ((Get-Date) -lt $uninstallDeadline) {
+                $stillPresent = (Test-Path $installedExe) -or (Test-Path (Join-Path $installDir "islandos_core.dll")) -or (Test-Path $uninstaller)
+                if (-not $stillPresent) { break }
+                Start-Sleep -Milliseconds 500
+            }
+            foreach ($removedFile in @("IslandOS.exe", "islandos_core.dll", "unins000.exe")) {
+                $p = Join-Path $installDir $removedFile
+                if (Test-Path $p) {
+                    throw "Uninstall left behind installed file: $p"
+                }
+            }
+            if (-not (Test-Path $unrelatedFile)) {
+                throw "Uninstall deleted unrelated file outside managed install manifest: $unrelatedFile"
+            }
+            Write-Host "Installer lifecycle verification passed cleanly!"
+        }
+        finally {
+            Stop-InstalledAppProcesses
+            if (Test-Path $installDir) {
+                Remove-Item -Path $installDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+    - name: Publish Versioned Release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        APP_VERSION="1.0.${{ github.run_number }}"
+        RELEASE_TAG="v${APP_VERSION}"
         gh release create "${RELEASE_TAG}" \
           "IslandOS-Installer/IslandOS-Setup.exe" \
           "IslandOS-Windows-App.zip" \

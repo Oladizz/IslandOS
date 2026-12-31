@@ -107,14 +107,47 @@ namespace IslandOS.UI
         /// </summary>
         private sealed class TransparentDirectCompositionBackdrop : SystemBackdrop
         {
+            [StructLayout(LayoutKind.Sequential)]
+            private struct DispatcherQueueOptions
+            {
+                internal int dwSize;
+                internal int threadType;
+                internal int apartmentType;
+            }
+
+            [DllImport("CoreMessaging.dll")]
+            [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+            private static extern int CreateDispatcherQueueController(
+                DispatcherQueueOptions options,
+                [MarshalAs(UnmanagedType.IUnknown)] out object dispatcherQueueController);
+
             private readonly Dictionary<ICompositionSupportsSystemBackdrop, Windows.UI.Composition.CompositionColorBrush> _brushes = new();
             private Windows.UI.Composition.Compositor _compositor;
+            private object _dispatcherQueueController;
+
+            private void EnsureWindowsSystemDispatcherQueue()
+            {
+                if (Windows.System.DispatcherQueue.GetForCurrentThread() != null || _dispatcherQueueController != null)
+                {
+                    return;
+                }
+
+                var options = new DispatcherQueueOptions
+                {
+                    dwSize = Marshal.SizeOf<DispatcherQueueOptions>(),
+                    threadType = 2, // DQTYPE_THREAD_CURRENT
+                    apartmentType = 2 // DQTAT_COM_STA
+                };
+
+                CreateDispatcherQueueController(options, out _dispatcherQueueController);
+            }
 
             protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
             {
                 base.OnTargetConnected(connectedTarget, xamlRoot);
                 if (connectedTarget == null) return;
 
+                EnsureWindowsSystemDispatcherQueue();
                 _compositor ??= new Windows.UI.Composition.Compositor();
                 var brush = _compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
                 connectedTarget.SystemBackdrop = brush;
@@ -129,6 +162,12 @@ namespace IslandOS.UI
                     if (_brushes.Remove(disconnectedTarget, out var brush))
                     {
                         brush.Dispose();
+                    }
+
+                    if (_brushes.Count == 0 && _compositor != null)
+                    {
+                        _compositor.Dispose();
+                        _compositor = null;
                     }
                 }
 
