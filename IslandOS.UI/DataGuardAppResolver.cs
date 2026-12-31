@@ -169,8 +169,7 @@ namespace IslandOS.UI
                 "downloads",
                 "desktop",
                 "documents",
-                "temp",
-                "appdata"
+                "temp"
             };
 
         public static bool IsValidWindowsExecutablePath(string path, out string error)
@@ -772,8 +771,13 @@ namespace IslandOS.UI
                 (string.Equals(first, "program files", StringComparison.Ordinal) ||
                  string.Equals(first, "program files (x86)", StringComparison.Ordinal) ||
                  string.Equals(first, "programdata", StringComparison.Ordinal) ||
-                 string.Equals(first, "users", StringComparison.Ordinal) ||
-                 string.Equals(first, "temp", StringComparison.Ordinal) ||
+                 string.Equals(first, "users", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            if (segments.Length >= 1 &&
+                (string.Equals(first, "temp", StringComparison.Ordinal) ||
                  string.Equals(first, "tmp", StringComparison.Ordinal) ||
                  string.Equals(first, "downloads", StringComparison.Ordinal) ||
                  string.Equals(first, "desktop", StringComparison.Ordinal)))
@@ -796,7 +800,13 @@ namespace IslandOS.UI
                     return true;
                 }
 
-                if (segments.Length == 3 && UnsafeProfileChildFolders.Contains(segments[2]))
+                if (segments.Length >= 3 && UnsafeProfileChildFolders.Contains(segments[2]))
+                {
+                    return true;
+                }
+
+                if (segments.Length == 3 &&
+                    string.Equals(segments[2], "appdata", StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -810,7 +820,7 @@ namespace IslandOS.UI
                     return true;
                 }
 
-                if (segments.Length == 5 &&
+                if (segments.Length >= 5 &&
                     string.Equals(segments[2], "appdata", StringComparison.Ordinal) &&
                     string.Equals(segments[3], "local", StringComparison.Ordinal) &&
                     string.Equals(segments[4], "temp", StringComparison.Ordinal))
@@ -833,7 +843,7 @@ namespace IslandOS.UI
 
         private static bool IsKnownEnvironmentFolder(string normalizedDirectory)
         {
-            Environment.SpecialFolder[] folders =
+            Environment.SpecialFolder[] exactMatchFolders =
             {
                 Environment.SpecialFolder.Windows,
                 Environment.SpecialFolder.System,
@@ -844,17 +854,30 @@ namespace IslandOS.UI
                 Environment.SpecialFolder.CommonProgramFilesX86,
                 Environment.SpecialFolder.CommonApplicationData,
                 Environment.SpecialFolder.UserProfile,
-                Environment.SpecialFolder.DesktopDirectory,
-                Environment.SpecialFolder.MyDocuments,
                 Environment.SpecialFolder.LocalApplicationData,
                 Environment.SpecialFolder.ApplicationData
             };
 
-            for (int i = 0; i < folders.Length; i++)
+            for (int i = 0; i < exactMatchFolders.Length; i++)
             {
-                string folderPath = Environment.GetFolderPath(folders[i]);
+                string folderPath = Environment.GetFolderPath(exactMatchFolders[i]);
                 if (!string.IsNullOrWhiteSpace(folderPath) &&
                     string.Equals(normalizedDirectory, NormalizeDirectoryKey(folderPath), StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            Environment.SpecialFolder[] recursiveFolders =
+            {
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments
+            };
+
+            for (int i = 0; i < recursiveFolders.Length; i++)
+            {
+                string folderPath = Environment.GetFolderPath(recursiveFolders[i]);
+                if (IsSameOrDescendantDirectory(normalizedDirectory, folderPath))
                 {
                     return true;
                 }
@@ -863,8 +886,7 @@ namespace IslandOS.UI
             try
             {
                 string tempPath = Path.GetTempPath();
-                if (!string.IsNullOrWhiteSpace(tempPath) &&
-                    string.Equals(normalizedDirectory, NormalizeDirectoryKey(tempPath), StringComparison.Ordinal))
+                if (IsSameOrDescendantDirectory(normalizedDirectory, tempPath))
                 {
                     return true;
                 }
@@ -875,6 +897,30 @@ namespace IslandOS.UI
             }
 
             return false;
+        }
+
+        private static bool IsSameOrDescendantDirectory(string normalizedDirectory, string folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath))
+            {
+                return false;
+            }
+
+            string folderKey = NormalizeDirectoryKey(folderPath);
+            if (string.IsNullOrEmpty(folderKey))
+            {
+                return false;
+            }
+
+            if (string.Equals(normalizedDirectory, folderKey, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            string prefix = folderKey.EndsWith("\\", StringComparison.Ordinal)
+                ? folderKey
+                : folderKey + "\\";
+            return normalizedDirectory.StartsWith(prefix, StringComparison.Ordinal);
         }
 
         private static string CleanExecutableDisplayName(string fileName)
