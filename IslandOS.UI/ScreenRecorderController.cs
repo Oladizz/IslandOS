@@ -374,9 +374,12 @@ namespace IslandOS.UI
         // ====================================================================
         public static string GetUserCommandPipeName()
         {
-            string sid = OperatingSystem.IsWindows()
-                ? (WindowsIdentity.GetCurrent()?.User?.Value ?? Environment.UserName)
-                : Environment.UserName;
+            string sid = Environment.UserName;
+            if (OperatingSystem.IsWindows())
+            {
+                using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                sid = identity?.User?.Value ?? Environment.UserName;
+            }
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sid));
             return "IslandOS.RecorderCmd." + Convert.ToHexString(hash.AsSpan(0, 8));
         }
@@ -443,6 +446,7 @@ namespace IslandOS.UI
                             {
                                 string reply = await onCommandReceived(line.Trim()).ConfigureAwait(false);
                                 await writer.WriteLineAsync(reply ?? "OK").ConfigureAwait(false);
+                                await writer.FlushAsync(ct).ConfigureAwait(false);
 
                                 // Wait briefly for the client to finish reading the reply and close its end
                                 // before calling Disconnect() (which discards unread pipe buffer bytes on Windows).
@@ -450,7 +454,8 @@ namespace IslandOS.UI
                                 drainCts.CancelAfter(500);
                                 try
                                 {
-                                    _ = await reader.ReadLineAsync(drainCts.Token).ConfigureAwait(false);
+                                    byte[] drainBuf = new byte[1];
+                                    _ = await server.ReadAsync(drainBuf, drainCts.Token).ConfigureAwait(false);
                                 }
                                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                                 {
@@ -483,10 +488,10 @@ namespace IslandOS.UI
                         }
                         finally
                         {
-                            if (server.IsConnected)
-                            {
-                                try { server.Disconnect(); } catch { }
-                            }
+                            // Call Disconnect() unconditionally: on Windows, once a client closes its handle
+                            // IsConnected can become false (PipeState.Broken) even though DisconnectNamedPipe()
+                            // is still required before WaitForConnectionAsync() can accept the next client.
+                            try { server.Disconnect(); } catch (InvalidOperationException) { } catch (IOException) { }
                         }
                     }
                 }

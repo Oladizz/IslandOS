@@ -394,15 +394,18 @@ namespace IslandOS.UI
                     var data = Marshal.PtrToStructure<AUDIO_VOLUME_NOTIFICATION_DATA>(pNotify);
                     if (_isCapture)
                     {
-                        MicMuteChanged?.Invoke(data.bMuted);
+                        UiExceptionGuard.RaiseSafely("AudioVolumeController.MicMuteChanged", MicMuteChanged, data.bMuted);
                     }
                     else
                     {
                         int percent = (int)Math.Clamp(Math.Round(data.fMasterVolume * 100.0f), 0, 100);
-                        VolumeChanged?.Invoke(percent, data.bMuted);
+                        UiExceptionGuard.RaiseSafely("AudioVolumeController.VolumeChanged", VolumeChanged, percent, data.bMuted);
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    UiExceptionGuard.LogException("AudioVolumeController.EndpointVolumeCallbackSink.OnNotify failed", ex);
+                }
                 return 0;
             }
         }
@@ -676,20 +679,46 @@ namespace IslandOS.UI
                 }
             }
 
+            DispatchReboundEndpoints(flow, newDeviceName, hasVolume, volPercent, volMuted, hasMic, micMuted);
+        }
+
+        internal static void DispatchReboundEndpoints(
+            int flow,
+            string newDeviceName,
+            bool hasVolume,
+            int volPercent,
+            bool volMuted,
+            bool hasMic,
+            bool micMuted,
+            Action<string, Exception> logger = null)
+        {
             if (flow == eRender)
             {
                 if (!string.IsNullOrWhiteSpace(newDeviceName))
                 {
-                    DefaultOutputDeviceChanged?.Invoke(newDeviceName);
+                    UiExceptionGuard.RaiseSafely(
+                        "AudioVolumeController.DefaultOutputDeviceChanged",
+                        DefaultOutputDeviceChanged,
+                        newDeviceName,
+                        logger);
                 }
                 if (hasVolume)
                 {
-                    VolumeChanged?.Invoke(volPercent, volMuted);
+                    UiExceptionGuard.RaiseSafely(
+                        "AudioVolumeController.VolumeChanged",
+                        VolumeChanged,
+                        volPercent,
+                        volMuted,
+                        logger);
                 }
             }
             else if (flow == eCapture && hasMic)
             {
-                MicMuteChanged?.Invoke(micMuted);
+                UiExceptionGuard.RaiseSafely(
+                    "AudioVolumeController.MicMuteChanged",
+                    MicMuteChanged,
+                    micMuted,
+                    logger);
             }
         }
 
@@ -1582,23 +1611,36 @@ namespace IslandOS.UI
             IReadOnlyList<string> snapshot = null;
             string addedName = null;
 
-            lock (_syncRoot)
+            try
             {
-                if (sender != _watcher || info == null) return;
-                string name = (info.Name ?? "").Trim();
-                bool connected = TryGetIsConnected(info.Properties, out bool c) && c;
-                _devices[info.Id] = (name, connected);
-
-                if (_enumerationCompleted && connected && !string.IsNullOrWhiteSpace(name))
+                lock (_syncRoot)
                 {
-                    addedName = name;
-                    snapshot = BuildConnectedListLocked();
+                    if (sender != _watcher || info == null) return;
+                    string name = (info.Name ?? "").Trim();
+                    bool connected = TryGetIsConnected(info.Properties, out bool c) && c;
+                    _devices[info.Id] = (name, connected);
+
+                    if (_enumerationCompleted && connected && !string.IsNullOrWhiteSpace(name))
+                    {
+                        addedName = name;
+                        snapshot = BuildConnectedListLocked();
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("BluetoothMonitor.Watcher_Added failed", ex);
+                return;
             }
 
             if (snapshot != null)
             {
-                ConnectedDevicesChanged?.Invoke(snapshot, addedName, null);
+                UiExceptionGuard.RaiseSafely(
+                    "BluetoothMonitor.ConnectedDevicesChanged",
+                    ConnectedDevicesChanged,
+                    snapshot,
+                    addedName,
+                    (string)null);
             }
         }
 
@@ -1608,26 +1650,39 @@ namespace IslandOS.UI
             string addedName = null;
             string removedName = null;
 
-            lock (_syncRoot)
+            try
             {
-                if (sender != _watcher || update == null) return;
-                if (!_devices.TryGetValue(update.Id, out var existing)) return;
-                if (!TryGetIsConnected(update.Properties, out bool nowConnected)) return;
-                if (nowConnected == existing.IsConnected) return;
-
-                _devices[update.Id] = (existing.Name, nowConnected);
-
-                if (_enumerationCompleted && !string.IsNullOrWhiteSpace(existing.Name))
+                lock (_syncRoot)
                 {
-                    if (nowConnected) addedName = existing.Name;
-                    else removedName = existing.Name;
-                    snapshot = BuildConnectedListLocked();
+                    if (sender != _watcher || update == null) return;
+                    if (!_devices.TryGetValue(update.Id, out var existing)) return;
+                    if (!TryGetIsConnected(update.Properties, out bool nowConnected)) return;
+                    if (nowConnected == existing.IsConnected) return;
+
+                    _devices[update.Id] = (existing.Name, nowConnected);
+
+                    if (_enumerationCompleted && !string.IsNullOrWhiteSpace(existing.Name))
+                    {
+                        if (nowConnected) addedName = existing.Name;
+                        else removedName = existing.Name;
+                        snapshot = BuildConnectedListLocked();
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("BluetoothMonitor.Watcher_Updated failed", ex);
+                return;
             }
 
             if (snapshot != null)
             {
-                ConnectedDevicesChanged?.Invoke(snapshot, addedName, removedName);
+                UiExceptionGuard.RaiseSafely(
+                    "BluetoothMonitor.ConnectedDevicesChanged",
+                    ConnectedDevicesChanged,
+                    snapshot,
+                    addedName,
+                    removedName);
             }
         }
 
@@ -1636,21 +1691,34 @@ namespace IslandOS.UI
             IReadOnlyList<string> snapshot = null;
             string removedName = null;
 
-            lock (_syncRoot)
+            try
             {
-                if (sender != _watcher || update == null) return;
-                if (!_devices.Remove(update.Id, out var existing)) return;
-
-                if (_enumerationCompleted && existing.IsConnected && !string.IsNullOrWhiteSpace(existing.Name))
+                lock (_syncRoot)
                 {
-                    removedName = existing.Name;
-                    snapshot = BuildConnectedListLocked();
+                    if (sender != _watcher || update == null) return;
+                    if (!_devices.Remove(update.Id, out var existing)) return;
+
+                    if (_enumerationCompleted && existing.IsConnected && !string.IsNullOrWhiteSpace(existing.Name))
+                    {
+                        removedName = existing.Name;
+                        snapshot = BuildConnectedListLocked();
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("BluetoothMonitor.Watcher_Removed failed", ex);
+                return;
             }
 
             if (snapshot != null)
             {
-                ConnectedDevicesChanged?.Invoke(snapshot, null, removedName);
+                UiExceptionGuard.RaiseSafely(
+                    "BluetoothMonitor.ConnectedDevicesChanged",
+                    ConnectedDevicesChanged,
+                    snapshot,
+                    (string)null,
+                    removedName);
             }
         }
 
@@ -1658,16 +1726,29 @@ namespace IslandOS.UI
         {
             IReadOnlyList<string> snapshot = null;
 
-            lock (_syncRoot)
+            try
             {
-                if (sender != _watcher) return;
-                _enumerationCompleted = true;
-                snapshot = BuildConnectedListLocked();
+                lock (_syncRoot)
+                {
+                    if (sender != _watcher) return;
+                    _enumerationCompleted = true;
+                    snapshot = BuildConnectedListLocked();
+                }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("BluetoothMonitor.Watcher_EnumerationCompleted failed", ex);
+                return;
             }
 
             if (snapshot != null)
             {
-                ConnectedDevicesChanged?.Invoke(snapshot, null, null);
+                UiExceptionGuard.RaiseSafely(
+                    "BluetoothMonitor.ConnectedDevicesChanged",
+                    ConnectedDevicesChanged,
+                    snapshot,
+                    (string)null,
+                    (string)null);
             }
         }
     }

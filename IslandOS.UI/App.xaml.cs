@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 
 namespace IslandOS.UI
@@ -12,6 +13,7 @@ namespace IslandOS.UI
             LogDirectoryName,
             "launch.log");
 
+        private static volatile MainWindow s_mainWindow;
         private Window m_window;
 
         public App()
@@ -19,6 +21,7 @@ namespace IslandOS.UI
             try
             {
                 AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+                TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;
                 this.UnhandledException += App_UnhandledException;
                 this.InitializeComponent();
             }
@@ -35,10 +38,20 @@ namespace IslandOS.UI
             {
                 if (m_window == null)
                 {
-                    m_window = new MainWindow();
+                    var createdWindow = new MainWindow();
+                    m_window = createdWindow;
+                    s_mainWindow = createdWindow;
                 }
 
-                m_window.Activate();
+                if (m_window is MainWindow mainWindow)
+                {
+                    mainWindow.ShowWithoutActivation();
+                }
+
+                if (Program.IsSmokeTest)
+                {
+                    ScheduleSmokeTestExit();
+                }
             }
             catch (Exception ex)
             {
@@ -47,16 +60,70 @@ namespace IslandOS.UI
             }
         }
 
+        private void ScheduleSmokeTestExit()
+        {
+            var timer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(2)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (Program.SmokeTestFailed)
+                {
+                    Environment.ExitCode = 1;
+                }
+                try { m_window?.Close(); } catch { }
+                Exit();
+            };
+            timer.Start();
+        }
+
         private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
         {
             WriteCrashLog("App.UnhandledException", e.Exception);
-            e.Handled = true;
+            if (Program.IsSmokeTest)
+            {
+                Program.MarkSmokeTestFailed();
+                e.Handled = true;
+                try { m_window?.Close(); } catch { }
+                try { Exit(); } catch { }
+                return;
+            }
+            if (UiExceptionGuard.IsRecoverableUiException(e.Exception))
+            {
+                e.Handled = true;
+            }
+            else
+            {
+                e.Handled = false;
+                RunBestEffortCrashCleanup();
+            }
+        }
+
+        private static void TaskScheduler_UnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            WriteCrashLog("TaskScheduler.UnobservedTaskException", e.Exception);
+            e.SetObserved();
         }
 
         private static void CurrentDomain_UnhandledException(object sender, System.UnhandledExceptionEventArgs e)
         {
             Exception ex = e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown exception");
             WriteCrashLog("AppDomain.CurrentDomain.UnhandledException", ex);
+            if (Program.IsSmokeTest)
+            {
+                Program.MarkSmokeTestFailed();
+            }
+            RunBestEffortCrashCleanup();
+        }
+
+        private static void RunBestEffortCrashCleanup()
+        {
+            UiExceptionGuard.RunBestEffortCleanup(
+                () => s_mainWindow?.RunBestEffortCrashCleanup(),
+                () => AudioVolumeController.StopMonitoring(),
+                () => BluetoothMonitor.StopWatching());
         }
 
         internal static void WriteCrashLog(string stage, Exception ex)
