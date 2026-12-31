@@ -170,6 +170,7 @@ namespace IslandOS.UI
                     State.Elapsed = TimeSpan.Zero;
                     State.LastOutputPath = outputPath;
                     State.StatusMessage = "Recording...";
+                    State.ResetSessionCaptionAudio();
                     try { NativeInterop.islandos_recorder_set_captions(State.CaptionsEnabled ? 1 : 0); } catch { }
                     return (true, outputPath, "");
                 }
@@ -227,6 +228,7 @@ namespace IslandOS.UI
             lock (_lock)
             {
                 State.MicEnabled = enabled;
+                State.UpdateSessionCaptionAudioFlag();
                 if (State.IsRecording)
                 {
                     try { NativeInterop.islandos_recorder_set_mic(enabled ? 1 : 0); } catch { }
@@ -263,6 +265,7 @@ namespace IslandOS.UI
             lock (_lock)
             {
                 State.CaptionsEnabled = enabled;
+                State.UpdateSessionCaptionAudioFlag();
                 if (State.IsRecording)
                 {
                     try { NativeInterop.islandos_recorder_set_captions(enabled ? 1 : 0); } catch { }
@@ -348,6 +351,22 @@ namespace IslandOS.UI
             }
             catch { }
             return State.Elapsed;
+        }
+
+        public (bool IsRecording, string LastError) PollNativeStatus()
+        {
+            bool isRecording = false;
+            string lastError = "";
+            try
+            {
+                isRecording = NativeInterop.islandos_recorder_is_recording() != 0;
+                lastError = NativeInterop.GetRecorderLastError();
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+            }
+            return (isRecording, lastError);
         }
 
         // ====================================================================
