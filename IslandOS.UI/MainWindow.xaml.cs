@@ -2904,16 +2904,14 @@ namespace IslandOS.UI
             SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
             RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
-            var activeSurface = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, 36, 38, 44));
-            var activeBorder = Create3DBevelBorderBrush(null);
             var activeInk = GetCachedBrush(255, 244, 244, 246);
-            var mutedInk = GetCachedBrush(255, 142, 149, 162);
             var transparentBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
 
             foreach (var tab in tabs)
             {
                 string tabTag = tab.Tag as string ?? "";
                 bool isSelected = tabTag == tag;
+                var tabColor = GetModuleAccentColor(tabTag);
 
                 tab.IsChecked = isSelected;
                 tab.CornerRadius = new CornerRadius(8);
@@ -2922,8 +2920,12 @@ namespace IslandOS.UI
 
                 if (isSelected)
                 {
-                    tab.Background = activeSurface;
-                    tab.BorderBrush = activeBorder;
+                    // Master UI 4-token semantic category surface: refined tinted obsidian + whisper top-lit contour
+                    byte sr = (byte)(24 + (tabColor.R * 20 / 100));
+                    byte sg = (byte)(26 + (tabColor.G * 20 / 100));
+                    byte sb = (byte)(31 + (tabColor.B * 20 / 100));
+                    tab.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
+                    tab.BorderBrush = Create3DBevelBorderBrush(tabColor);
                     tab.BorderThickness = new Thickness(1);
                     tab.Padding = new Thickness(10, 0, 10, 0);
                 }
@@ -2939,7 +2941,7 @@ namespace IslandOS.UI
                 {
                     if (sp.Children[0] is FontIcon icon)
                     {
-                        icon.Foreground = isSelected ? activeInk : mutedInk;
+                        icon.Foreground = new SolidColorBrush(tabColor);
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
@@ -4005,7 +4007,7 @@ namespace IslandOS.UI
             try { _animTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
             try { _appUpdateService?.Dispose(); } catch { }
-            try { _micTestPlayer?.Dispose(); _micTestPlayer = null; } catch { }
+            try { _micMeterTimer?.Stop(); } catch { }
             try { _voicePollTimer?.Stop(); } catch { }
             try { _textFocusTimer?.Stop(); } catch { }
             try { _topLineContrastTimer?.Stop(); } catch { }
