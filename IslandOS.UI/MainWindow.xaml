@@ -664,7 +664,7 @@
 
                         <!-- Right Utility Buttons (Unlocked Drag Badge, Settings & Collapse) -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,0,0">
-                            <Button x:Name="DragUnlockBadge" Click="QuickLockPosition_Click" KeyDown="DragUnlockBadge_KeyDown" Visibility="Collapsed" Background="#26F59E0B" BorderThickness="1" BorderBrush="{StaticResource IslandAccentAmberBorderBrush}" CornerRadius="6" Height="28" Padding="8,0" ToolTipService.ToolTip="Position unlocked — drag bar or use arrow keys to move, click to lock" AutomationProperties.Name="Position unlocked. Use arrow keys to move island, or press Enter to lock">
+                            <Button x:Name="DragUnlockBadge" Click="QuickLockPosition_Click" KeyDown="DragUnlockBadge_KeyDown" Visibility="Collapsed" Background="#26F59E0B" BorderThickness="1" BorderBrush="{StaticResource IslandAccentAmberBorderBrush}" CornerRadius="6" Height="28" Padding="8,0" ToolTipService.ToolTip="Position unlocked — drag bar or use Ctrl+Arrow keys to move, click to lock" AutomationProperties.Name="Position unlocked. Use Ctrl+Arrow keys to move island, or press Enter to lock">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <FontIcon Glyph="&#xE785;" FontSize="11" Foreground="#FBBF24" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock Text="Move" Foreground="#FDE68A" FontSize="11" FontWeight="SemiBold"/>
@@ -1466,7 +1466,7 @@
                                         </StackPanel>
                                     </StackPanel>
 
-                                    <ToggleSwitch x:Name="DataGuardMasterToggle" Grid.Column="2" IsOn="False" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" Toggled="DataGuardMasterToggle_Toggled" AutomationProperties.Name="Toggle Data Guard"/>
+                                    <ToggleSwitch x:Name="DataGuardMasterToggle" Grid.Column="2" IsOn="False" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" AllowFocusWhenDisabled="True" Toggled="DataGuardMasterToggle_Toggled" AutomationProperties.Name="Toggle Data Guard"/>
                                 </Grid>
                             </Border>
 
@@ -1718,7 +1718,7 @@
                                 <ToggleButton x:Name="RecordOptCamBtn" Grid.Column="4" Style="{StaticResource IslandToggleChipStyle}" IsChecked="False" Click="RecPillCam_Click" HorizontalAlignment="Stretch" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Height="32" Padding="0" ToolTipService.ToolTip="Front camera off (Ctrl+Shift+C)" AutomationProperties.Name="Front camera off (Ctrl+Shift+C)">
                                     <FontIcon x:Name="RecordOptCamIcon" Glyph="&#xE714;" FontSize="13.5" Foreground="#8E95A2" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 </ToggleButton>
-                                <Button x:Name="RecordTestNcBtn" Grid.Column="5" Click="RecordTestNc_Click" Content="Test NC" Background="#1E2026" Foreground="#E4E4E7" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Height="32" Padding="10,0" FontSize="11" FontWeight="SemiBold" ToolTipService.ToolTip="Record 4 seconds of mic audio using current NC setting and play back"/>
+                                <Button x:Name="RecordTestNcBtn" Grid.Column="5" Click="RecordTestNc_Click" Content="Test NC" AllowFocusWhenDisabled="True" Background="#1E2026" Foreground="#E4E4E7" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Height="32" Padding="10,0" FontSize="11" FontWeight="SemiBold" ToolTipService.ToolTip="Record 4 seconds of mic audio using current NC setting and play back"/>
                             </Grid>
 
                             <!-- Camera Bubble Position Nudge Controls (shown when camera overlay is open) -->

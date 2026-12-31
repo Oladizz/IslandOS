@@ -322,6 +322,10 @@ namespace IslandOS.UI
         private List<DataGuardAppEntry> _dataGuardAllApps = new();
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
         private bool _isUpdatingDataGuardToggle = false;
+        private int? _pendingDataGuardFocusIndex = null;
+        private FocusState? _pendingDataGuardFocusState = null;
+        private bool _pendingDataGuardFocusRemoveButton = false;
+        private FocusState? _dataGuardMasterTogglePendingFocus = null;
         private CancellationTokenSource _dataGuardRefreshCts;
         private long _dataGuardRefreshSequence;
         private bool _dataGuardSettingsModifiedByUser = false;
@@ -2389,6 +2393,17 @@ namespace IslandOS.UI
 
         private void DragUnlockBadge_KeyDown(object sender, KeyRoutedEventArgs e)
         {
+            bool isCtrlDown = (GetKeyState(0x11) & 0x8000) != 0;
+            if (!isCtrlDown)
+            {
+                if (e.Key == VirtualKey.Left || e.Key == VirtualKey.Right ||
+                    e.Key == VirtualKey.Home || e.Key == VirtualKey.End)
+                {
+                    TopNavItem_KeyDown(sender, e);
+                }
+                return;
+            }
+
             if (_isPositionLocked) return;
             const double step = 20;
             switch (e.Key)
@@ -2600,6 +2615,86 @@ namespace IslandOS.UI
             };
         }
 
+        private FocusState GetFocusedControlFocusState()
+        {
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot ?? this.Content?.XamlRoot;
+                if (xamlRoot != null && FocusManager.GetFocusedElement(xamlRoot) is Control focusedCtrl)
+                {
+                    return focusedCtrl.FocusState;
+                }
+            }
+            catch { }
+
+            return FocusState.Unfocused;
+        }
+
+        private bool IsFocusInsideElement(DependencyObject ancestor)
+        {
+            if (ancestor == null) return false;
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot ?? this.Content?.XamlRoot;
+                if (xamlRoot == null) return false;
+                var focused = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+                return IsDescendantOf(focused, ancestor);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool IsKeyboardFocusContext(object sender = null)
+        {
+            if (sender is Control senderCtrl && senderCtrl.FocusState == FocusState.Keyboard)
+            {
+                _focusCoordinator.RecordKeyboardInteraction();
+                return true;
+            }
+
+            if (GetFocusedControlFocusState() == FocusState.Keyboard)
+            {
+                _focusCoordinator.RecordKeyboardInteraction();
+                return true;
+            }
+
+            return _focusCoordinator.IsKeyboardInitiated;
+        }
+
+        private static Button FindFocusableButtonInRow(DependencyObject root, bool preferRemoveButton)
+        {
+            if (root == null) return null;
+
+            Button firstButton = null;
+            Button removeButton = null;
+            var stack = new Stack<DependencyObject>();
+            stack.Push(root);
+
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                if (current is Button btn && btn.Visibility == Visibility.Visible && btn.IsEnabled && btn.IsTabStop)
+                {
+                    firstButton ??= btn;
+                    string name = AutomationProperties.GetName(btn) ?? string.Empty;
+                    if (name.Contains("Remove", StringComparison.OrdinalIgnoreCase))
+                    {
+                        removeButton = btn;
+                    }
+                }
+
+                int childCount = VisualTreeHelper.GetChildrenCount(current);
+                for (int i = childCount - 1; i >= 0; i--)
+                {
+                    stack.Push(VisualTreeHelper.GetChild(current, i));
+                }
+            }
+
+            return preferRemoveButton ? (removeButton ?? firstButton) : (firstButton ?? removeButton);
+        }
+
         private void FocusActiveTabButton()
         {
             var tabButton = GetTabButtonForTag(_activeTab);
@@ -2609,7 +2704,7 @@ namespace IslandOS.UI
                     ? MoreTabsButton
                     : SpotifyTab;
             }
-            tabButton?.Focus(FocusState.Programmatic);
+            tabButton?.Focus(_focusCoordinator.ResolveFocusState());
         }
 
         private bool IsFocusInsideRecordingPill()
@@ -2627,11 +2722,11 @@ namespace IslandOS.UI
             }
         }
 
-        private void FocusRecordingPillPrimaryControl()
+        private void FocusRecordingPillPrimaryControl(bool? isKeyboardOverride = null)
         {
             if (_isRecordingActive && !_isExpanded && CollapsedContent?.Visibility == Visibility.Visible)
             {
-                RecPillPauseBtn?.Focus(FocusState.Programmatic);
+                RecPillPauseBtn?.Focus(_focusCoordinator.ResolveFocusState(isKeyboardOverride));
             }
         }
 
@@ -2655,7 +2750,8 @@ namespace IslandOS.UI
             _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
             UpdateWindowSwitcherVisibility(_isExpanded);
             this.Activate();
-            DispatcherQueue.TryEnqueue(FocusRecordingPillPrimaryControl);
+            bool isKeyboard = activationSource == IslandActivationSource.KeyboardHotkey;
+            DispatcherQueue.TryEnqueue(() => FocusRecordingPillPrimaryControl(isKeyboardOverride: isKeyboard));
         }
 
         private bool IsInlineTextInputFocused()
@@ -3141,19 +3237,26 @@ namespace IslandOS.UI
             _ = ver;
         }
 
-        private void CollapseIsland(bool restorePreviousFocus = false, bool collapsedByOutsideClick = false)
+        private void CollapseIsland(
+            bool restorePreviousFocus = false,
+            bool collapsedByOutsideClick = false,
+            bool preserveFocusInRecordingPill = false)
         {
             if (!_isExpanded) return;
             bool shouldRestoreFocus = false;
+            bool focusedWasKeyboard = false;
             try
             {
                 var xamlRoot = this.Content?.XamlRoot;
                 if (xamlRoot != null && FocusManager.GetFocusedElement(xamlRoot) is DependencyObject focused)
                 {
                     shouldRestoreFocus = IsDescendantOf(focused, ExpandedContent);
+                    focusedWasKeyboard = focused is Control focusedCtrl && focusedCtrl.FocusState == FocusState.Keyboard;
                 }
             }
             catch { }
+
+            bool focusWithKeyboard = _focusCoordinator.IsKeyboardInitiated || focusedWasKeyboard;
 
             _isExpanded = false;
             _suppressTextInputBlurDemote = false;
@@ -3167,12 +3270,19 @@ namespace IslandOS.UI
             SyncActiveTimers();
             int ver = ++_contentTransitionVersion;
 
-            bool effectiveRestorePreviousFocus = _focusCoordinator.ShouldRestoreFocusOnCollapse(
-                _hwnd,
-                explicitRestoreRequest: restorePreviousFocus,
-                collapsedByOutsideClick: collapsedByOutsideClick);
+            bool keepRecordingPillFocus = preserveFocusInRecordingPill && _isRecordingActive;
+            bool restoredExternal = false;
 
-            _focusCoordinator.DemoteInputFocus(_hwnd, effectiveRestorePreviousFocus);
+            if (!keepRecordingPillFocus)
+            {
+                bool effectiveRestorePreviousFocus = _focusCoordinator.ShouldRestoreFocusOnCollapse(
+                    _hwnd,
+                    explicitRestoreRequest: restorePreviousFocus,
+                    collapsedByOutsideClick: collapsedByOutsideClick);
+
+                restoredExternal = _focusCoordinator.DemoteInputFocus(_hwnd, effectiveRestorePreviousFocus);
+            }
+
             UpdateWindowSwitcherVisibility(isExpanded: false);
 
             _activeStiffness = CloseSpringStiffness;
@@ -3198,19 +3308,20 @@ namespace IslandOS.UI
             RecalculateTargetSize();
 
             AnimateContentFade(CollapsedContent, CollapsedContentTransform, show: true, durationMs: 190, delayMs: 55);
-            if (shouldRestoreFocus && !effectiveRestorePreviousFocus && _focusCoordinator.IsIslandForeground(_hwnd))
+            if (keepRecordingPillFocus || (shouldRestoreFocus && !restoredExternal && _focusCoordinator.IsIslandForeground(_hwnd)))
             {
+                FocusState collapsedFocusState = _focusCoordinator.ResolveFocusState(focusWithKeyboard);
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     if (!_isExpanded && CollapsedContent.Visibility == Visibility.Visible)
                     {
                         if (_isRecordingActive)
                         {
-                            FocusRecordingPillPrimaryControl();
+                            FocusRecordingPillPrimaryControl(isKeyboardOverride: focusWithKeyboard);
                         }
                         else
                         {
-                            CollapsedExpandButton?.Focus(FocusState.Programmatic);
+                            CollapsedExpandButton?.Focus(collapsedFocusState);
                         }
                     }
                 });
@@ -7143,22 +7254,39 @@ namespace IslandOS.UI
 
         private void TaskTimeToggle_Click(object sender, RoutedEventArgs e)
         {
+            FocusState focusState = _focusCoordinator.ResolveFocusState(IsKeyboardFocusContext(sender));
             SyncTaskTimeToggleState();
             TaskDefaultInputGrid.Visibility = Visibility.Collapsed;
             TaskTimeSelectionGrid.Visibility = Visibility.Visible;
             TaskTimePicker.Time = DateTime.Now.TimeOfDay;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (TaskTimeSelectionGrid?.Visibility == Visibility.Visible)
+                {
+                    TaskTimePicker?.Focus(focusState);
+                }
+            });
         }
 
         private void TaskTimeCancel_Click(object sender, RoutedEventArgs e)
         {
+            FocusState focusState = _focusCoordinator.ResolveFocusState(IsKeyboardFocusContext(sender));
             TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;
             TaskDefaultInputGrid.Visibility = Visibility.Visible;
             _pendingTaskTime = null;
             SyncTaskTimeToggleState();
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (TaskDefaultInputGrid?.Visibility == Visibility.Visible)
+                {
+                    TaskTimeToggleBtn?.Focus(focusState);
+                }
+            });
         }
 
         private void TaskTimeDone_Click(object sender, RoutedEventArgs e)
         {
+            FocusState focusState = _focusCoordinator.ResolveFocusState(IsKeyboardFocusContext(sender));
             TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;
             TaskDefaultInputGrid.Visibility = Visibility.Visible;
 
@@ -7166,6 +7294,13 @@ namespace IslandOS.UI
             _pendingTaskTime = dt.ToString("h:mm tt");
             SyncTaskTimeToggleState();
             _formValidationPresenter?.ClearError(TasksFormErrorText);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (TaskDefaultInputGrid?.Visibility == Visibility.Visible)
+                {
+                    TaskTimeToggleBtn?.Focus(focusState);
+                }
+            });
         }
 
         private void AddTask_Click(object sender, RoutedEventArgs e)
@@ -9677,10 +9812,16 @@ namespace IslandOS.UI
                     AutomationProperties.SetName(RecPillTimerText, "Recording elapsed time 00:00");
                 }
 
+                bool startedByKeyboard = IsKeyboardFocusContext(RecordStartBtn);
+
                 // Collapse dashboard into the compact Recording Controls Pill (pill will not expand while recording).
                 if (_isExpanded)
                 {
-                    CollapseIsland();
+                    CollapseIsland(preserveFocusInRecordingPill: startedByKeyboard);
+                }
+                else if (startedByKeyboard && _focusCoordinator.IsIslandForeground(_hwnd))
+                {
+                    DispatcherQueue.TryEnqueue(() => FocusRecordingPillPrimaryControl(isKeyboardOverride: true));
                 }
 
                 UpdateWindowSwitcherVisibility(_isExpanded);
@@ -9697,6 +9838,10 @@ namespace IslandOS.UI
         private void StopScreenRecording(string unexpectedNativeError = null)
         {
             if (_recorderController == null || !_isRecordingActive) return;
+
+            bool pillHadFocus = IsFocusInsideRecordingPill();
+            FocusState restoreFocusState = _focusCoordinator.ResolveFocusState(
+                GetFocusedControlFocusState() == FocusState.Keyboard || _focusCoordinator.IsKeyboardInitiated);
 
             _recorderTimer?.Stop();
             var (ok, outputPath, error) = _recorderController.StopRecording();
@@ -9726,10 +9871,8 @@ namespace IslandOS.UI
                     RecordStatusText.Text = $"Recording error: {errText}";
                 }
                 ShowNotificationBanner("RECORDING ERROR", "Recording stopped unexpectedly", errText, "\uE783");
-                return;
             }
-
-            if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
+            else if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
             {
                 bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;
                 if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(outputPath);
@@ -9751,6 +9894,22 @@ namespace IslandOS.UI
             else if (RecordStatusText != null)
             {
                 RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Recording stopped." : error;
+            }
+
+            if (pillHadFocus)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_isExpanded) return;
+                    if (NotificationBanner?.Visibility == Visibility.Visible && NotificationBannerActionButton != null)
+                    {
+                        NotificationBannerActionButton.Focus(restoreFocusState);
+                    }
+                    else if (CollapsedContent?.Visibility == Visibility.Visible && !_isRecordingActive)
+                    {
+                        CollapsedExpandButton?.Focus(restoreFocusState);
+                    }
+                });
             }
         }
 
@@ -10147,6 +10306,9 @@ namespace IslandOS.UI
             _isMicTestRunning = true;
             bool ncOn = _recorderController.State.NoiseCancellationEnabled;
             string modeLabel = ncOn ? "NC ON" : "NC OFF";
+            bool restoreNcButtonKeyboardFocus = RecordTestNcBtn != null &&
+                (RecordTestNcBtn.FocusState == FocusState.Keyboard ||
+                 (_focusCoordinator.IsKeyboardInitiated && IsFocusInsideElement(RecordTestNcBtn)));
             try
             {
                 try { PlaySoundFile(null, IntPtr.Zero, 0); } catch { }
@@ -10229,6 +10391,10 @@ namespace IslandOS.UI
                 {
                     RecordTestNcBtn.Content = "Test NC";
                     RecordTestNcBtn.IsEnabled = true;
+                    if (restoreNcButtonKeyboardFocus && _isExpanded && RecordPanel?.Visibility == Visibility.Visible)
+                    {
+                        RecordTestNcBtn.Focus(FocusState.Keyboard);
+                    }
                 }
             }
         }
@@ -10697,6 +10863,51 @@ namespace IslandOS.UI
         {
             if (_dataGuardVisibleApps == null) return;
 
+            bool restoreListFocus = _pendingDataGuardFocusIndex.HasValue;
+            int previousIndex = _pendingDataGuardFocusIndex ?? 0;
+            bool preferRemoveButton = _pendingDataGuardFocusRemoveButton;
+            FocusState restoreFocusState = _pendingDataGuardFocusState ?? _focusCoordinator.ResolveFocusState();
+            string focusedAppId = null;
+
+            _pendingDataGuardFocusIndex = null;
+            _pendingDataGuardFocusState = null;
+            _pendingDataGuardFocusRemoveButton = false;
+
+            if (!restoreListFocus && DataGuardAppsListView != null && IsFocusInsideElement(DataGuardAppsListView))
+            {
+                restoreListFocus = true;
+                var xamlRoot = RootLayout?.XamlRoot ?? this.Content?.XamlRoot;
+                var focusedObj = xamlRoot != null ? FocusManager.GetFocusedElement(xamlRoot) : null;
+                if (focusedObj is FrameworkElement focusedEl)
+                {
+                    if (focusedEl is Button focusedBtn)
+                    {
+                        focusedAppId = focusedBtn.Tag as string;
+                        string accName = AutomationProperties.GetName(focusedBtn) ?? string.Empty;
+                        preferRemoveButton = accName.Contains("Remove", StringComparison.OrdinalIgnoreCase);
+                    }
+                    if (string.IsNullOrEmpty(focusedAppId) && focusedEl.DataContext is DataGuardAppEntry focusedEntry)
+                    {
+                        focusedAppId = focusedEntry.Id;
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(focusedAppId))
+                {
+                    for (int i = 0; i < _dataGuardVisibleApps.Count; i++)
+                    {
+                        if (string.Equals(_dataGuardVisibleApps[i].Id, focusedAppId, StringComparison.Ordinal))
+                        {
+                            previousIndex = i;
+                            break;
+                        }
+                    }
+                }
+
+                bool isKeyboard = (focusedObj is Control fc && fc.FocusState == FocusState.Keyboard) || _focusCoordinator.IsKeyboardInitiated;
+                restoreFocusState = _focusCoordinator.ResolveFocusState(isKeyboard);
+            }
+
             string query = DataGuardSearchBox?.Text?.Trim() ?? "";
             IEnumerable<DataGuardAppEntry> filtered = _dataGuardAllApps;
             if (!string.IsNullOrEmpty(query))
@@ -10721,6 +10932,85 @@ namespace IslandOS.UI
                 {
                     _accessibilityAnnouncer?.AnnounceStatus(DataGuardEmptyText.Text, "islandos-dataguard-status");
                 }
+            }
+
+            if (restoreListFocus)
+            {
+                int targetIndex = -1;
+                if (!string.IsNullOrEmpty(focusedAppId))
+                {
+                    for (int i = 0; i < _dataGuardVisibleApps.Count; i++)
+                    {
+                        if (string.Equals(_dataGuardVisibleApps[i].Id, focusedAppId, StringComparison.Ordinal))
+                        {
+                            targetIndex = i;
+                            break;
+                        }
+                    }
+                }
+
+                if (targetIndex < 0 && _dataGuardVisibleApps.Count > 0)
+                {
+                    targetIndex = Math.Clamp(previousIndex, 0, _dataGuardVisibleApps.Count - 1);
+                }
+
+                DispatcherQueue.TryEnqueue(() => RestoreDataGuardListFocus(targetIndex, preferRemoveButton, restoreFocusState));
+            }
+        }
+
+        private void RestoreDataGuardListFocus(int targetIndex, bool preferRemoveButton, FocusState focusState)
+        {
+            if (!_isExpanded || DataGuardPanel?.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
+            if (DataGuardAppsListView != null && targetIndex >= 0 && targetIndex < _dataGuardVisibleApps.Count)
+            {
+                DataGuardAppsListView.UpdateLayout();
+                if (DataGuardAppsListView.ContainerFromIndex(targetIndex) is DependencyObject container)
+                {
+                    var targetButton = FindFocusableButtonInRow(container, preferRemoveButton);
+                    if (targetButton != null && targetButton.Focus(focusState))
+                    {
+                        return;
+                    }
+
+                    if (container is Control containerCtrl && containerCtrl.Focus(focusState))
+                    {
+                        return;
+                    }
+                }
+            }
+
+            if (DataGuardSearchContainer?.Visibility == Visibility.Visible && DataGuardSearchBox != null)
+            {
+                DataGuardSearchBox.Focus(focusState);
+                return;
+            }
+
+            if (DataGuardSearchToggleBtn != null && DataGuardSearchToggleBtn.Visibility == Visibility.Visible)
+            {
+                DataGuardSearchToggleBtn.Focus(focusState);
+                return;
+            }
+
+            DataGuardMasterToggle?.Focus(focusState);
+        }
+
+        private void RestoreDataGuardMasterToggleFocusIfNeeded()
+        {
+            if (!_dataGuardMasterTogglePendingFocus.HasValue)
+            {
+                return;
+            }
+
+            FocusState state = _dataGuardMasterTogglePendingFocus.Value;
+            _dataGuardMasterTogglePendingFocus = null;
+
+            if (_isExpanded && DataGuardPanel?.Visibility == Visibility.Visible && DataGuardMasterToggle != null && DataGuardMasterToggle.IsEnabled)
+            {
+                DataGuardMasterToggle.Focus(state);
             }
         }
 
@@ -10777,12 +11067,18 @@ namespace IslandOS.UI
                     : status.Message;
                 DataGuardStatusText.Text = busyText;
                 DataGuardStatusText.Foreground = _brushDataGuardBusyText;
+                if (DataGuardMasterToggle.FocusState != FocusState.Unfocused || IsFocusInsideElement(DataGuardMasterToggle))
+                {
+                    bool isKeyboard = DataGuardMasterToggle.FocusState == FocusState.Keyboard || _focusCoordinator.IsKeyboardInitiated;
+                    _dataGuardMasterTogglePendingFocus = _focusCoordinator.ResolveFocusState(isKeyboard);
+                }
                 DataGuardMasterToggle.IsEnabled = false;
                 AnnounceDataGuardStatusIfChanged(busyText, announce);
                 return;
             }
 
             DataGuardMasterToggle.IsEnabled = true;
+            RestoreDataGuardMasterToggleFocusIfNeeded();
 
             _isUpdatingDataGuardToggle = true;
             try
@@ -10918,6 +11214,7 @@ namespace IslandOS.UI
                     }
 
                     DataGuardMasterToggle.IsEnabled = true;
+                    RestoreDataGuardMasterToggleFocusIfNeeded();
                     ShowDataGuardError($"Data Guard error: {ex.Message}");
                     UpdateCollapsedState();
                 }
@@ -11063,6 +11360,23 @@ namespace IslandOS.UI
                     if (entry == null)
                     {
                         return;
+                    }
+
+                    if (btn.FocusState != FocusState.Unfocused || _focusCoordinator.IsKeyboardInitiated)
+                    {
+                        int rowIndex = 0;
+                        for (int i = 0; i < _dataGuardVisibleApps.Count; i++)
+                        {
+                            if (string.Equals(_dataGuardVisibleApps[i].Id, id, StringComparison.Ordinal))
+                            {
+                                rowIndex = i;
+                                break;
+                            }
+                        }
+
+                        _pendingDataGuardFocusIndex = rowIndex;
+                        _pendingDataGuardFocusRemoveButton = true;
+                        _pendingDataGuardFocusState = _focusCoordinator.ResolveFocusState(IsKeyboardFocusContext(btn));
                     }
 
                     _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
