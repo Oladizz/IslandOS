@@ -8121,7 +8121,7 @@ namespace IslandOS.UI
             _recorderTimer?.Start();
         }
 
-        private void StopScreenRecording()
+        private void StopScreenRecording(string unexpectedNativeError = null)
         {
             if (_recorderController == null || !_isRecordingActive) return;
 
@@ -8143,9 +8143,22 @@ namespace IslandOS.UI
             SyncRecorderToggleVisuals();
             UpdateCollapsedState();
 
+            if (unexpectedNativeError != null)
+            {
+                string errText = !string.IsNullOrWhiteSpace(unexpectedNativeError)
+                    ? unexpectedNativeError
+                    : (!string.IsNullOrWhiteSpace(error) ? error : "Recording stopped unexpectedly.");
+                if (RecordStatusText != null)
+                {
+                    RecordStatusText.Text = $"Recording error: {errText}";
+                }
+                ShowNotificationBanner("RECORDING ERROR", "Recording stopped unexpectedly", errText, "\uE783");
+                return;
+            }
+
             if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
             {
-                bool generateCaptions = _recorderController.State.CaptionsEnabled && _recorderController.State.MicEnabled;
+                bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;
                 if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(outputPath);
                 if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
                 if (RecordStatusText != null) RecordStatusText.Text = ok
@@ -8287,6 +8300,14 @@ namespace IslandOS.UI
             if (!_isRecordingActive || _recorderController == null)
             {
                 _recorderTimer?.Stop();
+                return;
+            }
+
+            var (nativeRecording, nativeError) = _recorderController.PollNativeStatus();
+            if (!nativeRecording)
+            {
+                _recorderTimer?.Stop();
+                StopScreenRecording(unexpectedNativeError: nativeError ?? "");
                 return;
             }
 

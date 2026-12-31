@@ -105,12 +105,26 @@ namespace IslandOS.UI
         public bool SystemAudioEnabled { get; set; } = true;
         public bool NoiseCancellationEnabled { get; set; } = true;
         public bool CaptionsEnabled { get; set; }
+        public bool HadCaptionAudioThisSession { get; set; }
         public bool CameraEnabled { get; set; }
         public RecorderCaptureMode CaptureMode { get; set; } = RecorderCaptureMode.FullScreen;
         public string TargetWindowTitle { get; set; } = "";
         public TimeSpan Elapsed { get; set; }
         public string LastOutputPath { get; set; } = "";
         public string StatusMessage { get; set; } = "Ready to record";
+
+        public void ResetSessionCaptionAudio()
+        {
+            HadCaptionAudioThisSession = IsRecording && CaptionsEnabled && MicEnabled;
+        }
+
+        public void UpdateSessionCaptionAudioFlag()
+        {
+            if (IsRecording && CaptionsEnabled && MicEnabled)
+            {
+                HadCaptionAudioThisSession = true;
+            }
+        }
     }
 
     /// <summary>
