@@ -30,7 +30,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 SetupIconFile=IslandOS.UI\Assets\IslandOS.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-CloseApplications=force
+CloseApplications=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -54,7 +54,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: ShouldRelaunchAfterSilentInstall
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--post-update"; Flags: nowait; Check: ShouldRelaunchAfterSilentInstall
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

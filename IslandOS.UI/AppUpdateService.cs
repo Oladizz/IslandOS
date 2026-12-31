@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -31,6 +32,7 @@ namespace IslandOS.UI
     /// </summary>
     public sealed class AppUpdateService : IDisposable
     {
+        private const int ErrorElevationRequired = 740;
         private static readonly Lazy<HttpClient> SharedHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: true));
         private static readonly Lazy<HttpClient> DirectHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
         private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
@@ -38,6 +40,10 @@ namespace IslandOS.UI
         private PendingUpdateState _pending;
         private bool _autoUpdateEnabled = true;
         private bool _disposed;
+
+        internal string UpdatesDirectoryOverride { get; set; }
+        internal Func<string, CancellationToken, Task<HttpResponseMessage>> HttpGetOverride { get; set; }
+        internal Func<ProcessStartInfo, bool> ProcessStartOverride { get; set; }
 
         public event Action<UpdateStatusSnapshot> StatusChanged;
 
@@ -56,9 +62,14 @@ namespace IslandOS.UI
         }
 
         public AppUpdateService()
+            : this(GetCurrentAppVersion(), DetectInstalledCopy())
         {
-            CurrentVersion = GetCurrentAppVersion();
-            IsInstalledCopy = DetectInstalledCopy();
+        }
+
+        internal AppUpdateService(Version currentVersion, bool isInstalledCopy)
+        {
+            CurrentVersion = AppUpdatePolicy.Normalize(currentVersion ?? new Version(1, 0, 0, 0));
+            IsInstalledCopy = isInstalledCopy;
             CurrentStatus = new UpdateStatusSnapshot
             {
                 Stage = UpdateStage.Idle,
@@ -66,6 +77,18 @@ namespace IslandOS.UI
                 Message = $"v{AppUpdatePolicy.FormatVersion(CurrentVersion)}",
                 IsInstalledCopy = IsInstalledCopy
             };
+        }
+
+        internal void SetPendingUpdateForTest(PendingUpdateState pending)
+        {
+            _pending = pending;
+        }
+
+        private string GetEffectiveUpdatesDirectory()
+        {
+            return string.IsNullOrWhiteSpace(UpdatesDirectoryOverride)
+                ? GetUpdatesDirectory()
+                : UpdatesDirectoryOverride;
         }
 
         private static HttpClient CreateHttpClient(bool useProxy)
@@ -86,6 +109,15 @@ namespace IslandOS.UI
             client.DefaultRequestHeaders.UserAgent.ParseAdd($"IslandOS/{AppUpdatePolicy.FormatVersion(GetCurrentAppVersion())}");
             client.DefaultRequestHeaders.Accept.ParseAdd("application/json, application/octet-stream, */*");
             return client;
+        }
+
+        private Task<HttpResponseMessage> SendRequestAsync(string url, CancellationToken ct)
+        {
+            if (HttpGetOverride != null)
+            {
+                return HttpGetOverride(url, ct);
+            }
+            return SendWithFallbackAsync(url, ct);
         }
 
         private static async Task<HttpResponseMessage> SendWithFallbackAsync(string url, CancellationToken ct)
@@ -231,14 +263,15 @@ namespace IslandOS.UI
         {
             try
             {
-                var pending = ReadPendingStateFromDisk();
+                string updatesDir = GetEffectiveUpdatesDirectory();
+                var pending = ReadPendingStateFromDisk(updatesDir);
                 if (pending == null) return;
 
                 if (AppUpdatePolicy.TryParseVersion(pending.Version, out var pv))
                 {
                     if (!AppUpdatePolicy.IsNewer(CurrentVersion, pv))
                     {
-                        CleanupStaleUpdates(pending.InstallerPath);
+                        CleanupStaleUpdates(pending.InstallerPath, updatesDir);
                         return;
                     }
 
@@ -299,6 +332,9 @@ namespace IslandOS.UI
             {
                 return CurrentStatus;
             }
+
+            string tempPath = null;
+            bool movedToFinal = false;
 
             try
             {
@@ -382,10 +418,10 @@ namespace IslandOS.UI
                 }
 
                 // Download installer to %LOCALAPPDATA%\IslandOS\Updates\
-                string updatesDir = GetUpdatesDirectory();
+                string updatesDir = GetEffectiveUpdatesDirectory();
                 Directory.CreateDirectory(updatesDir);
                 string finalPath = Path.Combine(updatesDir, AppUpdatePolicy.BuildInstallerFileName(remoteVersion));
-                string tempPath = finalPath + ".tmp";
+                tempPath = finalPath + ".tmp";
 
                 PublishStatus(new UpdateStatusSnapshot
                 {
@@ -419,6 +455,7 @@ namespace IslandOS.UI
                 }
 
                 File.Move(tempPath, finalPath, overwrite: true);
+                movedToFinal = true;
 
                 var newPending = new PendingUpdateState
                 {
@@ -428,7 +465,7 @@ namespace IslandOS.UI
                     DownloadedAtUtc = DateTime.UtcNow,
                     LaunchInstallAttempts = 0
                 };
-                WritePendingStateToDisk(newPending);
+                WritePendingStateToDisk(newPending, updatesDir);
                 _pending = newPending;
 
                 PublishStatus(new UpdateStatusSnapshot
@@ -445,6 +482,7 @@ namespace IslandOS.UI
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                ResetStageToRestingState();
                 return CurrentStatus;
             }
             catch (Exception ex)
@@ -460,10 +498,18 @@ namespace IslandOS.UI
                         IsInstalledCopy = IsInstalledCopy
                     });
                 }
+                else
+                {
+                    ResetStageToRestingState();
+                }
                 return CurrentStatus;
             }
             finally
             {
+                if (!movedToFinal && !string.IsNullOrEmpty(tempPath))
+                {
+                    TryDeleteFile(tempPath);
+                }
                 _checkGate.Release();
             }
         }
@@ -502,6 +548,57 @@ namespace IslandOS.UI
             return $"Update failed: {msg}";
         }
 
+        private bool HasValidPendingUpdate(out PendingUpdateState validPending)
+        {
+            validPending = _pending;
+            if (validPending == null ||
+                string.IsNullOrWhiteSpace(validPending.InstallerPath) ||
+                !File.Exists(validPending.InstallerPath) ||
+                !VerifyFileSha256(validPending.InstallerPath, validPending.Sha256))
+            {
+                validPending = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        private void ResetStageToRestingState(string overrideMessage = null)
+        {
+            string currentVerText = AppUpdatePolicy.FormatVersion(CurrentVersion);
+            if (HasValidPendingUpdate(out var pending))
+            {
+                string pendingVer = pending.Version;
+                if (AppUpdatePolicy.TryParseVersion(pendingVer, out var pv))
+                {
+                    pendingVer = AppUpdatePolicy.FormatVersion(pv);
+                }
+
+                PublishStatus(new UpdateStatusSnapshot
+                {
+                    Stage = UpdateStage.ReadyToInstall,
+                    CurrentVersion = currentVerText,
+                    AvailableVersion = pendingVer,
+                    Message = string.IsNullOrWhiteSpace(overrideMessage)
+                        ? $"v{pendingVer} ready — restart to update"
+                        : overrideMessage,
+                    DownloadPercent = 100,
+                    IsInstalledCopy = IsInstalledCopy
+                });
+                return;
+            }
+
+            PublishStatus(new UpdateStatusSnapshot
+            {
+                Stage = UpdateStage.Idle,
+                CurrentVersion = currentVerText,
+                Message = string.IsNullOrWhiteSpace(overrideMessage)
+                    ? $"v{currentVerText}"
+                    : overrideMessage,
+                IsInstalledCopy = IsInstalledCopy
+            });
+        }
+
         /// <summary>
         /// Re-verifies the downloaded installer and launches Inno Setup silently with /RELAUNCH=1.
         /// Caller should exit IslandOS immediately when this returns true.
@@ -513,15 +610,18 @@ namespace IslandOS.UI
             {
                 if (_pending == null || string.IsNullOrWhiteSpace(_pending.InstallerPath) || !File.Exists(_pending.InstallerPath))
                 {
+                    _pending = null;
                     errorMessage = "No downloaded update is ready.";
+                    ResetStageToRestingState(errorMessage);
                     return false;
                 }
 
                 if (!VerifyFileSha256(_pending.InstallerPath, _pending.Sha256))
                 {
-                    CleanupStaleUpdates(_pending.InstallerPath);
+                    CleanupStaleUpdates(_pending.InstallerPath, GetEffectiveUpdatesDirectory());
                     _pending = null;
                     errorMessage = "Downloaded installer failed verification. Please check for updates again.";
+                    ResetStageToRestingState(errorMessage);
                     return false;
                 }
 
@@ -535,9 +635,10 @@ namespace IslandOS.UI
                     IsInstalledCopy = IsInstalledCopy
                 });
 
-                if (!LaunchInstallerProcess(_pending.InstallerPath, relaunchAfterInstall: true))
+                if (!LaunchInstallerProcess(_pending.InstallerPath, relaunchAfterInstall: true, ProcessStartOverride))
                 {
                     errorMessage = "Could not start the installer.";
+                    ResetStageToRestingState(errorMessage);
                     return false;
                 }
 
@@ -546,28 +647,58 @@ namespace IslandOS.UI
             catch (Exception ex)
             {
                 errorMessage = $"Update launch failed: {ex.Message}";
+                ResetStageToRestingState(errorMessage);
                 return false;
             }
         }
 
-        private static bool LaunchInstallerProcess(string installerPath, bool relaunchAfterInstall)
+        internal static bool LaunchInstallerProcess(
+            string installerPath,
+            bool relaunchAfterInstall,
+            Func<ProcessStartInfo, bool> startOverride = null)
         {
+            string[] installerArgs = AppUpdatePolicy.BuildInstallerArguments(relaunchAfterInstall);
             var psi = new ProcessStartInfo
             {
                 FileName = installerPath,
                 UseShellExecute = false
             };
-            foreach (string arg in AppUpdatePolicy.BuildInstallerArguments(relaunchAfterInstall))
+            foreach (string arg in installerArgs)
             {
                 psi.ArgumentList.Add(arg);
             }
+
+            try
+            {
+                return StartProcess(psi, startOverride);
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorElevationRequired)
+            {
+                var elevatedPsi = new ProcessStartInfo
+                {
+                    FileName = installerPath,
+                    Arguments = string.Join(" ", installerArgs),
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                return StartProcess(elevatedPsi, startOverride);
+            }
+        }
+
+        private static bool StartProcess(ProcessStartInfo psi, Func<ProcessStartInfo, bool> startOverride)
+        {
+            if (startOverride != null)
+            {
+                return startOverride(psi);
+            }
+
             var proc = Process.Start(psi);
             return proc != null;
         }
 
         private async Task<string> DownloadStringBoundedAsync(string url, long maxBytes, CancellationToken ct)
         {
-            using var resp = await SendWithFallbackAsync(url, ct).ConfigureAwait(false);
+            using var resp = await SendRequestAsync(url, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
 
             if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value > maxBytes)
@@ -597,7 +728,7 @@ namespace IslandOS.UI
             string currentVerText,
             CancellationToken ct)
         {
-            using var resp = await SendWithFallbackAsync(url, ct).ConfigureAwait(false);
+            using var resp = await SendRequestAsync(url, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
 
             long? totalBytes = resp.Content.Headers.ContentLength;
@@ -670,11 +801,13 @@ namespace IslandOS.UI
             }
         }
 
-        private static PendingUpdateState ReadPendingStateFromDisk()
+        private static PendingUpdateState ReadPendingStateFromDisk(string updatesDir = null)
         {
             try
             {
-                string path = GetPendingStatePath();
+                string path = string.IsNullOrWhiteSpace(updatesDir)
+                    ? GetPendingStatePath()
+                    : Path.Combine(updatesDir, "pending-update.json");
                 if (!File.Exists(path)) return null;
                 string json = File.ReadAllText(path);
                 return JsonSerializer.Deserialize<PendingUpdateState>(json);
@@ -685,13 +818,13 @@ namespace IslandOS.UI
             }
         }
 
-        private static void WritePendingStateToDisk(PendingUpdateState state)
+        private static void WritePendingStateToDisk(PendingUpdateState state, string updatesDir = null)
         {
             try
             {
-                string dir = GetUpdatesDirectory();
+                string dir = string.IsNullOrWhiteSpace(updatesDir) ? GetUpdatesDirectory() : updatesDir;
                 Directory.CreateDirectory(dir);
-                string path = GetPendingStatePath();
+                string path = Path.Combine(dir, "pending-update.json");
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(state));
                 File.Move(tmp, path, overwrite: true);
@@ -699,9 +832,10 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private static void CleanupStaleUpdates(string installerPath)
+        private static void CleanupStaleUpdates(string installerPath, string updatesDir = null)
         {
-            TryDeleteFile(GetPendingStatePath());
+            string dir = string.IsNullOrWhiteSpace(updatesDir) ? GetUpdatesDirectory() : updatesDir;
+            TryDeleteFile(Path.Combine(dir, "pending-update.json"));
             if (!string.IsNullOrWhiteSpace(installerPath))
             {
                 TryDeleteFile(installerPath);
@@ -709,7 +843,6 @@ namespace IslandOS.UI
 
             try
             {
-                string dir = GetUpdatesDirectory();
                 if (Directory.Exists(dir))
                 {
                     foreach (string file in Directory.GetFiles(dir, "IslandOS-Setup-*.exe*"))

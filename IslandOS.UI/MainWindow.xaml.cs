@@ -402,6 +402,7 @@ namespace IslandOS.UI
         private bool _shelfModifiedByUser = false;
         private bool _mediaHistoryModifiedByUser = false;
         private bool _isExiting = false;
+        private bool _isLaunchingUpdate = false;
 
         // Clipboard & Button Depth/Noise State
         private uint _lastClipboardSequenceNumber = 0;
@@ -10059,22 +10060,36 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (_isExiting || _isLaunchingUpdate) return;
+            _isLaunchingUpdate = true;
+            if (InstallUpdateBtn != null) InstallUpdateBtn.IsEnabled = false;
+
+            try
+            {
+                await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+            }
+            catch { }
+
+            Program.ReleaseSingleInstanceLock();
+
             if (_appUpdateService.TryLaunchPendingUpdateNow(out string err))
             {
                 _isExiting = true;
                 if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
                 await ShutdownDataGuardBeforeExitAsync();
                 CleanupHardwareMonitors();
-                try
-                {
-                    await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
-                }
-                catch { }
                 Application.Current.Exit();
             }
-            else if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+            else
             {
-                UpdateStatusText.Text = err;
+                _isLaunchingUpdate = false;
+                Program.TryAcquireSingleInstanceLock();
+                ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
+                if (InstallUpdateBtn != null) InstallUpdateBtn.IsEnabled = true;
+                if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+                {
+                    UpdateStatusText.Text = err;
+                }
             }
         }
 
