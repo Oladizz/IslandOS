@@ -328,7 +328,8 @@
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
                                 Opacity="0"
-                                Visibility="Collapsed">
+                                Visibility="Collapsed"
+                                AutomationProperties.Name="Screen recording controls">
                         <Ellipse x:Name="RecPillDot" Width="8" Height="8" Fill="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         <TextBlock x:Name="RecPillTimerText"
                                    Text="00:00"
@@ -337,7 +338,8 @@
                                    FontSize="12.5"
                                    FontWeight="Bold"
                                    MinWidth="40"
-                                   VerticalAlignment="Center"/>
+                                   VerticalAlignment="Center"
+                                   AutomationProperties.Name="Recording elapsed time 00:00"/>
                         <Button x:Name="RecPillPauseBtn" Click="RecPillPause_Click" Background="#222429" BorderThickness="1" BorderBrush="#1AFFFFFF" CornerRadius="6" Width="26" Height="26" Padding="0" ToolTipService.ToolTip="Pause / Resume (Ctrl+Shift+P)" AutomationProperties.Name="Pause or resume recording">
                             <FontIcon x:Name="RecPillPauseIcon" Glyph="&#xE769;" FontSize="11" Foreground="#F4F4F6" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>

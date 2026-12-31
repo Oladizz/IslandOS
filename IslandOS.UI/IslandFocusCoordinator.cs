@@ -152,9 +152,9 @@ namespace IslandOS.UI
         /// <summary>
         /// Determines whether IslandOS should appear in the Windows Alt+Tab task switcher.
         /// </summary>
-        public bool ShouldShowInTaskSwitcher(bool isExpanded, bool alwaysShowInAltTab)
+        public bool ShouldShowInTaskSwitcher(bool isExpanded, bool alwaysShowInAltTab, bool isRecordingActive = false)
         {
-            return isExpanded || alwaysShowInAltTab;
+            return isExpanded || alwaysShowInAltTab || isRecordingActive;
         }
 
         /// <summary>
