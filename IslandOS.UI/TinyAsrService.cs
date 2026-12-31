@@ -50,7 +50,7 @@ namespace IslandOS.UI
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        private static extern int GetClassName(IntPtr hWnd, ref char lpClassName, int nMaxCount);
 
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -563,21 +563,23 @@ namespace IslandOS.UI
                 bool hasCaret = info.hwndCaret != IntPtr.Zero ||
                                 (info.rcCaret.Right > info.rcCaret.Left || info.rcCaret.Bottom > info.rcCaret.Top);
 
-                var sb = new StringBuilder(128);
-                GetClassName(focusHwnd, sb, sb.Capacity);
-                string cls = sb.ToString();
+                Span<char> classNameBuffer = stackalloc char[128];
+                int len = GetClassName(focusHwnd, ref MemoryMarshal.GetReference(classNameBuffer), classNameBuffer.Length);
+                ReadOnlySpan<char> cls = len > 0
+                    ? classNameBuffer.Slice(0, Math.Min(len, classNameBuffer.Length))
+                    : ReadOnlySpan<char>.Empty;
 
                 // Skip password fields on classic Win32 Edit controls
-                if (cls.Equals("Edit", StringComparison.OrdinalIgnoreCase))
+                if (cls.Equals("Edit".AsSpan(), StringComparison.OrdinalIgnoreCase))
                 {
                     int style = GetWindowLong(focusHwnd, GWL_STYLE);
                     if ((style & ES_PASSWORD) != 0) return (false, IntPtr.Zero);
                     return (true, focusHwnd);
                 }
 
-                if (cls.Contains("RichEdit", StringComparison.OrdinalIgnoreCase) ||
-                    cls.Contains("TextBox", StringComparison.OrdinalIgnoreCase) ||
-                    cls.Contains("Scintilla", StringComparison.OrdinalIgnoreCase))
+                if (cls.Contains("RichEdit".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("TextBox".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("Scintilla".AsSpan(), StringComparison.OrdinalIgnoreCase))
                 {
                     return (true, focusHwnd);
                 }
