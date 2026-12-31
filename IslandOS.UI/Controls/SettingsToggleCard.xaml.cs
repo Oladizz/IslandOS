@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -53,6 +54,13 @@ namespace IslandOS.UI.Controls
                 typeof(SettingsToggleCard),
                 new PropertyMetadata(null, OnFooterContentChanged));
 
+        public static readonly DependencyProperty HeadingLevelProperty =
+            DependencyProperty.Register(
+                nameof(HeadingLevel),
+                typeof(AutomationHeadingLevel),
+                typeof(SettingsToggleCard),
+                new PropertyMetadata(AutomationHeadingLevel.Level3));
+
         public event RoutedEventHandler Toggled;
 
         public SettingsToggleCard()
@@ -95,6 +103,12 @@ namespace IslandOS.UI.Controls
         {
             get => GetValue(FooterContentProperty);
             set => SetValue(FooterContentProperty, value);
+        }
+
+        public AutomationHeadingLevel HeadingLevel
+        {
+            get => (AutomationHeadingLevel)GetValue(HeadingLevelProperty);
+            set => SetValue(HeadingLevelProperty, value);
         }
 
         private static void OnIsOnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)

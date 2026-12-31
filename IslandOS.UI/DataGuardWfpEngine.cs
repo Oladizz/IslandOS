@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 
 namespace IslandOS.UI
@@ -33,15 +35,18 @@ namespace IslandOS.UI
         private const int FWP_UINT16 = 2;
         private const int FWP_UINT32 = 3;
         private const int FWP_BYTE_BLOB_TYPE = 12;
+        private const int FWP_V6_ADDR_MASK = 0x101;
 
-        private const byte IPPROTO_ICMP = 1;
-        private const byte IPPROTO_TCP = 6;
-        private const byte IPPROTO_UDP = 17;
-        private const byte IPPROTO_ICMPV6 = 58;
+        internal const byte IPPROTO_ICMP = 1;
+        internal const byte IPPROTO_TCP = 6;
+        internal const byte IPPROTO_UDP = 17;
+        internal const byte IPPROTO_ICMPV6 = 58;
 
-        private const byte WeightEssentials = 12;
+        internal const byte WeightEssentials = 12;
         private const byte WeightAllowedApp = 10;
         private const byte WeightCatchAllBlock = 1;
+
+        internal const uint LoopbackConditionFlag = FWP_CONDITION_FLAG_IS_LOOPBACK;
 
         private const ushort SubLayerWeight = 0x7FFF;
 
@@ -55,8 +60,12 @@ namespace IslandOS.UI
         private static readonly Guid FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6 = new Guid("a3b42c97-9f04-4672-b87e-cee9c483257f");
 
         private static readonly Guid FWPM_CONDITION_ALE_APP_ID = new Guid("d78e1e87-8644-4ea5-9437-d809ecefc971");
+        private static readonly Guid FWPM_CONDITION_IP_REMOTE_ADDRESS = new Guid("b235ae9a-1d64-49b8-a44c-5ff3d9095045");
         private static readonly Guid FWPM_CONDITION_IP_REMOTE_PORT = new Guid("c35a604d-d22b-4e1a-91b4-68f674ee674b");
         private static readonly Guid FWPM_CONDITION_IP_LOCAL_PORT = new Guid("0c1ba1af-5765-453f-af22-a8f791ac775b");
+        // In Windows SDK fwpmtypes.h, FWPM_CONDITION_ICMP_TYPE aliases IP_LOCAL_PORT and FWPM_CONDITION_ICMP_CODE aliases IP_REMOTE_PORT.
+        private static readonly Guid FWPM_CONDITION_ICMP_TYPE = FWPM_CONDITION_IP_LOCAL_PORT;
+        private static readonly Guid FWPM_CONDITION_ICMP_CODE = FWPM_CONDITION_IP_REMOTE_PORT;
         private static readonly Guid FWPM_CONDITION_IP_PROTOCOL = new Guid("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
         private static readonly Guid FWPM_CONDITION_FLAGS = new Guid("632ce23b-5167-435c-86d7-e903684aa80c");
 
@@ -66,12 +75,6 @@ namespace IslandOS.UI
             FWPM_LAYER_ALE_AUTH_CONNECT_V6,
             FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
             FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6
-        };
-
-        private static readonly Guid[] ConnectLayers =
-        {
-            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-            FWPM_LAYER_ALE_AUTH_CONNECT_V6
         };
 
         private readonly object _sync = new object();
@@ -248,128 +251,11 @@ namespace IslandOS.UI
 
         private void AddEssentialBaseFilters(IntPtr providerKeyPtr, List<ulong> filterIds)
         {
-            // 1. Loopback PERMIT on Connect V4/V6 and RecvAccept V4/V6.
-            FWPM_FILTER_CONDITION0[] loopbackConditions =
+            IReadOnlyList<DataGuardWfpFilterDescriptor> descriptors = DataGuardWfpEssentialPolicy.GetEssentialBaseFilters();
+            for (int i = 0; i < descriptors.Count; i++)
             {
-                MakeFlagsCondition(FWP_CONDITION_FLAG_IS_LOOPBACK)
-            };
-            for (int i = 0; i < AllAleLayers.Length; i++)
-            {
-                AddFilter(
-                    AllAleLayers[i],
-                    providerKeyPtr,
-                    "IslandOS Data Guard: Allow Loopback",
-                    "Permits loopback traffic required for local IPC and browser internals.",
-                    FWP_ACTION_PERMIT,
-                    WeightEssentials,
-                    loopbackConditions,
-                    filterIds);
+                AddFilterFromDescriptor(descriptors[i], providerKeyPtr, IntPtr.Zero, filterIds);
             }
-
-            // 2. DHCPv4 PERMIT (UDP local 68 -> remote 67 outbound; UDP local 68 inbound).
-            FWPM_FILTER_CONDITION0[] dhcpV4Outbound =
-            {
-                MakeProtocolCondition(IPPROTO_UDP),
-                MakeLocalPortCondition(68),
-                MakeRemotePortCondition(67)
-            };
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow DHCPv4 Outbound",
-                "Permits DHCPv4 client requests.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                dhcpV4Outbound,
-                filterIds);
-
-            FWPM_FILTER_CONDITION0[] dhcpV4Inbound =
-            {
-                MakeProtocolCondition(IPPROTO_UDP),
-                MakeLocalPortCondition(68)
-            };
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow DHCPv4 Inbound",
-                "Permits DHCPv4 server replies.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                dhcpV4Inbound,
-                filterIds);
-
-            // 3. DHCPv6 PERMIT (UDP local 546 -> remote 547 outbound; UDP local 546 inbound).
-            FWPM_FILTER_CONDITION0[] dhcpV6Outbound =
-            {
-                MakeProtocolCondition(IPPROTO_UDP),
-                MakeLocalPortCondition(546),
-                MakeRemotePortCondition(547)
-            };
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow DHCPv6 Outbound",
-                "Permits DHCPv6 client requests.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                dhcpV6Outbound,
-                filterIds);
-
-            FWPM_FILTER_CONDITION0[] dhcpV6Inbound =
-            {
-                MakeProtocolCondition(IPPROTO_UDP),
-                MakeLocalPortCondition(546)
-            };
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow DHCPv6 Inbound",
-                "Permits DHCPv6 server replies.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                dhcpV6Inbound,
-                filterIds);
-
-            // 4. ICMPv4 (proto 1) and ICMPv6 (proto 58) for NDP/RA/SLAAC and Path MTU discovery.
-            FWPM_FILTER_CONDITION0[] icmpV4 = { MakeProtocolCondition(IPPROTO_ICMP) };
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow ICMPv4 Outbound",
-                "Permits ICMPv4 for Path MTU discovery and diagnostics.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                icmpV4,
-                filterIds);
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow ICMPv4 Inbound",
-                "Permits ICMPv4 control packets.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                icmpV4,
-                filterIds);
-
-            FWPM_FILTER_CONDITION0[] icmpV6 = { MakeProtocolCondition(IPPROTO_ICMPV6) };
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow ICMPv6 Outbound",
-                "Permits ICMPv6 for NDP, RA, SLAAC, and Path MTU discovery.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                icmpV6,
-                filterIds);
-            AddFilter(
-                FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
-                providerKeyPtr,
-                "IslandOS Data Guard: Allow ICMPv6 Inbound",
-                "Permits ICMPv6 control packets.",
-                FWP_ACTION_PERMIT,
-                WeightEssentials,
-                icmpV6,
-                filterIds);
         }
 
         private bool TryAddEssentialDnsFilters(
@@ -377,9 +263,11 @@ namespace IslandOS.UI
             List<ulong> filterIds,
             out string skippedPath)
         {
-            // DNS PERMIT for svchost.exe ONLY on remote port 53 (UDP/TCP) Connect V4/V6.
+            // Essential filters scoped to svchost.exe: DHCPv4, DHCPv6, and DNS (UDP/TCP 53).
             // Ports 80/443/7680 are intentionally NOT allowed so Windows Update, BITS,
             // and Delivery Optimization remain blocked.
+            // If svchost.exe AppId resolution fails, record the skipped path and do NOT
+            // fall back to unscoped permit filters.
             string svchostPath = GetSvchostPath();
             IntPtr svchostAppId = IntPtr.Zero;
             try
@@ -391,39 +279,10 @@ namespace IslandOS.UI
                     return false;
                 }
 
-                FWPM_FILTER_CONDITION0[] dnsUdp =
+                IReadOnlyList<DataGuardWfpFilterDescriptor> descriptors = DataGuardWfpEssentialPolicy.GetEssentialSvchostFilters();
+                for (int i = 0; i < descriptors.Count; i++)
                 {
-                    MakeAppIdCondition(svchostAppId),
-                    MakeProtocolCondition(IPPROTO_UDP),
-                    MakeRemotePortCondition(53)
-                };
-                FWPM_FILTER_CONDITION0[] dnsTcp =
-                {
-                    MakeAppIdCondition(svchostAppId),
-                    MakeProtocolCondition(IPPROTO_TCP),
-                    MakeRemotePortCondition(53)
-                };
-
-                for (int i = 0; i < ConnectLayers.Length; i++)
-                {
-                    AddFilter(
-                        ConnectLayers[i],
-                        providerKeyPtr,
-                        "IslandOS Data Guard: Allow DNS (UDP 53)",
-                        "Permits system DNS resolution over UDP port 53 only.",
-                        FWP_ACTION_PERMIT,
-                        WeightEssentials,
-                        dnsUdp,
-                        filterIds);
-                    AddFilter(
-                        ConnectLayers[i],
-                        providerKeyPtr,
-                        "IslandOS Data Guard: Allow DNS (TCP 53)",
-                        "Permits system DNS resolution over TCP port 53 only.",
-                        FWP_ACTION_PERMIT,
-                        WeightEssentials,
-                        dnsTcp,
-                        filterIds);
+                    AddFilterFromDescriptor(descriptors[i], providerKeyPtr, svchostAppId, filterIds);
                 }
 
                 skippedPath = null;
@@ -436,6 +295,94 @@ namespace IslandOS.UI
                     FwpmFreeMemory0(ref svchostAppId);
                 }
             }
+        }
+
+        private void AddFilterFromDescriptor(
+            DataGuardWfpFilterDescriptor descriptor,
+            IntPtr providerKeyPtr,
+            IntPtr svchostAppId,
+            List<ulong> filterIds)
+        {
+            List<IntPtr> allocatedBuffers = null;
+            try
+            {
+                int count = descriptor.Conditions.Count;
+                FWPM_FILTER_CONDITION0[] conditions = new FWPM_FILTER_CONDITION0[count];
+                for (int i = 0; i < count; i++)
+                {
+                    DataGuardWfpConditionDescriptor cond = descriptor.Conditions[i];
+                    switch (cond.Kind)
+                    {
+                        case DataGuardWfpConditionKind.FlagsAllSet:
+                            conditions[i] = MakeFlagsCondition(cond.Uint32Value);
+                            break;
+                        case DataGuardWfpConditionKind.AppIdSvchost:
+                            if (svchostAppId == IntPtr.Zero)
+                            {
+                                throw new InvalidOperationException("svchost.exe AppId pointer is required for filter: " + descriptor.Name);
+                            }
+
+                            conditions[i] = MakeAppIdCondition(svchostAppId);
+                            break;
+                        case DataGuardWfpConditionKind.IpProtocol:
+                            conditions[i] = MakeProtocolCondition(cond.ByteValue);
+                            break;
+                        case DataGuardWfpConditionKind.LocalPort:
+                            conditions[i] = MakeLocalPortCondition(cond.Uint16Value);
+                            break;
+                        case DataGuardWfpConditionKind.RemotePort:
+                            conditions[i] = MakeRemotePortCondition(cond.Uint16Value);
+                            break;
+                        case DataGuardWfpConditionKind.IcmpType:
+                            conditions[i] = MakeIcmpTypeCondition(cond.Uint16Value);
+                            break;
+                        case DataGuardWfpConditionKind.IcmpCode:
+                            conditions[i] = MakeIcmpCodeCondition(cond.Uint16Value);
+                            break;
+                        case DataGuardWfpConditionKind.RemoteIpv6Prefix:
+                            IntPtr maskPtr = AllocIpv6AddrAndMask(cond.Ipv6PrefixAddress, cond.Ipv6PrefixLength);
+                            allocatedBuffers ??= new List<IntPtr>(2);
+                            allocatedBuffers.Add(maskPtr);
+                            conditions[i] = MakeRemoteIpv6PrefixCondition(maskPtr);
+                            break;
+                        default:
+                            throw new ArgumentOutOfRangeException(nameof(descriptor), "Unsupported WFP condition kind: " + cond.Kind);
+                    }
+                }
+
+                AddFilter(
+                    MapLayerGuid(descriptor.Layer),
+                    providerKeyPtr,
+                    descriptor.Name,
+                    descriptor.Description,
+                    FWP_ACTION_PERMIT,
+                    descriptor.Weight,
+                    conditions,
+                    filterIds);
+            }
+            finally
+            {
+                if (allocatedBuffers != null)
+                {
+                    for (int i = 0; i < allocatedBuffers.Count; i++)
+                    {
+                        IntPtr ptr = allocatedBuffers[i];
+                        FreeHGlobal(ref ptr);
+                    }
+                }
+            }
+        }
+
+        private static Guid MapLayerGuid(DataGuardWfpLayer layer)
+        {
+            return layer switch
+            {
+                DataGuardWfpLayer.AleAuthConnectV4 => FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+                DataGuardWfpLayer.AleAuthConnectV6 => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+                DataGuardWfpLayer.AleAuthRecvAcceptV4 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+                DataGuardWfpLayer.AleAuthRecvAcceptV6 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+                _ => throw new ArgumentOutOfRangeException(nameof(layer), "Unsupported WFP layer: " + layer)
+            };
         }
 
         private bool TryAddAllowedAppFilters(
@@ -720,6 +667,48 @@ namespace IslandOS.UI
             };
         }
 
+        private static FWPM_FILTER_CONDITION0 MakeIcmpTypeCondition(ushort icmpType)
+        {
+            return new FWPM_FILTER_CONDITION0
+            {
+                fieldKey = FWPM_CONDITION_ICMP_TYPE,
+                matchType = FWP_MATCH_EQUAL,
+                conditionValue = new FWP_CONDITION_VALUE0
+                {
+                    type = FWP_UINT16,
+                    uint16 = icmpType
+                }
+            };
+        }
+
+        private static FWPM_FILTER_CONDITION0 MakeIcmpCodeCondition(ushort icmpCode)
+        {
+            return new FWPM_FILTER_CONDITION0
+            {
+                fieldKey = FWPM_CONDITION_ICMP_CODE,
+                matchType = FWP_MATCH_EQUAL,
+                conditionValue = new FWP_CONDITION_VALUE0
+                {
+                    type = FWP_UINT16,
+                    uint16 = icmpCode
+                }
+            };
+        }
+
+        private static FWPM_FILTER_CONDITION0 MakeRemoteIpv6PrefixCondition(IntPtr v6AddrMaskPtr)
+        {
+            return new FWPM_FILTER_CONDITION0
+            {
+                fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                matchType = FWP_MATCH_EQUAL,
+                conditionValue = new FWP_CONDITION_VALUE0
+                {
+                    type = FWP_V6_ADDR_MASK,
+                    v6AddrMask = v6AddrMaskPtr
+                }
+            };
+        }
+
         private static FWPM_FILTER_CONDITION0 MakeAppIdCondition(IntPtr appIdByteBlobPtr)
         {
             return new FWPM_FILTER_CONDITION0
@@ -732,6 +721,40 @@ namespace IslandOS.UI
                     byteBlob = appIdByteBlobPtr
                 }
             };
+        }
+
+        internal static byte[] BuildIpv6AddrAndMaskBytes(string ipv6Address, byte prefixLength)
+        {
+            if (string.IsNullOrWhiteSpace(ipv6Address))
+            {
+                throw new ArgumentException("IPv6 prefix address must not be empty.", nameof(ipv6Address));
+            }
+
+            if (prefixLength > 128)
+            {
+                throw new ArgumentOutOfRangeException(nameof(prefixLength), "IPv6 prefix length must be between 0 and 128.");
+            }
+
+            if (!IPAddress.TryParse(ipv6Address, out IPAddress parsed) ||
+                parsed.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                throw new ArgumentException("Invalid IPv6 address: " + ipv6Address, nameof(ipv6Address));
+            }
+
+            // FWP_V6_ADDR_AND_MASK layout (17 bytes): UINT8 addr[16] (network byte order) + UINT8 prefixLength.
+            byte[] addrBytes = parsed.GetAddressBytes();
+            byte[] payload = new byte[17];
+            Buffer.BlockCopy(addrBytes, 0, payload, 0, 16);
+            payload[16] = prefixLength;
+            return payload;
+        }
+
+        private static IntPtr AllocIpv6AddrAndMask(string ipv6Address, byte prefixLength)
+        {
+            byte[] payload = BuildIpv6AddrAndMaskBytes(ipv6Address, prefixLength);
+            IntPtr ptr = Marshal.AllocHGlobal(payload.Length);
+            Marshal.Copy(payload, 0, ptr, payload.Length);
+            return ptr;
         }
 
         private static IntPtr AllocGuid(Guid guid)
@@ -817,6 +840,9 @@ namespace IslandOS.UI
 
             [FieldOffset(8)]
             public IntPtr byteBlob;
+
+            [FieldOffset(8)]
+            public IntPtr v6AddrMask;
         }
 
         [StructLayout(LayoutKind.Explicit, Size = 40)]
@@ -1172,8 +1198,8 @@ namespace IslandOS.UI
             }
 
             List<string> skippedPaths = new List<string>();
-            List<ulong> addedEssentialBaseIds = plan.AddEssentialBase ? new List<ulong>(12) : null;
-            List<ulong> addedEssentialDnsIds = plan.AddEssentialDns ? new List<ulong>(4) : null;
+            List<ulong> addedEssentialBaseIds = plan.AddEssentialBase ? new List<ulong>(8) : null;
+            List<ulong> addedEssentialDnsIds = plan.AddEssentialDns ? new List<ulong>(8) : null;
             List<ulong> addedCatchAllIds = plan.AddCatchAll ? new List<ulong>(4) : null;
             Dictionary<string, List<ulong>> addedAppFilterIds = plan.AddedApps.Count > 0
                 ? new Dictionary<string, List<ulong>>(plan.AddedApps.Count, StringComparer.OrdinalIgnoreCase)
@@ -1303,6 +1329,305 @@ namespace IslandOS.UI
 
                 throw;
             }
+        }
+    }
+
+    internal enum DataGuardWfpLayer
+    {
+        AleAuthConnectV4,
+        AleAuthConnectV6,
+        AleAuthRecvAcceptV4,
+        AleAuthRecvAcceptV6
+    }
+
+    internal enum DataGuardWfpConditionKind
+    {
+        FlagsAllSet,
+        AppIdSvchost,
+        IpProtocol,
+        LocalPort,
+        RemotePort,
+        IcmpType,
+        IcmpCode,
+        RemoteIpv6Prefix
+    }
+
+    internal sealed class DataGuardWfpConditionDescriptor
+    {
+        public DataGuardWfpConditionKind Kind { get; init; }
+        public uint Uint32Value { get; init; }
+        public byte ByteValue { get; init; }
+        public ushort Uint16Value { get; init; }
+        public string Ipv6PrefixAddress { get; init; }
+        public byte Ipv6PrefixLength { get; init; }
+
+        public static DataGuardWfpConditionDescriptor FlagsAllSet(uint flags) =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.FlagsAllSet, Uint32Value = flags };
+
+        public static DataGuardWfpConditionDescriptor AppIdSvchost() =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.AppIdSvchost };
+
+        public static DataGuardWfpConditionDescriptor IpProtocol(byte protocol) =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.IpProtocol, ByteValue = protocol };
+
+        public static DataGuardWfpConditionDescriptor LocalPort(ushort port) =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.LocalPort, Uint16Value = port };
+
+        public static DataGuardWfpConditionDescriptor RemotePort(ushort port) =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.RemotePort, Uint16Value = port };
+
+        public static DataGuardWfpConditionDescriptor IcmpType(ushort type) =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.IcmpType, Uint16Value = type };
+
+        public static DataGuardWfpConditionDescriptor IcmpCode(ushort code) =>
+            new DataGuardWfpConditionDescriptor { Kind = DataGuardWfpConditionKind.IcmpCode, Uint16Value = code };
+
+        public static DataGuardWfpConditionDescriptor RemoteIpv6Prefix(string address, byte prefixLength) =>
+            new DataGuardWfpConditionDescriptor
+            {
+                Kind = DataGuardWfpConditionKind.RemoteIpv6Prefix,
+                Ipv6PrefixAddress = address,
+                Ipv6PrefixLength = prefixLength
+            };
+    }
+
+    internal sealed class DataGuardWfpFilterDescriptor
+    {
+        public string Name { get; init; }
+        public string Description { get; init; }
+        public DataGuardWfpLayer Layer { get; init; }
+        public byte Weight { get; init; }
+        public bool RequiresSvchostAppId { get; init; }
+        public IReadOnlyList<DataGuardWfpConditionDescriptor> Conditions { get; init; }
+    }
+
+    /// <summary>
+    /// Pure, platform-independent definition of Data Guard essential WFP permit filters.
+    /// Consumed directly by <see cref="DataGuardWfpEngine"/> and inspected by unit tests
+    /// on both Linux and Windows.
+    /// </summary>
+    internal static class DataGuardWfpEssentialPolicy
+    {
+        private static readonly DataGuardWfpLayer[] AllAleLayers =
+        {
+            DataGuardWfpLayer.AleAuthConnectV4,
+            DataGuardWfpLayer.AleAuthConnectV6,
+            DataGuardWfpLayer.AleAuthRecvAcceptV4,
+            DataGuardWfpLayer.AleAuthRecvAcceptV6
+        };
+
+        private static readonly DataGuardWfpLayer[] ConnectLayers =
+        {
+            DataGuardWfpLayer.AleAuthConnectV4,
+            DataGuardWfpLayer.AleAuthConnectV6
+        };
+
+        public static IReadOnlyList<DataGuardWfpFilterDescriptor> GetEssentialBaseFilters()
+        {
+            var filters = new List<DataGuardWfpFilterDescriptor>(8);
+
+            // 1. Loopback PERMIT on Connect V4/V6 and RecvAccept V4/V6.
+            for (int i = 0; i < AllAleLayers.Length; i++)
+            {
+                filters.Add(new DataGuardWfpFilterDescriptor
+                {
+                    Name = "IslandOS Data Guard: Allow Loopback",
+                    Description = "Permits loopback traffic required for local IPC and browser internals.",
+                    Layer = AllAleLayers[i],
+                    Weight = DataGuardWfpEngine.WeightEssentials,
+                    RequiresSvchostAppId = false,
+                    Conditions = new[]
+                    {
+                        DataGuardWfpConditionDescriptor.FlagsAllSet(DataGuardWfpEngine.LoopbackConditionFlag)
+                    }
+                });
+            }
+
+            // 2. ICMPv4 Path MTU Discovery (Destination Unreachable type 3, Fragmentation Needed code 4) inbound only.
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow ICMPv4 PMTUD Inbound",
+                Description = "Permits inbound ICMPv4 Fragmentation Needed (type 3, code 4) for Path MTU discovery.",
+                Layer = DataGuardWfpLayer.AleAuthRecvAcceptV4,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = false,
+                Conditions = new[]
+                {
+                    DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_ICMP),
+                    DataGuardWfpConditionDescriptor.IcmpType(3),
+                    DataGuardWfpConditionDescriptor.IcmpCode(4)
+                }
+            });
+
+            // 3. ICMPv6 NDP/RA/SLAAC (types 133-136) restricted to non-routable link-local unicast (fe80::/10)
+            // and link-local multicast (ff02::/16) addresses.
+            DataGuardWfpConditionDescriptor[] icmpV6NdpConditions =
+            {
+                DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_ICMPV6),
+                DataGuardWfpConditionDescriptor.IcmpType(133),
+                DataGuardWfpConditionDescriptor.IcmpType(134),
+                DataGuardWfpConditionDescriptor.IcmpType(135),
+                DataGuardWfpConditionDescriptor.IcmpType(136),
+                DataGuardWfpConditionDescriptor.RemoteIpv6Prefix("fe80::", 10),
+                DataGuardWfpConditionDescriptor.RemoteIpv6Prefix("ff02::", 16)
+            };
+
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow ICMPv6 NDP Outbound",
+                Description = "Permits outbound ICMPv6 NDP/RA/SLAAC (types 133-136) on link-local addresses only.",
+                Layer = DataGuardWfpLayer.AleAuthConnectV6,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = false,
+                Conditions = icmpV6NdpConditions
+            });
+
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow ICMPv6 NDP Inbound",
+                Description = "Permits inbound ICMPv6 NDP/RA/SLAAC (types 133-136) on link-local addresses only.",
+                Layer = DataGuardWfpLayer.AleAuthRecvAcceptV6,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = false,
+                Conditions = icmpV6NdpConditions
+            });
+
+            // 4. ICMPv6 Path MTU Discovery (Packet Too Big type 2, code 0) inbound only.
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow ICMPv6 PMTUD Inbound",
+                Description = "Permits inbound ICMPv6 Packet Too Big (type 2, code 0) for Path MTU discovery.",
+                Layer = DataGuardWfpLayer.AleAuthRecvAcceptV6,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = false,
+                Conditions = new[]
+                {
+                    DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_ICMPV6),
+                    DataGuardWfpConditionDescriptor.IcmpType(2),
+                    DataGuardWfpConditionDescriptor.IcmpCode(0)
+                }
+            });
+
+            return filters;
+        }
+
+        public static IReadOnlyList<DataGuardWfpFilterDescriptor> GetEssentialSvchostFilters()
+        {
+            var filters = new List<DataGuardWfpFilterDescriptor>(8);
+
+            // 1. DHCPv4 PERMIT scoped to svchost.exe (UDP local 68 <-> remote 67; permits broadcast and unicast renewal).
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow DHCPv4 Outbound",
+                Description = "Permits svchost.exe DHCPv4 client requests and unicast renewals.",
+                Layer = DataGuardWfpLayer.AleAuthConnectV4,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = true,
+                Conditions = new[]
+                {
+                    DataGuardWfpConditionDescriptor.AppIdSvchost(),
+                    DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_UDP),
+                    DataGuardWfpConditionDescriptor.LocalPort(68),
+                    DataGuardWfpConditionDescriptor.RemotePort(67)
+                }
+            });
+
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow DHCPv4 Inbound",
+                Description = "Permits svchost.exe DHCPv4 server replies from remote port 67.",
+                Layer = DataGuardWfpLayer.AleAuthRecvAcceptV4,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = true,
+                Conditions = new[]
+                {
+                    DataGuardWfpConditionDescriptor.AppIdSvchost(),
+                    DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_UDP),
+                    DataGuardWfpConditionDescriptor.LocalPort(68),
+                    DataGuardWfpConditionDescriptor.RemotePort(67)
+                }
+            });
+
+            // 2. DHCPv6 PERMIT scoped to svchost.exe (UDP local 546 <-> remote 547; outbound restricted to multicast or link-local).
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow DHCPv6 Outbound",
+                Description = "Permits svchost.exe DHCPv6 client requests to multicast or link-local addresses.",
+                Layer = DataGuardWfpLayer.AleAuthConnectV6,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = true,
+                Conditions = new[]
+                {
+                    DataGuardWfpConditionDescriptor.AppIdSvchost(),
+                    DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_UDP),
+                    DataGuardWfpConditionDescriptor.LocalPort(546),
+                    DataGuardWfpConditionDescriptor.RemotePort(547),
+                    DataGuardWfpConditionDescriptor.RemoteIpv6Prefix("ff00::", 8),
+                    DataGuardWfpConditionDescriptor.RemoteIpv6Prefix("fe80::", 10)
+                }
+            });
+
+            filters.Add(new DataGuardWfpFilterDescriptor
+            {
+                Name = "IslandOS Data Guard: Allow DHCPv6 Inbound",
+                Description = "Permits svchost.exe DHCPv6 server replies from remote port 547.",
+                Layer = DataGuardWfpLayer.AleAuthRecvAcceptV6,
+                Weight = DataGuardWfpEngine.WeightEssentials,
+                RequiresSvchostAppId = true,
+                Conditions = new[]
+                {
+                    DataGuardWfpConditionDescriptor.AppIdSvchost(),
+                    DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_UDP),
+                    DataGuardWfpConditionDescriptor.LocalPort(546),
+                    DataGuardWfpConditionDescriptor.RemotePort(547)
+                }
+            });
+
+            // 3. DNS PERMIT for svchost.exe ONLY on remote port 53 (UDP/TCP) Connect V4/V6.
+            for (int i = 0; i < ConnectLayers.Length; i++)
+            {
+                filters.Add(new DataGuardWfpFilterDescriptor
+                {
+                    Name = "IslandOS Data Guard: Allow DNS (UDP 53)",
+                    Description = "Permits system DNS resolution over UDP port 53 only.",
+                    Layer = ConnectLayers[i],
+                    Weight = DataGuardWfpEngine.WeightEssentials,
+                    RequiresSvchostAppId = true,
+                    Conditions = new[]
+                    {
+                        DataGuardWfpConditionDescriptor.AppIdSvchost(),
+                        DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_UDP),
+                        DataGuardWfpConditionDescriptor.RemotePort(53)
+                    }
+                });
+
+                filters.Add(new DataGuardWfpFilterDescriptor
+                {
+                    Name = "IslandOS Data Guard: Allow DNS (TCP 53)",
+                    Description = "Permits system DNS resolution over TCP port 53 only.",
+                    Layer = ConnectLayers[i],
+                    Weight = DataGuardWfpEngine.WeightEssentials,
+                    RequiresSvchostAppId = true,
+                    Conditions = new[]
+                    {
+                        DataGuardWfpConditionDescriptor.AppIdSvchost(),
+                        DataGuardWfpConditionDescriptor.IpProtocol(DataGuardWfpEngine.IPPROTO_TCP),
+                        DataGuardWfpConditionDescriptor.RemotePort(53)
+                    }
+                });
+            }
+
+            return filters;
+        }
+
+        public static IReadOnlyList<DataGuardWfpFilterDescriptor> GetAllEssentialFilters()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> baseFilters = GetEssentialBaseFilters();
+            IReadOnlyList<DataGuardWfpFilterDescriptor> svchostFilters = GetEssentialSvchostFilters();
+            var all = new List<DataGuardWfpFilterDescriptor>(baseFilters.Count + svchostFilters.Count);
+            all.AddRange(baseFilters);
+            all.AddRange(svchostFilters);
+            return all;
         }
     }
 }
