@@ -266,6 +266,8 @@ namespace IslandOS.UI
         private VoiceTriggerMode _voiceTriggerMode = VoiceTriggerMode.HotkeyOnly;
         private bool _isVoiceListeningActive = false;
         private bool _voiceNoiseCancellationEnabled = true;
+        private VoiceProfileStore _voiceProfileStore;
+        private VoiceProfile _voiceProfile = VoiceProfile.CreateDefault();
         private long _moreTabsFlyoutClosedTick = 0;
         private bool _moreTabsOpenedByHover = false;
         private long _moreTabsOutsideStartTick = 0;
@@ -9627,6 +9629,19 @@ namespace IslandOS.UI
             _micMeterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
             _micMeterTimer.Tick += MicMeterTimer_Tick;
 
+            _voiceProfileStore = new VoiceProfileStore(VoiceProfileStore.GetDefaultPath());
+            _ = Task.Run(() => _voiceProfileStore.Load()).ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully && t.Result != null)
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _voiceProfile = t.Result;
+                        RefreshVoicePersonalizeUI();
+                    });
+                }
+            });
+
             UpdateVoiceUi(_tinyAsrService.GetSnapshot());
             SyncVoiceNoiseCancelUi();
             ApplyShellStyleButtonsUI();
@@ -10157,6 +10172,118 @@ namespace IslandOS.UI
             SetVoiceCommandOpen(!isOpen);
         }
 
+        private void VoicePersonalizeToggle_Click(object sender, RoutedEventArgs e)
+        {
+            if (VoicePersonalizeContainer == null) return;
+            bool open = VoicePersonalizeContainer.Visibility != Visibility.Visible;
+            VoicePersonalizeContainer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            if (VoicePersonalizeToggleBtn != null)
+            {
+                VoicePersonalizeToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                VoicePersonalizeToggleBtn.BorderBrush = open ? GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+            }
+            if (open)
+            {
+                RefreshVoicePersonalizeUI();
+                VoiceLearnFromBox?.Focus(FocusState.Programmatic);
+            }
+            if (_isExpanded && _activeTab == "Voice")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void SaveVoiceProfileAsync()
+        {
+            var store = _voiceProfileStore;
+            var snapshot = _voiceProfile;
+            if (store == null || snapshot == null) return;
+            _ = Task.Run(() => { try { store.Save(snapshot); } catch { } });
+        }
+
+        private void VoiceLearnAdd_Click(object sender, RoutedEventArgs e)
+        {
+            string from = VoiceLearnFromBox?.Text?.Trim() ?? "";
+            string to = VoiceLearnToBox?.Text?.Trim() ?? "";
+            if (from.Length == 0 || to.Length == 0) return;
+
+            VoicePersonalizer.RecordRule(_voiceProfile, from, to);
+            if (VoiceLearnFromBox != null) VoiceLearnFromBox.Text = "";
+            if (VoiceLearnToBox != null) VoiceLearnToBox.Text = "";
+            SaveVoiceProfileAsync();
+            RefreshVoicePersonalizeUI();
+            SetVoiceTranscript($"Saved: \"{from}\" → \"{to}\"");
+            if (_isExpanded && _activeTab == "Voice") RecalculateTargetSize();
+        }
+
+        private void VoiceLearnBox_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                VoiceLearnAdd_Click(null, null);
+            }
+        }
+
+        private void RefreshVoicePersonalizeUI()
+        {
+            if (VoicePersonalizeMetaText != null)
+            {
+                int macros = _voiceProfile?.Macros?.Count ?? 0;
+                int rules = (_voiceProfile?.Aliases?.Count ?? 0) + (_voiceProfile?.Corrections?.Count ?? 0);
+                VoicePersonalizeMetaText.Text = $"{macros} macros · {rules} rules";
+            }
+
+            if (VoiceLearnedItemsList == null) return;
+            VoiceLearnedItemsList.Children.Clear();
+
+            var entries = VoicePersonalizer.GetLearnedEntries(_voiceProfile);
+            foreach (var entry in entries.Take(6))
+            {
+                var row = new Grid { ColumnSpacing = 6 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var label = new TextBlock
+                {
+                    Text = $"{entry.Heard}  →  {entry.Intended}",
+                    Foreground = GetCachedBrush(255, 203, 213, 225),
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(label, 0);
+
+                var removeBtn = new Button
+                {
+                    Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = GetCachedBrush(255, 142, 149, 162) },
+                    Background = GetCachedBrush(0xFF, 0x1E, 0x20, 0x26),
+                    BorderBrush = GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Width = 22,
+                    Height = 22,
+                    Padding = new Thickness(0),
+                    Tag = entry
+                };
+                removeBtn.Click += (s, _) =>
+                {
+                    if (s is Button b && b.Tag is VoiceLearnedEntry target)
+                    {
+                        VoicePersonalizer.RemoveRule(_voiceProfile, target.Heard, target.IsAlias);
+                        SaveVoiceProfileAsync();
+                        RefreshVoicePersonalizeUI();
+                        if (_isExpanded && _activeTab == "Voice") RecalculateTargetSize();
+                    }
+                };
+                Grid.SetColumn(removeBtn, 1);
+
+                row.Children.Add(label);
+                row.Children.Add(removeBtn);
+                VoiceLearnedItemsList.Children.Add(row);
+            }
+        }
+
         private void SetVoiceTranscript(string text)
         {
             if (VoiceTranscriptText == null) return;
@@ -10268,8 +10395,9 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    TinyAsrService.TypeTextIntoFocusedWindow(tail);
-                    SetVoiceTranscript($"Typed: \"{tail}\"");
+                    string correctedTail = VoicePersonalizer.ApplyCorrections(tail, _voiceProfile);
+                    TinyAsrService.TypeTextIntoFocusedWindow(correctedTail);
+                    SetVoiceTranscript($"Typed: \"{correctedTail}\"");
                 }
             }
         }
@@ -10298,8 +10426,9 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    TinyAsrService.TypeTextIntoFocusedWindow(committed + " ");
-                    SetVoiceTranscript($"Typed: \"{committed}\"");
+                    string correctedCommitted = VoicePersonalizer.ApplyCorrections(committed, _voiceProfile);
+                    TinyAsrService.TypeTextIntoFocusedWindow(correctedCommitted + " ");
+                    SetVoiceTranscript($"Typed: \"{correctedCommitted}\"");
                 }
             }
 
@@ -10417,17 +10546,67 @@ namespace IslandOS.UI
 
         private async Task<string> ExecuteVoiceAssistantCommandAsync(string text)
         {
-            string trimmed = (text ?? "").Trim();
-            if (trimmed.Length == 0) return "";
+            return await ExecuteVoiceAssistantCommandInternalAsync(text, depth: 0);
+        }
 
+        private async Task<string> ExecuteVoiceAssistantCommandInternalAsync(string text, int depth)
+        {
+            string rawTrimmed = (text ?? "").Trim();
+            if (rawTrimmed.Length == 0 || depth > 2) return "";
+
+            // Step 1: Post-transcription personal corrections
+            string trimmed = depth == 0 ? VoicePersonalizer.ApplyCorrections(rawTrimmed, _voiceProfile) : rawTrimmed;
+
+            // Step 2: Multi-step user/built-in macros (e.g. "study mode", "recording mode")
+            if (depth == 0 && VoicePersonalizer.TryResolveMacro(trimmed, _voiceProfile, out var macro) && macro.Commands?.Count > 0)
+            {
+                var stepReplies = new List<string>();
+                foreach (string stepCmd in macro.Commands)
+                {
+                    stepReplies.Add(await ExecuteVoiceAssistantCommandInternalAsync(stepCmd, depth + 1));
+                }
+                string macroReply = $"{macro.Name}: {string.Join(" · ", stepReplies)}";
+                SetVoiceTranscript(macroReply);
+                if (!_isExpanded) ShowNotificationBanner("LOLA", macro.Name, string.Join(" · ", stepReplies), "\uE720");
+                return macroReply;
+            }
+
+            // Step 3: Custom voice aliases (e.g. "my browser" -> "open chrome")
+            if (depth == 0 && VoicePersonalizer.TryResolveAlias(trimmed, _voiceProfile, out string aliasTarget))
+            {
+                return await ExecuteVoiceAssistantCommandInternalAsync(aliasTarget, depth + 1);
+            }
+
+            // Step 4: Exact parser + safe fuzzy/phonetic fallback with confidence guardrails
             var intent = VoiceIntentParser.Parse(trimmed);
+            string fuzzyNote = "";
+            if (!intent.IsMatched && depth == 0)
+            {
+                var fuzzy = VoicePersonalizer.MatchFuzzyCommand(trimmed);
+                if (fuzzy != null)
+                {
+                    if (!fuzzy.NeedsConfirmation)
+                    {
+                        intent = fuzzy.Intent;
+                        fuzzyNote = $" (matched \"{fuzzy.CanonicalCommand}\")";
+                    }
+                    else
+                    {
+                        string suggestReply = $"Did you mean \"{fuzzy.CanonicalCommand}\"? Click the person icon to save it as an alias.";
+                        SetVoiceTranscript(suggestReply);
+                        if (!_isExpanded) ShowNotificationBanner("LOLA", "Did you mean?", fuzzy.CanonicalCommand, "\uE720");
+                        return suggestReply;
+                    }
+                }
+            }
+
             string reply;
 
             if (!intent.IsMatched)
             {
-                reply = $"Heard \"{trimmed}\" — try: take a screenshot, screen record, allow chrome, start focus 25, or say \"help\".";
+                reply = $"Heard \"{rawTrimmed}\" — try: record this, allow this, study mode, take a screenshot, or \"help\".";
                 SetVoiceTranscript(reply);
-                if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", trimmed, "\uE720");
+                if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", rawTrimmed, "\uE720");
                 return reply;
             }
 
@@ -10436,8 +10615,84 @@ namespace IslandOS.UI
                 switch (intent.Kind)
                 {
                     case VoiceIntentKind.Help:
-                        reply = "Lola can: take a screenshot, screen record, allow/block apps in Guard, start/pause/extend Focus timer, add/complete tasks, clear clipboard/shelf, open any Island tab, change Island settings, control volume/brightness/media, or open apps, websites & Windows settings.";
+                        reply = "Lola can: record this, allow/block this, study mode, recording mode, take a screenshot, screen record, manage Guard/tasks/Focus, clear clipboard/shelf, open any tab, change settings, or open apps & sites.";
                         break;
+
+                    case VoiceIntentKind.ActiveWindowAction:
+                    {
+                        var appInfo = TinyAsrService.GetActiveExternalAppInfo(_hwnd, _focusCoordinator.PreviousForegroundHwnd);
+                        if (intent.Target == "record")
+                        {
+                            if (appInfo.Hwnd == IntPtr.Zero)
+                            {
+                                reply = "No active window found to record.";
+                            }
+                            else
+                            {
+                                _selectedCaptureHwnd = appInfo.Hwnd;
+                                SetRecorderCaptureMode(RecorderCaptureMode.Window);
+                                StartScreenRecording();
+                                string winLabel = string.IsNullOrWhiteSpace(appInfo.WindowTitle) ? "active window" : appInfo.WindowTitle;
+                                reply = $"Recording {winLabel}.";
+                            }
+                        }
+                        else if (intent.Target == "allow" || intent.Target == "block")
+                        {
+                            if (string.IsNullOrWhiteSpace(appInfo.ExePath))
+                            {
+                                reply = "Could not detect the active app.";
+                            }
+                            else
+                            {
+                                bool allow = intent.Target == "allow";
+                                if (_dataGuardController == null)
+                                {
+                                    reply = "Data Guard unavailable.";
+                                    break;
+                                }
+                                if (_dataGuardAllApps.Count == 0) await RefreshDataGuardAppsAsync();
+                                string key = DataGuardAppResolver.NormalizePathKey(appInfo.ExePath);
+                                string friendly = DataGuardAppResolver.GetFriendlyAppName(appInfo.ExePath);
+                                var match = _dataGuardAllApps.FirstOrDefault(a =>
+                                    string.Equals(DataGuardAppResolver.NormalizePathKey(a.ExecutablePath), key, StringComparison.Ordinal));
+                                if (match != null)
+                                {
+                                    match.IsAllowed = allow;
+                                }
+                                _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                                var saved = _dataGuardSettings.AllowedApps.FirstOrDefault(s =>
+                                    string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), key, StringComparison.Ordinal));
+                                if (saved != null)
+                                {
+                                    saved.IsAllowed = allow;
+                                    saved.DisplayName = friendly;
+                                }
+                                else if (allow)
+                                {
+                                    _dataGuardSettings.AllowedApps.Add(new DataGuardSavedApp
+                                    {
+                                        DisplayName = friendly,
+                                        ExecutablePath = appInfo.ExePath,
+                                        IsAllowed = true,
+                                        IsUserAdded = true
+                                    });
+                                }
+                                SaveDataGuardSettings();
+                                UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                                if (_dataGuardController.CurrentStatus.IsEnabled)
+                                {
+                                    await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                                    UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                                }
+                                reply = allow ? $"Allowed {friendly} in Guard." : $"Blocked {friendly} in Guard.";
+                            }
+                        }
+                        else
+                        {
+                            reply = "Done.";
+                        }
+                        break;
+                    }
 
                     case VoiceIntentKind.TakeScreenshot:
                     {
@@ -10994,12 +11249,16 @@ namespace IslandOS.UI
                 reply = $"Command failed: {ex.Message}";
             }
 
-            SetVoiceTranscript(reply);
-            if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot)
+            string finalReply = string.IsNullOrEmpty(fuzzyNote) ? reply : reply + fuzzyNote;
+            if (depth == 0)
             {
-                ShowNotificationBanner("LOLA", trimmed, reply, "\uE720");
+                SetVoiceTranscript(finalReply);
+                if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot)
+                {
+                    ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720");
+                }
             }
-            return reply;
+            return finalReply;
         }
     }
 
