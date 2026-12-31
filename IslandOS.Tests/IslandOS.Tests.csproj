@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\IslandOS.UI\Accessibility\AccessibleStateFormatter.cs" Link="AccessibleStateFormatter.cs" />
     <Compile Include="..\IslandOS.UI\AppLaunchPolicy.cs" Link="AppLaunchPolicy.cs" />
     <Compile Include="..\IslandOS.UI\AppUpdateModels.cs" Link="AppUpdateModels.cs" />
     <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
