@@ -212,7 +212,6 @@ namespace IslandOS.UI
         private bool _expandedTreeStyled = false;
         private bool _deferredStartupStarted = false;
         private bool _mediaHistoryUiDirty = false;
-        private bool _isRefreshingDataGuardApps = false;
         private bool _isCollectingSystemMetrics = false;
         private long _lastCollapsedTick = 0;
         private long _lastVoiceActiveTick = 0;
@@ -273,6 +272,8 @@ namespace IslandOS.UI
         private List<DataGuardAppEntry> _dataGuardAllApps = new();
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
         private bool _isUpdatingDataGuardToggle = false;
+        private CancellationTokenSource _dataGuardRefreshCts;
+        private long _dataGuardRefreshSequence;
         private bool _dataGuardSettingsModifiedByUser = false;
 
         // Wi-Fi Session Data Usage State
@@ -4573,6 +4574,7 @@ namespace IslandOS.UI
 
             try
             {
+                CancelDataGuardRefresh();
                 if (_dataGuardController != null)
                 {
                     _dataGuardController.StatusChanged -= OnDataGuardStatusChanged;
@@ -8990,18 +8992,57 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void CancelDataGuardRefresh()
+        {
+            _dataGuardRefreshSequence++;
+            CancellationTokenSource cts = _dataGuardRefreshCts;
+            _dataGuardRefreshCts = null;
+            if (cts != null)
+            {
+                try
+                {
+                    cts.Cancel();
+                }
+                catch { }
+                cts.Dispose();
+            }
+        }
+
         private async Task RefreshDataGuardAppsAsync()
         {
-            if (_dataGuardController == null || _isRefreshingDataGuardApps) return;
-            _isRefreshingDataGuardApps = true;
+            var controller = _dataGuardController;
+            if (controller == null || _isExiting) return;
+
+            CancelDataGuardRefresh();
+            long refreshSequence = _dataGuardRefreshSequence;
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _dataGuardRefreshCts = cts;
+            CancellationToken cancellationToken = cts.Token;
 
             try
             {
                 _dataGuardSettings ??= new DataGuardSettings();
                 _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
-                var savedSnapshot = _dataGuardSettings.AllowedApps.ToList();
-                var controller = _dataGuardController;
-                var apps = await Task.Run(() => controller.RefreshApps(savedSnapshot)) ?? new List<DataGuardAppEntry>();
+                var savedSnapshot = _dataGuardSettings.AllowedApps
+                    .Where(s => s != null)
+                    .Select(s => new DataGuardSavedApp
+                    {
+                        DisplayName = s.DisplayName,
+                        ExecutablePath = s.ExecutablePath,
+                        IsAllowed = s.IsAllowed,
+                        IsUserAdded = s.IsUserAdded
+                    })
+                    .ToList();
+
+                var apps = await controller.RefreshAppsAsync(savedSnapshot, cancellationToken) ?? new List<DataGuardAppEntry>();
+                if (_isExiting ||
+                    _dataGuardController == null ||
+                    cancellationToken.IsCancellationRequested ||
+                    refreshSequence != _dataGuardRefreshSequence)
+                {
+                    return;
+                }
+
                 _dataGuardAllApps = apps;
                 ApplyDataGuardFilter();
                 UpdateDataGuardStatusUI(controller.CurrentStatus);
@@ -9011,13 +9052,28 @@ namespace IslandOS.UI
                     RecalculateTargetSize();
                 }
             }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer refresh or window shutdown.
+            }
             catch (Exception ex)
             {
+                if (_isExiting ||
+                    cancellationToken.IsCancellationRequested ||
+                    refreshSequence != _dataGuardRefreshSequence)
+                {
+                    return;
+                }
+
                 ShowDataGuardError($"Could not refresh apps: {ex.Message}");
             }
             finally
             {
-                _isRefreshingDataGuardApps = false;
+                if (ReferenceEquals(_dataGuardRefreshCts, cts))
+                {
+                    _dataGuardRefreshCts = null;
+                    cts.Dispose();
+                }
             }
         }
 
