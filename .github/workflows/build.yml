@@ -39,6 +39,11 @@ jobs:
       uses: dtolnay/rust-toolchain@1.100.1
       with:
         targets: x86_64-pc-windows-msvc
+        components: clippy
+
+    - name: Lint Rust Core
+      working-directory: IslandOS.Core
+      run: cargo clippy --lib -- -D clippy::unwrap_used -D clippy::expect_used
 
     - name: Run Rust Core Unit Tests
       working-directory: IslandOS.Core
