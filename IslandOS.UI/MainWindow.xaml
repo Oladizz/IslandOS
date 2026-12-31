@@ -946,7 +946,7 @@
                                 </StackPanel>
                             </Grid>
 
-                            <ListView x:Name="ClipboardListView" MaxHeight="210" SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipboardListView_ItemClick" Padding="0">
+                            <ListView x:Name="ClipboardListView" MaxHeight="210" SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipboardListView_ItemClick" ContainerContentChanging="ClipboardListView_ContainerContentChanging" Padding="0">
                                 <ListView.ItemContainerStyle>
                                     <Style TargetType="ListViewItem">
                                         <Setter Property="Padding" Value="0"/>

@@ -116,5 +116,65 @@ namespace IslandOS.Tests
             Assert.Contains("lto = \"thin\"", cargoToml);
             Assert.Contains("strip = \"symbols\"", cargoToml);
         }
+
+        [Fact]
+        public void ClipboardListView_WiresContainerContentChangingAndLoadsRealizedThumbnailsAsynchronously()
+        {
+            string root = GetRepoRoot();
+            string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // XAML wires ContainerContentChanging on ClipboardListView
+            Assert.Contains("x:Name=\"ClipboardListView\"", mainWindowXaml);
+            Assert.Contains("ContainerContentChanging=\"ClipboardListView_ContainerContentChanging\"", mainWindowXaml);
+
+            // Code-behind ignores recycled containers, deduplicates in-flight IDs, checks File.Exists via Task.Run,
+            // and calls EnsureImagePreviewLoaded(imageFileVerified: true) via DispatcherQueue
+            Assert.Contains("private void ClipboardListView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)", mainWindowCs);
+            Assert.Contains("if (args.InRecycleQueue) return;", mainWindowCs);
+            Assert.Contains("_clipboardThumbnailsInFlight", mainWindowCs);
+            Assert.Contains("item.EnsureImagePreviewLoaded(imageFileVerified: true);", mainWindowCs);
+
+            // EnsureClipboardThumbnailsLoaded only queues realized containers instead of eagerly loading all items
+            int start = mainWindowCs.IndexOf("private void EnsureClipboardThumbnailsLoaded()", StringComparison.Ordinal);
+            Assert.True(start >= 0, "Could not locate EnsureClipboardThumbnailsLoaded.");
+            int end = mainWindowCs.IndexOf("private void ReleaseHiddenClipboardThumbnails()", start, StringComparison.Ordinal);
+            Assert.True(end > start, "Could not locate end of EnsureClipboardThumbnailsLoaded.");
+            string methodBody = mainWindowCs.Substring(start, end - start);
+
+            Assert.Contains("ContainerFromIndex(", methodBody);
+            Assert.Contains("QueueClipboardThumbnailLoad(", methodBody);
+            Assert.DoesNotContain(".EnsureImagePreviewLoaded()", methodBody);
+        }
+
+        [Fact]
+        public void MediaHistoryUI_OffloadsDiskChecksAndAvoidsDuplicateRecalculateOnTabSwitch()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // SelectTabUI avoids duplicate RecalculateTargetSize pass on Media switch
+            int selectTabStart = mainWindowCs.IndexOf("private void SelectTabUI(string tag)", StringComparison.Ordinal);
+            Assert.True(selectTabStart >= 0, "Could not locate SelectTabUI.");
+            int selectTabEnd = mainWindowCs.IndexOf("private void SwitchTabsOnHoverToggle_Toggled", selectTabStart, StringComparison.Ordinal);
+            Assert.True(selectTabEnd > selectTabStart, "Could not locate end of SelectTabUI.");
+            string selectTabBody = mainWindowCs.Substring(selectTabStart, selectTabEnd - selectTabStart);
+
+            Assert.Contains("RefreshMediaHistoryUI(recalculateSize: false);", selectTabBody);
+            Assert.DoesNotContain("RefreshMediaHistoryUI();", selectTabBody);
+
+            // RefreshMediaHistoryUI accepts recalculateSize = true, uses a render generation counter,
+            // and omits synchronous File.Exists checks
+            int refreshStart = mainWindowCs.IndexOf("private void RefreshMediaHistoryUI(bool recalculateSize = true)", StringComparison.Ordinal);
+            Assert.True(refreshStart >= 0, "Could not locate RefreshMediaHistoryUI(bool recalculateSize = true).");
+            int refreshEnd = mainWindowCs.IndexOf("private void HydrateMediaHistoryThumbnailsAsync(", refreshStart, StringComparison.Ordinal);
+            Assert.True(refreshEnd > refreshStart, "Could not locate end of RefreshMediaHistoryUI.");
+            string refreshBody = mainWindowCs.Substring(refreshStart, refreshEnd - refreshStart);
+
+            Assert.DoesNotContain("File.Exists", refreshBody);
+            Assert.Contains("_mediaHistoryRenderGeneration", refreshBody);
+            Assert.Contains("if (recalculateSize && _isExpanded && _activeTab == \"Media\")", refreshBody);
+            Assert.Contains("HydrateMediaHistoryThumbnailsAsync(renderGeneration, pendingThumbnails);", refreshBody);
+        }
     }
 }
