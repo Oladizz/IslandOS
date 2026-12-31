@@ -28,6 +28,16 @@ namespace IslandOS.UI.Accessibility
                 return;
             }
 
+            if (element is AccessibleIconToggleButton iconToggleButton)
+            {
+                iconToggleButton.AccessibleName = safeName;
+                if (!string.IsNullOrWhiteSpace(helpText))
+                {
+                    AutomationProperties.SetHelpText(iconToggleButton, helpText);
+                }
+                return;
+            }
+
             AutomationProperties.SetName(element, safeName);
             if (!string.IsNullOrWhiteSpace(helpText))
             {
@@ -80,18 +90,66 @@ namespace IslandOS.UI.Accessibility
         public static void UpdateMediaShuffleButton(AccessibleIconButton button, bool isShuffleActive)
         {
             if (button == null) return;
-            button.AccessibleName = isShuffleActive ? "Shuffle on" : "Shuffle off";
+            button.AccessibleName = AccessibleStateFormatter.GetMediaShuffleAccessibleName(isShuffleActive);
+        }
+
+        public static void UpdateMediaShuffleButton(AccessibleIconToggleButton button, bool isShuffleActive)
+        {
+            if (button == null) return;
+            button.AccessibleName = AccessibleStateFormatter.GetMediaShuffleAccessibleName(isShuffleActive);
         }
 
         public static void UpdateMediaRepeatButton(AccessibleIconButton button, MediaPlaybackAutoRepeatMode repeatMode)
         {
             if (button == null) return;
-            button.AccessibleName = repeatMode switch
-            {
-                MediaPlaybackAutoRepeatMode.Track => "Repeat track",
-                MediaPlaybackAutoRepeatMode.List => "Repeat all",
-                _ => "Repeat off"
-            };
+            button.AccessibleName = AccessibleStateFormatter.GetMediaRepeatAccessibleName((int)repeatMode);
+        }
+
+        public static void UpdateMediaRepeatButton(AccessibleIconToggleButton button, MediaPlaybackAutoRepeatMode repeatMode)
+        {
+            if (button == null) return;
+            button.AccessibleName = AccessibleStateFormatter.GetMediaRepeatAccessibleName((int)repeatMode);
+        }
+
+        public static void UpdateTaskTimeToggleButton(AccessibleIconToggleButton button, string pendingTaskTime)
+        {
+            if (button == null) return;
+            button.AccessibleName = AccessibleStateFormatter.GetTaskTimeToggleAccessibleName(pendingTaskTime);
+        }
+
+        public static void UpdateRecorderPauseButton(DependencyObject button, bool isPaused)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderPauseAccessibleName(isPaused), syncToolTip: true);
+        }
+
+        public static void UpdateRecorderMicButton(DependencyObject button, bool micEnabled)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderMicAccessibleName(micEnabled), syncToolTip: true);
+        }
+
+        public static void UpdateRecorderNoiseCancellationButton(DependencyObject button, bool ncEnabled)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderNoiseCancellationAccessibleName(ncEnabled), syncToolTip: true);
+        }
+
+        public static void UpdateRecorderCaptionsButton(DependencyObject button, bool captionsEnabled)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderCaptionsAccessibleName(captionsEnabled), syncToolTip: true);
+        }
+
+        public static void UpdateRecorderSystemAudioButton(DependencyObject button, bool systemAudioEnabled)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderSystemAudioAccessibleName(systemAudioEnabled), syncToolTip: true);
+        }
+
+        public static void UpdateRecorderCameraButton(DependencyObject button, bool cameraEnabled)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderCameraAccessibleName(cameraEnabled), syncToolTip: true);
+        }
+
+        public static void UpdateVoiceNoiseCancellationButton(DependencyObject button, bool ncEnabled)
+        {
+            SetAccessibleName(button, AccessibleStateFormatter.GetVoiceNoiseCancellationAccessibleName(ncEnabled), syncToolTip: true);
         }
 
         public static void UpdatePomodoroPlayPauseButton(AccessibleIconButton button, bool isRunning, bool isBreakPhase)
