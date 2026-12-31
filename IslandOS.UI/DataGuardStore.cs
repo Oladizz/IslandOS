@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
@@ -21,11 +23,17 @@ namespace IslandOS.UI
             PropertyNameCaseInsensitive = true
         };
 
-        public DataGuardStore() : this(GetDefaultFilePath())
+        private readonly AsyncJsonStore _jsonStore;
+
+        public DataGuardStore() : this(GetDefaultFilePath(), null)
         {
         }
 
-        public DataGuardStore(string filePath)
+        public DataGuardStore(string filePath) : this(filePath, null)
+        {
+        }
+
+        public DataGuardStore(string filePath, AsyncJsonStore jsonStore)
         {
             if (string.IsNullOrWhiteSpace(filePath))
             {
@@ -33,6 +41,7 @@ namespace IslandOS.UI
             }
 
             FilePath = filePath;
+            _jsonStore = jsonStore;
         }
 
         public string FilePath { get; }
@@ -89,14 +98,44 @@ namespace IslandOS.UI
             }
         }
 
+        public async Task<DataGuardSettings> LoadAsync(CancellationToken cancellationToken = default)
+        {
+            if (_jsonStore == null)
+            {
+                return await Task.Run(Load, cancellationToken).ConfigureAwait(false);
+            }
+
+            DataGuardSettings loaded = await _jsonStore.ReadAsync<DataGuardSettings>(
+                FilePath,
+                cancellationToken: cancellationToken,
+                serializerOptions: JsonOptions,
+                maxBytes: MaxSettingsFileBytes).ConfigureAwait(false);
+
+            if (loaded == null)
+            {
+                return new DataGuardSettings();
+            }
+
+            loaded.AllowedApps = Deduplicate(loaded.AllowedApps);
+            return loaded;
+        }
+
+        public void ScheduleSave(DataGuardSettings settings, TimeSpan? debounceDelay = null)
+        {
+            DataGuardSettings snapshot = CreateSnapshot(settings);
+
+            if (_jsonStore == null)
+            {
+                Save(snapshot);
+                return;
+            }
+
+            _jsonStore.ScheduleSave(FilePath, snapshot, debounceDelay, JsonOptions);
+        }
+
         public void Save(DataGuardSettings settings)
         {
-            DataGuardSettings source = settings ?? new DataGuardSettings();
-            DataGuardSettings toWrite = new DataGuardSettings
-            {
-                AllowedApps = Deduplicate(source.AllowedApps),
-                AutoAllowEssentials = source.AutoAllowEssentials
-            };
+            DataGuardSettings toWrite = CreateSnapshot(settings);
 
             string directory = Path.GetDirectoryName(FilePath);
             if (!string.IsNullOrWhiteSpace(directory))
@@ -127,6 +166,16 @@ namespace IslandOS.UI
 
                 throw;
             }
+        }
+
+        private static DataGuardSettings CreateSnapshot(DataGuardSettings settings)
+        {
+            DataGuardSettings source = settings ?? new DataGuardSettings();
+            return new DataGuardSettings
+            {
+                AllowedApps = Deduplicate(source.AllowedApps),
+                AutoAllowEssentials = source.AutoAllowEssentials
+            };
         }
 
         public static List<DataGuardSavedApp> Deduplicate(IEnumerable<DataGuardSavedApp> apps)

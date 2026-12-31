@@ -3,6 +3,8 @@ name: Build IslandOS Windows App
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   workflow_dispatch:
 
 concurrency:
@@ -10,22 +12,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-windows:
+  verify:
     runs-on: windows-2022
     permissions:
-      contents: write
-      actions: write
+      contents: read
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Setup MSBuild
-      uses: microsoft/setup-msbuild@v2
+      uses: microsoft/setup-msbuild@v3
 
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: '8.0.x'
+        global-json-file: global.json
 
     - name: Run Unit Tests
       run: |
@@ -35,14 +36,17 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@1.100.1
       with:
         targets: x86_64-pc-windows-msvc
 
+    - name: Run Rust Core Unit Tests
+      working-directory: IslandOS.Core
+      run: cargo test
+
     - name: Build Rust Core (DLL)
-      run: |
-        cd IslandOS.Core
-        cargo build --release
+      working-directory: IslandOS.Core
+      run: cargo build --release
 
     - name: Restore NuGet Packages
       run: |
@@ -103,8 +107,33 @@ jobs:
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length
 
+    - name: Upload Verified Release Bundle
+      if: github.event_name != 'pull_request'
+      uses: actions/upload-artifact@v7
+      with:
+        name: IslandOS-Release
+        path: IslandOS-Release\
+        retention-days: 1
+
+  release:
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2022
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Download Verified Release Bundle
+      uses: actions/download-artifact@v8
+      with:
+        name: IslandOS-Release
+        path: IslandOS-Release
+
     - name: Build Setup Wizard (Inno Setup)
-      uses: Minionguyjpro/Inno-Setup-Action@v1.2.2
+      uses: Minionguyjpro/Inno-Setup-Action@v1.3.1
       with:
         path: installer.iss
         options: /DMyAppVersion=1.0.${{ github.run_number }}
@@ -156,7 +185,7 @@ jobs:
         gh release upload latest update.json --clobber
 
     - name: Upload Setup Wizard (.exe)
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       continue-on-error: true
       with:
         name: IslandOS-Installer-Setup
@@ -164,7 +193,7 @@ jobs:
         retention-days: 1
 
     - name: Upload Standalone App (.zip)
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       continue-on-error: true
       with:
         name: IslandOS-Windows-App
