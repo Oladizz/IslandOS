@@ -4,6 +4,7 @@ pub mod ffi;
 pub mod ocr;
 pub mod nlp_tasks;
 pub mod recorder_dsp;
+pub mod recorder_lifecycle;
 pub mod tinyasr_bridge;
 
 #[cfg(target_os = "windows")]

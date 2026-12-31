@@ -666,6 +666,8 @@ namespace IslandOS.UI
             ref uint pcbSize,
             uint cbSizeHeader);
 
+        private const uint WM_QUERYENDSESSION = 0x0011;
+        private const uint WM_ENDSESSION = 0x0016;
         private const uint WM_SETTINGCHANGE = 0x001A;
         private const uint WM_DISPLAYCHANGE = 0x007E;
         private const uint WM_NCHITTEST = 0x0084;
@@ -1803,6 +1805,16 @@ namespace IslandOS.UI
                     {
                         App.WriteCrashLog("MainWindow.WindowProc WM_INPUT failed", ex);
                     }
+                }
+                else if (uMsg == WM_QUERYENDSESSION)
+                {
+                    StopActiveRecordingForShutdown(TimeSpan.FromSeconds(4));
+                    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+                }
+                else if (uMsg == WM_ENDSESSION && wParam != IntPtr.Zero)
+                {
+                    StopActiveRecordingForShutdown(TimeSpan.FromSeconds(2));
+                    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
                 }
                 else if (uMsg == WM_DISPLAYCHANGE || uMsg == WM_SETTINGCHANGE)
                 {
@@ -5335,6 +5347,29 @@ namespace IslandOS.UI
                     }
                 }
             });
+        }
+
+        internal void StopActiveRecordingForShutdown(TimeSpan timeout)
+        {
+            try
+            {
+                _recorderTimer?.Stop();
+            }
+            catch
+            {
+                // Best-effort shutdown cleanup must never throw.
+            }
+
+            try
+            {
+                _recorderController?.TryStopRecordingWithTimeout(timeout);
+            }
+            catch
+            {
+                // Best-effort shutdown cleanup must never throw.
+            }
+
+            _isRecordingActive = false;
         }
 
         internal void RunBestEffortCrashCleanup()
@@ -9084,6 +9119,7 @@ namespace IslandOS.UI
                 string errText = !string.IsNullOrWhiteSpace(unexpectedNativeError)
                     ? unexpectedNativeError
                     : (!string.IsNullOrWhiteSpace(error) ? error : "Recording stopped unexpectedly.");
+                if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Collapsed;
                 if (RecordStatusText != null)
                 {
                     RecordStatusText.Text = $"Recording error: {errText}";
@@ -9092,16 +9128,14 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
+            if (ok && !string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
             {
                 bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;
                 if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(outputPath);
                 if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
-                if (RecordStatusText != null) RecordStatusText.Text = ok
-                    ? (generateCaptions
-                        ? $"Saved MP4: {Path.GetFileName(outputPath)} — generating TinyASR .srt captions..."
-                        : $"Saved MP4: {Path.GetFileName(outputPath)}")
-                    : $"Saved with warning: {error}";
+                if (RecordStatusText != null) RecordStatusText.Text = generateCaptions
+                    ? $"Saved MP4: {Path.GetFileName(outputPath)} — generating TinyASR .srt captions..."
+                    : $"Saved MP4: {Path.GetFileName(outputPath)}";
                 ShowNotificationBanner("RECORDING SAVED", Path.GetFileName(outputPath),
                     generateCaptions ? "Generating offline TinyASR captions (.srt)..." : "Saved to Videos\\IslandOS",
                     "\uE7C8", "Record");
@@ -9111,9 +9145,15 @@ namespace IslandOS.UI
                     _ = GenerateCaptionsForRecordingAsync(outputPath);
                 }
             }
-            else if (RecordStatusText != null)
+            else
             {
-                RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Recording stopped." : error;
+                if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Collapsed;
+                if (RecordStatusText != null)
+                {
+                    RecordStatusText.Text = !ok
+                        ? (!string.IsNullOrWhiteSpace(error) ? $"Recording error: {error}" : "Recording failed to save.")
+                        : (string.IsNullOrWhiteSpace(error) ? "Recording stopped." : error);
+                }
             }
         }
 

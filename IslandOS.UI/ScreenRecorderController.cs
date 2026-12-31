@@ -61,6 +61,8 @@ namespace IslandOS.UI
         private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
         private readonly object _lock = new object();
+        private readonly object _shutdownStopLock = new object();
+        private Task _shutdownStopTask;
         private CancellationTokenSource _pipeCts;
         private NamedPipeServerStream _pipeServer;
         private bool _disposed;
@@ -209,6 +211,54 @@ namespace IslandOS.UI
                     State.StatusMessage = $"Stop error: {ex.Message}";
                     return (false, State.LastOutputPath, ex.Message);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Requests a best-effort stop and MP4 finalization bounded by <paramref name="timeout"/>,
+        /// safe to invoke from Windows shutdown (<c>WM_QUERYENDSESSION</c>), <c>ProcessExit</c>,
+        /// and unhandled-exception handlers without hanging indefinitely or deadlocking on re-entry.
+        /// </summary>
+        public bool TryStopRecordingWithTimeout(TimeSpan timeout)
+        {
+            if (!State.IsRecording)
+            {
+                return true;
+            }
+
+            Task stopTask;
+            lock (_shutdownStopLock)
+            {
+                if (!State.IsRecording)
+                {
+                    return true;
+                }
+
+                if (_shutdownStopTask == null || _shutdownStopTask.IsCompleted)
+                {
+                    _shutdownStopTask = Task.Run(() =>
+                    {
+                        try
+                        {
+                            StopRecording();
+                        }
+                        catch
+                        {
+                            // Best-effort shutdown stop must never throw.
+                        }
+                    });
+                }
+
+                stopTask = _shutdownStopTask;
+            }
+
+            try
+            {
+                return stopTask.Wait(timeout);
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -572,7 +622,7 @@ namespace IslandOS.UI
 
             if (shouldStopRecording)
             {
-                StopRecording();
+                TryStopRecordingWithTimeout(TimeSpan.FromSeconds(4));
             }
         }
     }
