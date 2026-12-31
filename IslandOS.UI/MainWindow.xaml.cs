@@ -257,6 +257,7 @@ namespace IslandOS.UI
         private bool _expandedTreeStyled = false;
         private bool _deferredStartupStarted = false;
         private bool _mediaHistoryUiDirty = false;
+        private int _mediaHistoryRenderGeneration = 0;
         private bool _isCollectingSystemMetrics = false;
         private long _lastCollapsedTick = 0;
         private long _lastVoiceActiveTick = 0;
@@ -471,6 +472,7 @@ namespace IslandOS.UI
         private List<ClipboardItem> _allClipboardItems = new List<ClipboardItem>();
         private BatchObservableCollection<ClipboardItem> _filteredClipboardHistory = new BatchObservableCollection<ClipboardItem>();
         private readonly List<ClipboardItem> _clipboardFilterBuffer = new List<ClipboardItem>();
+        private readonly HashSet<string> _clipboardThumbnailsInFlight = new HashSet<string>(StringComparer.Ordinal);
         private List<PersistedCalendarEvent> _allCalendarEvents = new List<PersistedCalendarEvent>();
         private ObservableCollection<CalendarEventItem> _calendarList = new ObservableCollection<CalendarEventItem>();
 
@@ -4235,7 +4237,7 @@ namespace IslandOS.UI
             {
                 if (_isExpanded && _mediaHistoryUiDirty)
                 {
-                    RefreshMediaHistoryUI();
+                    RefreshMediaHistoryUI(recalculateSize: false);
                 }
                 if (_isExpanded && _currentSession != null)
                 {
@@ -5966,7 +5968,7 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private void RefreshMediaHistoryUI()
+        private void RefreshMediaHistoryUI(bool recalculateSize = true)
         {
             if (MediaHistoryPanel == null || MediaHistorySection == null) return;
             if (!(_isExpanded && _activeTab == "Media"))
@@ -5975,6 +5977,7 @@ namespace IslandOS.UI
                 return;
             }
             _mediaHistoryUiDirty = false;
+            int renderGeneration = ++_mediaHistoryRenderGeneration;
             try
             {
                 MediaHistoryPanel.Children.Clear();
@@ -5986,6 +5989,7 @@ namespace IslandOS.UI
                 }
 
                 MediaHistorySection.Visibility = Visibility.Visible;
+                List<(Border ArtBorder, string ThumbnailPath)> pendingThumbnails = null;
                 for (int i = 0; i < items.Count; i++)
                 {
                     var item = items[i];
@@ -6003,34 +6007,21 @@ namespace IslandOS.UI
                         CornerRadius = new CornerRadius(7),
                         Background = GetCachedBrush(255, 22, 27, 38)
                     };
-                    if (!string.IsNullOrEmpty(item.ThumbnailPath) && File.Exists(item.ThumbnailPath))
+                    var fallbackIcon = new FontIcon
                     {
-                        var bmp = new BitmapImage
-                        {
-                            DecodePixelWidth = 28,
-                            DecodePixelType = DecodePixelType.Logical
-                        };
-                        bmp.UriSource = new Uri(item.ThumbnailPath);
-                        var thumbImage = new Image
-                        {
-                            Source = bmp,
-                            Stretch = Stretch.UniformToFill
-                        };
-                        AutomationHelper.SetDecorative(thumbImage);
-                        artBorder.Child = thumbImage;
-                    }
-                    else
+                        Glyph = "\uE189",
+                        FontSize = 12,
+                        Foreground = GetCachedBrush(255, 29, 185, 84),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    AutomationHelper.SetDecorative(fallbackIcon);
+                    artBorder.Child = fallbackIcon;
+
+                    if (!string.IsNullOrEmpty(item.ThumbnailPath))
                     {
-                        var fallbackIcon = new FontIcon
-                        {
-                            Glyph = "\uE189",
-                            FontSize = 12,
-                            Foreground = GetCachedBrush(255, 29, 185, 84),
-                            HorizontalAlignment = HorizontalAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Center
-                        };
-                        AutomationHelper.SetDecorative(fallbackIcon);
-                        artBorder.Child = fallbackIcon;
+                        pendingThumbnails ??= new List<(Border ArtBorder, string ThumbnailPath)>(items.Count);
+                        pendingThumbnails.Add((artBorder, item.ThumbnailPath));
                     }
                     Grid.SetColumn(artBorder, 0);
                     rowGrid.Children.Add(artBorder);
@@ -6115,12 +6106,88 @@ namespace IslandOS.UI
                     MediaHistoryPanel.Children.Add(rowButton);
                 }
 
-                if (_isExpanded && _activeTab == "Media")
+                if (recalculateSize && _isExpanded && _activeTab == "Media")
                 {
                     RecalculateTargetSize();
                 }
+
+                if (pendingThumbnails != null && pendingThumbnails.Count > 0)
+                {
+                    HydrateMediaHistoryThumbnailsAsync(renderGeneration, pendingThumbnails);
+                }
             }
             catch { }
+        }
+
+        private void HydrateMediaHistoryThumbnailsAsync(
+            int renderGeneration,
+            List<(Border ArtBorder, string ThumbnailPath)> pendingThumbnails)
+        {
+            var pathsToCheck = new string[pendingThumbnails.Count];
+            for (int i = 0; i < pendingThumbnails.Count; i++)
+            {
+                pathsToCheck[i] = pendingThumbnails[i].ThumbnailPath;
+            }
+
+            _ = Task.Run(() =>
+            {
+                var existsFlags = new bool[pathsToCheck.Length];
+                bool anyExists = false;
+                for (int i = 0; i < pathsToCheck.Length; i++)
+                {
+                    try
+                    {
+                        if (File.Exists(pathsToCheck[i]))
+                        {
+                            existsFlags[i] = true;
+                            anyExists = true;
+                        }
+                    }
+                    catch
+                    {
+                        existsFlags[i] = false;
+                    }
+                }
+
+                if (!anyExists) return;
+
+                DispatcherQueue?.TryEnqueue(() =>
+                {
+                    if (renderGeneration != _mediaHistoryRenderGeneration)
+                    {
+                        return;
+                    }
+
+                    if (!_isExpanded || _activeTab != "Media")
+                    {
+                        _mediaHistoryUiDirty = true;
+                        return;
+                    }
+
+                    for (int i = 0; i < pendingThumbnails.Count; i++)
+                    {
+                        if (!existsFlags[i]) continue;
+                        try
+                        {
+                            var (artBorder, thumbPath) = pendingThumbnails[i];
+                            var bmp = new BitmapImage
+                            {
+                                DecodePixelWidth = 28,
+                                DecodePixelType = DecodePixelType.Logical
+                            };
+                            bmp.UriSource = new Uri(thumbPath);
+                            var thumbImage = new Image
+                            {
+                                Source = bmp,
+                                Stretch = Stretch.UniformToFill
+                            };
+                            AutomationHelper.SetDecorative(thumbImage);
+                            artBorder.Child = thumbImage;
+                        }
+                        catch { }
+                    }
+                });
+            });
         }
 
         private void PreferredMusicApp_Click(object sender, RoutedEventArgs e)
@@ -7180,11 +7247,62 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void ClipboardListView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+        {
+            if (args.InRecycleQueue) return;
+            if (args.Item is ClipboardItem item)
+            {
+                QueueClipboardThumbnailLoad(item);
+            }
+        }
+
+        private void QueueClipboardThumbnailLoad(ClipboardItem item)
+        {
+            if (item == null || !item.IsImage || item.IsMasked || item.ImagePreviewSource != null) return;
+            if (!_isExpanded || _activeTab != "Clipboard") return;
+
+            string itemId = item.Id;
+            string imagePath = item.ImagePath;
+            if (string.IsNullOrEmpty(itemId) || string.IsNullOrWhiteSpace(imagePath)) return;
+            if (!_clipboardThumbnailsInFlight.Add(itemId)) return;
+
+            _ = Task.Run(() =>
+            {
+                bool exists = false;
+                try
+                {
+                    exists = File.Exists(imagePath);
+                }
+                catch
+                {
+                    exists = false;
+                }
+
+                DispatcherQueue?.TryEnqueue(() =>
+                {
+                    _clipboardThumbnailsInFlight.Remove(itemId);
+                    if (!exists || !_isExpanded || _activeTab != "Clipboard") return;
+                    if (item.IsMasked || item.ImagePreviewSource != null) return;
+                    if (!string.Equals(item.ImagePath, imagePath, StringComparison.Ordinal)) return;
+                    if (!_allClipboardItems.Contains(item) || !_filteredClipboardHistory.Contains(item)) return;
+                    if (ClipboardListView == null || ClipboardListView.ContainerFromItem(item) == null) return;
+
+                    item.EnsureImagePreviewLoaded(imageFileVerified: true);
+                });
+            });
+        }
+
         private void EnsureClipboardThumbnailsLoaded()
         {
+            if (ClipboardListView == null) return;
             for (int i = 0; i < _filteredClipboardHistory.Count; i++)
             {
-                _filteredClipboardHistory[i].EnsureImagePreviewLoaded();
+                var item = _filteredClipboardHistory[i];
+                if (!item.IsImage || item.IsMasked || item.ImagePreviewSource != null) continue;
+                if (ClipboardListView.ContainerFromIndex(i) != null)
+                {
+                    QueueClipboardThumbnailLoad(item);
+                }
             }
         }
 
@@ -7717,6 +7835,10 @@ namespace IslandOS.UI
                     item.IsMasked = !item.IsMasked;
                     SaveClipboardHistory();
                     RefreshClipboardFilter();
+                    if (!item.IsMasked && item.IsImage && ClipboardListView?.ContainerFromItem(item) != null)
+                    {
+                        QueueClipboardThumbnailLoad(item);
+                    }
                 }
             }
         }
