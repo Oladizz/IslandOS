@@ -361,7 +361,12 @@ namespace IslandOS.UI
             {
                 if (_isWindow(target))
                 {
-                    return _setForegroundWindow(target);
+                    if (_setForegroundWindow(target))
+                    {
+                        return true;
+                    }
+
+                    return _getForegroundWindow() == target;
                 }
             }
             catch

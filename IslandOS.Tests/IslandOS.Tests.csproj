@@ -17,6 +17,7 @@
     <Compile Include="..\IslandOS.UI\CalendarCachePolicy.cs" Link="CalendarCachePolicy.cs" />
     <Compile Include="..\IslandOS.UI\AudioCommandQueue.cs" Link="AudioCommandQueue.cs" />
     <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
+    <Compile Include="..\IslandOS.UI\ClipboardCapturePolicy.cs" Link="ClipboardCapturePolicy.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardSecurityHelper.cs" Link="ClipboardSecurityHelper.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedShellStyleModels.cs" Link="CollapsedShellStyleModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
