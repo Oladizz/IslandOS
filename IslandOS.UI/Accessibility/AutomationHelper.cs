@@ -56,6 +56,30 @@ namespace IslandOS.UI.Accessibility
             AutomationProperties.SetName(element, string.Empty);
         }
 
+        public static void SetHeading(DependencyObject element, AutomationHeadingLevel level)
+        {
+            if (element == null) return;
+            AutomationProperties.SetHeadingLevel(element, level);
+        }
+
+        public static void SetLandmark(
+            DependencyObject element,
+            AutomationLandmarkType landmarkType,
+            string name = null,
+            string localizedLandmarkType = null)
+        {
+            if (element == null) return;
+            AutomationProperties.SetLandmarkType(element, landmarkType);
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                AutomationProperties.SetName(element, name);
+            }
+            if (!string.IsNullOrWhiteSpace(localizedLandmarkType))
+            {
+                AutomationProperties.SetLocalizedLandmarkType(element, localizedLandmarkType);
+            }
+        }
+
         public static void SetImageAccessibility(Image image, string description)
         {
             if (image == null) return;
