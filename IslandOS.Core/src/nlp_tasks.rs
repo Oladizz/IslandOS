@@ -1,5 +1,36 @@
 use regex::Regex;
-use std::collections::HashMap;
+use std::sync::OnceLock;
+
+fn assignee_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bwith\s+([A-Z][a-z]+)\b").ok())
+        .as_ref()
+}
+
+fn time_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(tomorrow|today|next \w+)\s+(at\s+\d{1,2}(am|pm)?)\b").ok()
+    })
+    .as_ref()
+}
+
+fn meeting_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(meet|call|zoom|teams)\b").ok())
+        .as_ref()
+}
+
+fn meet_link_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"https://(meet\.google\.com|zoom\.us/j/|teams\.microsoft\.com/l/meetup-join/)[^\s]+",
+        )
+        .ok()
+    })
+    .as_ref()
+}
 
 pub struct ParsedTask {
     pub original_input: String,
@@ -18,23 +49,32 @@ pub fn parse_task_input(input: &str) -> ParsedTask {
     let mut is_meeting = false;
 
     // 1. Extract Assignees (e.g., "with Ana", "@Ana")
-    let assignee_regex = Regex::new(r"(?i)\bwith\s+([A-Z][a-z]+)\b").unwrap();
-    if let Some(captures) = assignee_regex.captures(&clean_title.clone()) {
-        assignee = Some(captures[1].to_string());
-        clean_title = clean_title.replace(&captures[0], "").trim().to_string();
+    if let Some(re) = assignee_regex() {
+        let title_snapshot = clean_title.clone();
+        if let Some(captures) = re.captures(&title_snapshot) {
+            if let (Some(full), Some(name)) = (captures.get(0), captures.get(1)) {
+                assignee = Some(name.as_str().to_string());
+                clean_title = clean_title.replace(full.as_str(), "").trim().to_string();
+            }
+        }
     }
 
     // 2. Extract Date/Time (e.g., "tomorrow at 4pm", "next Tuesday")
-    let time_regex = Regex::new(r"(?i)\b(tomorrow|today|next \w+)\s+(at\s+\d{1,2}(am|pm)?)\b").unwrap();
-    if let Some(captures) = time_regex.captures(&clean_title.clone()) {
-        date_time = Some(captures[0].to_string());
-        clean_title = clean_title.replace(&captures[0], "").trim().to_string();
+    if let Some(re) = time_regex() {
+        let title_snapshot = clean_title.clone();
+        if let Some(captures) = re.captures(&title_snapshot) {
+            if let Some(full) = captures.get(0) {
+                date_time = Some(full.as_str().to_string());
+                clean_title = clean_title.replace(full.as_str(), "").trim().to_string();
+            }
+        }
     }
 
     // 3. Detect Meeting Intent
-    let meeting_regex = Regex::new(r"(?i)\b(meet|call|zoom|teams)\b").unwrap();
-    if meeting_regex.is_match(input) {
-        is_meeting = true;
+    if let Some(re) = meeting_regex() {
+        if re.is_match(input) {
+            is_meeting = true;
+        }
     }
 
     ParsedTask {
@@ -48,11 +88,10 @@ pub fn parse_task_input(input: &str) -> ParsedTask {
 
 /// Scans calendar event descriptions for meeting links to generate the "One-Click Join" button.
 pub fn extract_smart_links(event_description: &str) -> Option<String> {
-    let meet_regex = Regex::new(r"https://(meet\.google\.com|zoom\.us/j/|teams\.microsoft\.com/l/meetup-join/)[^\s]+").unwrap();
-    if let Some(captures) = meet_regex.captures(event_description) {
-        return Some(captures[0].to_string());
-    }
-    None
+    let re = meet_link_regex()?;
+    re.captures(event_description)
+        .and_then(|captures| captures.get(0))
+        .map(|m| m.as_str().to_string())
 }
 
 // ==========================================

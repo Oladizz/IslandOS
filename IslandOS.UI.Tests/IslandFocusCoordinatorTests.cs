@@ -78,7 +78,8 @@ namespace IslandOS.UI.Tests
                 });
 
             Assert.True(coordinator.ShouldActivateWindowOnExpand(IslandActivationSource.KeyboardHotkey));
-            Assert.True(coordinator.ShouldActivateWindowOnExpand(IslandActivationSource.PointerClick));
+            Assert.True(coordinator.ShouldActivateWindowOnExpand(IslandActivationSource.TextInput));
+            Assert.False(coordinator.ShouldActivateWindowOnExpand(IslandActivationSource.PointerClick));
             Assert.False(coordinator.ShouldActivateWindowOnExpand(IslandActivationSource.PointerHover));
 
             coordinator.BeginExpansion(IslandActivationSource.KeyboardHotkey, islandHwnd);

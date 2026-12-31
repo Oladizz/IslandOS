@@ -10,43 +10,55 @@ namespace IslandOS.UI
 {
     public static class Program
     {
-        private static Mutex _singleInstanceMutex;
+        internal const string SingleInstanceMutexName = @"Local\IslandOS_SingleInstance_Mutex_v1";
+        internal const string StartupFlag = "--startup";
+        internal const string SmokeTestFlag = "--smoke-test";
+        private static readonly SingleInstanceLock _singleInstanceLock = new SingleInstanceLock(SingleInstanceMutexName);
         internal static bool IsAutoStartupLaunch { get; private set; }
+        internal static bool IsSmokeTest { get; private set; }
+        internal static bool SmokeTestFailed { get; private set; }
+
+        internal static void MarkSmokeTestFailed()
+        {
+            SmokeTestFailed = true;
+            Environment.ExitCode = 1;
+        }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
 
-        private static bool TryAcquireSingleInstanceLock()
+        internal static bool TryAcquireSingleInstanceLock(bool waitForRelaunch = false)
         {
-            const string mutexName = @"Local\IslandOS_SingleInstance_Mutex_v1";
+            TimeSpan timeout = waitForRelaunch
+                ? AppUpdatePolicy.PostUpdateMutexRetryTimeout
+                : TimeSpan.Zero;
+            return _singleInstanceLock.TryAcquire(timeout);
+        }
+
+        internal static void ReleaseSingleInstanceLock()
+        {
+            _singleInstanceLock.Release();
+        }
+
+        private static void VerifyNativeCoreLoaded()
+        {
+            // Exercise side-effect-free native exports so missing or corrupt islandos_core.dll
+            // fails deterministically in --smoke-test mode.
+            _ = NativeInterop.islandos_recorder_is_recording();
+            _ = NativeInterop.islandos_asr_is_loaded();
+        }
+
+        private static void AppendLogEntry(string logDir, string logFile, string message)
+        {
             try
             {
-                _singleInstanceMutex = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
-                if (createdNew)
-                {
-                    return true;
-                }
-
-                try
-                {
-                    return _singleInstanceMutex.WaitOne(0, exitContext: false);
-                }
-                catch (AbandonedMutexException)
-                {
-                    // Previous instance exited abnormally; we now own the mutex.
-                    return true;
-                }
+                Directory.CreateDirectory(logDir);
+                using var stream = new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                using var writer = new StreamWriter(stream) { AutoFlush = true };
+                writer.Write(message);
             }
-            catch (UnauthorizedAccessException)
-            {
-                // Another instance at a different elevation owns the mutex.
-                return false;
-            }
-            catch
-            {
-                return true;
-            }
+            catch { }
         }
 
         [STAThread]
@@ -80,44 +92,47 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (args != null)
-            {
-                for (int i = 0; i < args.Length; i++)
-                {
-                    if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase))
-                    {
-                        IsAutoStartupLaunch = true;
-                        break;
-                    }
-                }
-            }
-
-            if (AppUpdateService.TryApplyPendingUpdateOnLaunch())
-            {
-                return;
-            }
-
-            if (!TryAcquireSingleInstanceLock())
-            {
-                return;
-            }
+            var launchOptions = AppLaunchPolicy.ParseLaunchOptions(args);
+            IsAutoStartupLaunch = launchOptions.IsAutoStartup;
+            IsSmokeTest = launchOptions.IsSmokeTest;
 
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string logDir = Path.Combine(appData, "IslandOS");
             string logFile = Path.Combine(logDir, "islandos.log");
 
+            bool isPostUpdateRelaunch = AppUpdatePolicy.HasPostUpdateRelaunchArg(args);
+
+            if (!TryAcquireSingleInstanceLock(waitForRelaunch: isPostUpdateRelaunch))
+            {
+                if (IsSmokeTest)
+                {
+                    AppendLogEntry(logDir, logFile, $"[{DateTime.Now}] FATAL ERROR:\nCould not acquire single-instance mutex during --smoke-test.\n");
+                    Environment.ExitCode = 1;
+                }
+                return;
+            }
+
             try
             {
-                string startupMessage = $"[{DateTime.Now}] IslandOS starting...\n";
-                _ = Task.Run(() =>
+                if (!IsSmokeTest && AppUpdateService.TryApplyPendingUpdateOnLaunch())
                 {
-                    try
-                    {
-                        Directory.CreateDirectory(logDir);
-                        File.AppendAllText(logFile, startupMessage);
-                    }
-                    catch { }
-                });
+                    ReleaseSingleInstanceLock();
+                    return;
+                }
+
+                string startupMessage = IsSmokeTest
+                    ? $"[{DateTime.Now}] IslandOS starting (--smoke-test)...\n"
+                    : $"[{DateTime.Now}] IslandOS starting...\n";
+
+                if (IsSmokeTest)
+                {
+                    AppendLogEntry(logDir, logFile, startupMessage);
+                    VerifyNativeCoreLoaded();
+                }
+                else
+                {
+                    _ = Task.Run(() => AppendLogEntry(logDir, logFile, startupMessage));
+                }
 
                 WinRT.ComWrappersSupport.InitializeComWrappers();
 
@@ -127,23 +142,26 @@ namespace IslandOS.UI
                     SynchronizationContext.SetSynchronizationContext(context);
                     new App();
                 });
+
+                if (IsSmokeTest)
+                {
+                    Environment.ExitCode = SmokeTestFailed ? 1 : 0;
+                }
             }
             catch (Exception ex)
             {
+                Environment.ExitCode = 1;
                 string error = $"[{DateTime.Now}] FATAL ERROR:\n{ex.ToString()}\n";
-                try
-                {
-                    Directory.CreateDirectory(logDir);
-                    File.AppendAllText(logFile, error);
-                }
-                catch { }
+                AppendLogEntry(logDir, logFile, error);
 
-                MessageBox(IntPtr.Zero, $"IslandOS encountered an error:\n\n{ex.Message}\n\nFull log saved to:\n{logFile}", "IslandOS Error", 0x10);
+                if (!IsSmokeTest)
+                {
+                    MessageBox(IntPtr.Zero, $"IslandOS encountered an error:\n\n{ex.Message}\n\nFull log saved to:\n{logFile}", "IslandOS Error", 0x10);
+                }
             }
             finally
             {
-                try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
-                GC.KeepAlive(_singleInstanceMutex);
+                ReleaseSingleInstanceLock();
             }
         }
     }
