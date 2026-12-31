@@ -252,6 +252,29 @@
                                 <FontIcon Glyph="&#xE720;" FontSize="10.5" Foreground="#22D3EE" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             </Button>
 
+                            <!-- Keep Awake Active Pill Badge -->
+                            <Button x:Name="CollapsedKeepAwakeIndicator"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Visibility="Collapsed"
+                                    Background="#33F59E0B"
+                                    BorderBrush="{StaticResource IslandAccentAmberBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="6,1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    Click="CollapsedKeepAwakeIndicator_Click"
+                                    ToolTipService.ToolTip="Keep Awake active — open System"
+                                    AutomationProperties.Name="Keep Awake active. Open System module">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon Glyph="&#xE706;" FontSize="10" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="CollapsedKeepAwakeText" Text="Awake" Foreground="#FDE68A" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
                             <!-- Ready App Update Pill Badge -->
                             <Button x:Name="CollapsedUpdateIndicator"
                                     Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
@@ -1483,6 +1506,84 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
+
+                            <!-- Desktop Utilities: Pin Active Window & Keep Awake -->
+                            <Border Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <ToggleButton x:Name="SysPinWindowBtn"
+                                                      Grid.Column="0"
+                                                      Style="{StaticResource IslandToggleChipStyle}"
+                                                      IsChecked="False"
+                                                      Click="SysPinWindowBtn_Click"
+                                                      HorizontalAlignment="Stretch"
+                                                      HorizontalContentAlignment="Center"
+                                                      Height="30"
+                                                      Padding="8,0"
+                                                      CornerRadius="6"
+                                                      Background="#181A1F"
+                                                      BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                      BorderThickness="1"
+                                                      ToolTipService.ToolTip="Pin or unpin the previous active window on top"
+                                                      AutomationProperties.Name="Pin active window on top">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <FontIcon x:Name="SysPinWindowIcon" Glyph="&#xE718;" FontSize="12" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock x:Name="SysPinWindowText" Text="Pin Window" Foreground="#E2E8F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </ToggleButton>
+
+                                        <ToggleButton x:Name="SysKeepAwakeBtn"
+                                                      Grid.Column="1"
+                                                      Style="{StaticResource IslandToggleChipStyle}"
+                                                      IsChecked="False"
+                                                      Click="SysKeepAwakeBtn_Click"
+                                                      HorizontalAlignment="Stretch"
+                                                      HorizontalContentAlignment="Center"
+                                                      Height="30"
+                                                      Padding="8,0"
+                                                      CornerRadius="6"
+                                                      Background="#181A1F"
+                                                      BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                      BorderThickness="1"
+                                                      ToolTipService.ToolTip="Prevent display and system sleep"
+                                                      AutomationProperties.Name="Toggle Keep Awake">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <FontIcon x:Name="SysKeepAwakeIcon" Glyph="&#xE706;" FontSize="12" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock x:Name="SysKeepAwakeText" Text="Keep Awake" Foreground="#E2E8F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </ToggleButton>
+                                    </Grid>
+
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock x:Name="SysUtilityStatusText"
+                                                   Grid.Column="0"
+                                                   Text="Pin keeps a window on top; Awake prevents sleep"
+                                                   Foreground="#8E95A2"
+                                                   FontSize="10.5"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   MaxLines="1"
+                                                   VerticalAlignment="Center"
+                                                   AutomationProperties.LiveSetting="Polite"/>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <Button x:Name="SysAwakePresetIndefBtn" Tag="Indefinite" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="∞" ToolTipService.ToolTip="Keep awake indefinitely" AutomationProperties.Name="Keep awake indefinitely"/>
+                                            <Button x:Name="SysAwakePreset30mBtn" Tag="30m" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="30m" ToolTipService.ToolTip="Keep awake for 30 minutes" AutomationProperties.Name="Keep awake for 30 minutes"/>
+                                            <Button x:Name="SysAwakePreset1hBtn" Tag="1h" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="1h" ToolTipService.ToolTip="Keep awake for 1 hour" AutomationProperties.Name="Keep awake for 1 hour"/>
+                                            <Button x:Name="SysAwakePreset2hBtn" Tag="2h" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="2h" ToolTipService.ToolTip="Keep awake for 2 hours" AutomationProperties.Name="Keep awake for 2 hours"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
 
                             <!-- Quick System Actions -->
                             <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">

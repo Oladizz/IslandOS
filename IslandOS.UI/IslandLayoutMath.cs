@@ -23,7 +23,8 @@ namespace IslandOS.UI
         bool ShowUpdateBadge,
         bool ShowPomodoroBadge,
         bool ShowTaskBadge,
-        bool ShowMeetingBadge = false)
+        bool ShowMeetingBadge = false,
+        bool ShowKeepAwakeBadge = false)
     {
         public static CollapsedStatusBadgesState None => default;
 
@@ -34,7 +35,8 @@ namespace IslandOS.UI
             + (ShowUpdateBadge ? 1 : 0)
             + (ShowPomodoroBadge ? 1 : 0)
             + (ShowTaskBadge ? 1 : 0)
-            + (ShowMeetingBadge ? 1 : 0);
+            + (ShowMeetingBadge ? 1 : 0)
+            + (ShowKeepAwakeBadge ? 1 : 0);
 
         public bool HasAnyVisible => VisibleCount > 0;
     }
@@ -147,6 +149,7 @@ namespace IslandOS.UI
         public const double PomodoroBadgeWidthDip = 52;
         public const double TaskBadgeWidthDip = 46;
         public const double MeetingBadgeWidthDip = 58;
+        public const double KeepAwakeBadgeWidthDip = 58;
 
         public const double ExpandedTabLogicalWidthDip = 516;
         public const double DefaultPillCornerRadiusDip = 8;
@@ -525,6 +528,7 @@ namespace IslandOS.UI
             if (badges.ShowPomodoroBadge) width += PomodoroBadgeWidthDip;
             if (badges.ShowTaskBadge) width += TaskBadgeWidthDip;
             if (badges.ShowMeetingBadge) width += MeetingBadgeWidthDip;
+            if (badges.ShowKeepAwakeBadge) width += KeepAwakeBadgeWidthDip;
 
             width += (count - 1) * BadgeRailItemSpacingDip;
             return width;
