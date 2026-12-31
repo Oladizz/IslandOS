@@ -326,6 +326,9 @@ namespace IslandOS.UI
         private readonly ObservableCollection<WifiSessionAppUsage> _wifiSessionApps = new();
         private string _wifiSessionDataPath;
         private bool _isDataGuardWifiView = false;
+        private bool _isSamplingWifiSession = false;
+        private bool _wifiSessionSamplePending = false;
+        private bool _wifiSessionPendingRefreshApps = false;
 
         // Screen Recorder State (Phase 1)
         private ScreenRecorderController _recorderController;
@@ -4263,7 +4266,6 @@ namespace IslandOS.UI
                 SyncHardwareSlidersFromSystem();
                 RefreshAudioDeviceAndMicUI();
                 UpdateBluetoothStatusUI(_cachedBluetoothDevices);
-                SampleAndRenderWifiSession(refreshApps: false);
             }
             else if (tag == "Clipboard" && _isExpanded)
             {
@@ -10441,7 +10443,11 @@ namespace IslandOS.UI
                 if (persisted?.LastSession != null)
                 {
                     _wifiSessionTracker.LoadPersistedState(persisted);
-                    DispatcherQueue.TryEnqueue(() => RenderWifiSessionSnapshot(_wifiSessionTracker.GetSnapshot()));
+                    DispatcherQueue?.TryEnqueue(() =>
+                    {
+                        if (_shutdownResourcesDisposed) return;
+                        RenderWifiSessionSnapshot(_wifiSessionTracker.GetSnapshot());
+                    });
                 }
             }
             catch { }
@@ -10459,22 +10465,79 @@ namespace IslandOS.UI
 
         private void SampleAndRenderWifiSession(bool refreshApps)
         {
-            try
+            if (_shutdownResourcesDisposed) return;
+
+            if (_isSamplingWifiSession)
             {
-                var snap = _wifiSessionTracker.SampleNow(_wasWifiConnected, _lastWifiSsid);
-                if (snap.SessionJustFinalized)
-                {
-                    SaveWifiSessionState();
-                }
-
-                RenderWifiSessionSnapshot(snap);
-
-                if (refreshApps)
-                {
-                    _ = RefreshWifiSessionAppsAsync(force: snap.SessionJustFinalized);
-                }
+                _wifiSessionSamplePending = true;
+                _wifiSessionPendingRefreshApps |= refreshApps;
+                return;
             }
-            catch { }
+
+            _isSamplingWifiSession = true;
+            bool isWifiConnected = _wasWifiConnected;
+            string lastWifiSsid = _lastWifiSsid;
+
+            _ = Task.Run(() =>
+            {
+                WifiSessionSnapshot snap = null;
+                try
+                {
+                    snap = _wifiSessionTracker.SampleNow(isWifiConnected, lastWifiSsid);
+                }
+                catch { }
+
+                var dispatcher = DispatcherQueue;
+                if (dispatcher == null || _shutdownResourcesDisposed)
+                {
+                    _isSamplingWifiSession = false;
+                    _wifiSessionSamplePending = false;
+                    _wifiSessionPendingRefreshApps = false;
+                    return;
+                }
+
+                bool enqueued = dispatcher.TryEnqueue(() =>
+                {
+                    _isSamplingWifiSession = false;
+                    bool runPending = _wifiSessionSamplePending;
+                    bool pendingRefreshApps = _wifiSessionPendingRefreshApps;
+                    _wifiSessionSamplePending = false;
+                    _wifiSessionPendingRefreshApps = false;
+
+                    if (_shutdownResourcesDisposed) return;
+
+                    if (snap != null)
+                    {
+                        try
+                        {
+                            if (snap.SessionJustFinalized)
+                            {
+                                SaveWifiSessionState();
+                            }
+
+                            RenderWifiSessionSnapshot(snap);
+
+                            if (refreshApps)
+                            {
+                                _ = RefreshWifiSessionAppsAsync(force: snap.SessionJustFinalized);
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (runPending)
+                    {
+                        SampleAndRenderWifiSession(pendingRefreshApps);
+                    }
+                });
+
+                if (!enqueued)
+                {
+                    _isSamplingWifiSession = false;
+                    _wifiSessionSamplePending = false;
+                    _wifiSessionPendingRefreshApps = false;
+                }
+            });
         }
 
         private async Task RefreshWifiSessionAppsAsync(bool force)
@@ -10486,7 +10549,11 @@ namespace IslandOS.UI
                 {
                     SaveWifiSessionState();
                 }
-                DispatcherQueue.TryEnqueue(() => RenderWifiSessionSnapshot(updated));
+                DispatcherQueue?.TryEnqueue(() =>
+                {
+                    if (_shutdownResourcesDisposed) return;
+                    RenderWifiSessionSnapshot(updated);
+                });
             }
             catch { }
         }
@@ -10539,7 +10606,7 @@ namespace IslandOS.UI
                 if (WifiSessionDurationText != null) WifiSessionDurationText.Text = "";
                 if (WifiSessionTotalText != null) WifiSessionTotalText.Text = "0 B";
                 if (WifiSessionBreakdownText != null) WifiSessionBreakdownText.Text = "Connect to Wi-Fi to start tracking your session";
-                _wifiSessionApps.Clear();
+                WifiSessionFormatter.SyncAppsCollection(_wifiSessionApps, null);
                 if (WifiSessionAppsEmptyText != null)
                 {
                     WifiSessionAppsEmptyText.Text = "No Wi-Fi session recorded yet.";
@@ -10559,14 +10626,7 @@ namespace IslandOS.UI
                 WifiSessionBreakdownText.Text = $"↓ {WifiSessionFormatter.FormatBytes(rec.BytesReceived)}  •  ↑ {WifiSessionFormatter.FormatBytes(rec.BytesSent)}";
             }
 
-            _wifiSessionApps.Clear();
-            if (rec.TopApps != null)
-            {
-                foreach (var app in rec.TopApps)
-                {
-                    _wifiSessionApps.Add(app);
-                }
-            }
+            WifiSessionFormatter.SyncAppsCollection(_wifiSessionApps, rec.TopApps);
 
             if (WifiSessionAppsEmptyText != null)
             {
@@ -10578,7 +10638,7 @@ namespace IslandOS.UI
             }
         }
 
-        private void SetDataGuardSubView(bool showWifiUsage)
+        private void SetDataGuardSubView(bool showWifiUsage, bool triggerSample = true)
         {
             _isDataGuardWifiView = showWifiUsage;
 
@@ -10593,7 +10653,7 @@ namespace IslandOS.UI
             if (DataGuardAppsViewBtn != null) DataGuardAppsViewBtn.IsChecked = !showWifiUsage;
             if (DataGuardUsageViewBtn != null) DataGuardUsageViewBtn.IsChecked = showWifiUsage;
 
-            if (showWifiUsage)
+            if (showWifiUsage && triggerSample)
             {
                 SampleAndRenderWifiSession(refreshApps: true);
             }
@@ -10614,7 +10674,7 @@ namespace IslandOS.UI
 
         private void SystemNetworkCard_Click(object sender, RoutedEventArgs e)
         {
-            SetDataGuardSubView(showWifiUsage: true);
+            SetDataGuardSubView(showWifiUsage: true, triggerSample: false);
             if (_isExpanded)
             {
                 SelectTabUI("DataGuard");

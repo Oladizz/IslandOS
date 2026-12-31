@@ -165,6 +165,69 @@ namespace IslandOS.UI
 
             return ranked;
         }
+
+        public static bool AppUsageEquals(WifiSessionAppUsage a, WifiSessionAppUsage b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            return string.Equals(a.AppName, b.AppName, StringComparison.Ordinal)
+                && a.BytesReceived == b.BytesReceived
+                && a.BytesSent == b.BytesSent
+                && Math.Abs(a.SharePercent - b.SharePercent) < 0.0001;
+        }
+
+        public static bool SyncAppsCollection(IList<WifiSessionAppUsage> target, IReadOnlyList<WifiSessionAppUsage> source)
+        {
+            if (target == null) return false;
+
+            int sourceCount = source?.Count ?? 0;
+            if (sourceCount == 0)
+            {
+                if (target.Count == 0) return false;
+                target.Clear();
+                return true;
+            }
+
+            if (target.Count == sourceCount)
+            {
+                bool allMatch = true;
+                for (int i = 0; i < sourceCount; i++)
+                {
+                    if (!AppUsageEquals(target[i], source[i]))
+                    {
+                        allMatch = false;
+                        break;
+                    }
+                }
+
+                if (allMatch) return false;
+            }
+
+            bool changed = false;
+            int sharedCount = Math.Min(target.Count, sourceCount);
+            for (int i = 0; i < sharedCount; i++)
+            {
+                if (!AppUsageEquals(target[i], source[i]))
+                {
+                    target[i] = source[i];
+                    changed = true;
+                }
+            }
+
+            for (int i = sharedCount; i < sourceCount; i++)
+            {
+                target.Add(source[i]);
+                changed = true;
+            }
+
+            for (int i = target.Count - 1; i >= sourceCount; i--)
+            {
+                target.RemoveAt(i);
+                changed = true;
+            }
+
+            return changed;
+        }
     }
 
     /// <summary>
