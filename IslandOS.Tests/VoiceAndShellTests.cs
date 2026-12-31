@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
@@ -331,6 +333,255 @@ namespace IslandOS.Tests
             int triggerIdx = xaml.IndexOf("x:Name=\"VoiceTriggerModeCombo\"", StringComparison.Ordinal);
             Assert.True(lolaTitleIdx > 0 && meterIdx > lolaTitleIdx && triggerIdx > meterIdx,
                 "VoiceLiveMeterBar must appear directly underneath the Lola header and above the trigger dropdown.");
+        }
+
+        private sealed class FakeTinyAsrNativeBridge : ITinyAsrNativeBridge
+        {
+            public int LoadCalls;
+            public int UnloadCalls;
+            public int DictationStartCalls;
+            public int TranscribeCalls;
+            public int DictationStartResult;
+            public int UnloadResult = 1;
+            public bool ThrowOnUnload;
+            public string LastError = "";
+            public Func<string, string, int> OnTranscribe;
+
+            public int LoadModels(string asrPath, string vadPath, uint threads)
+            {
+                Interlocked.Increment(ref LoadCalls);
+                return 0;
+            }
+
+            public int UnloadModels()
+            {
+                Interlocked.Increment(ref UnloadCalls);
+                if (ThrowOnUnload)
+                {
+                    throw new DllNotFoundException("islandos_core.dll unavailable");
+                }
+                return UnloadResult;
+            }
+
+            public int SetNoiseCancellation(int enabled) => 0;
+
+            public int DictationStart(string lang, int autoStopOnSilence)
+            {
+                Interlocked.Increment(ref DictationStartCalls);
+                return DictationStartResult;
+            }
+
+            public int DictationPoll(byte[] committedBuf, UIntPtr committedMax, byte[] partialBuf, UIntPtr partialMax, out int isActive, out int eouTriggered)
+            {
+                isActive = 0;
+                eouTriggered = 0;
+                return 0;
+            }
+
+            public int DictationStop(byte[] finalBuf, UIntPtr finalMax) => 0;
+
+            public int TranscribeRecordingToSrt(string srtPath, string lang)
+            {
+                Interlocked.Increment(ref TranscribeCalls);
+                return OnTranscribe != null ? OnTranscribe(srtPath, lang) : 0;
+            }
+
+            public string GetLastError() => LastError;
+        }
+
+        [Fact]
+        public async Task TinyAsrService_CaptionGeneration_BlocksUnloadWhileRunningAndUnloadsAfter180Seconds()
+        {
+            long clock = 10_000;
+            var transcribeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseTranscribe = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnTranscribe = (_, _) =>
+                {
+                    transcribeStarted.TrySetResult(true);
+                    releaseTranscribe.Task.GetAwaiter().GetResult();
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_CaptionTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            var captionTask = service.GenerateRecordingCaptionsAsync(Path.Combine(tempDir, "clip.mp4"));
+            await transcribeStarted.Task;
+
+            Assert.True(service.IsLoaded);
+            Assert.True(service.IsGeneratingCaptions);
+            Assert.False(service.IsIdlePastThreshold(clock + TinyAsrService.DefaultIdleUnloadMs));
+            Assert.False(service.TryUnloadModelsIfIdle());
+            Assert.Equal(0, bridge.UnloadCalls);
+
+            Interlocked.Exchange(ref clock, 50_000);
+            releaseTranscribe.TrySetResult(true);
+            var result = await captionTask;
+
+            Assert.True(result.Ok);
+            Assert.False(service.IsGeneratingCaptions);
+            Assert.Equal(50_000, service.LastActivityTick);
+            Assert.False(service.IsIdlePastThreshold(50_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+            Assert.True(service.IsIdlePastThreshold(50_000 + TinyAsrService.DefaultIdleUnloadMs));
+
+            Assert.True(service.TryUnloadModelsIfIdle());
+            Assert.False(service.IsLoaded);
+            Assert.Equal(0, service.LastActivityTick);
+            Assert.Equal(1, bridge.UnloadCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_DownloadViaEnsureModelsReady_LoadsOnceBlocksUnloadAndUnloadsAfter180Seconds()
+        {
+            long clock = 25_000;
+            bool downloaded = false;
+            var downloadStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseDownload = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge();
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_DownloadTest_" + Guid.NewGuid().ToString("N"));
+
+            try
+            {
+                using var service = new TinyAsrService(
+                    bridge,
+                    tickProvider: () => Interlocked.Read(ref clock),
+                    areModelsDownloaded: () => downloaded,
+                    modelsDirProvider: () => tempDir,
+                    downloadFileAsync: async (_, _, _, _, _, _) =>
+                    {
+                        downloadStarted.TrySetResult(true);
+                        await releaseDownload.Task;
+                        downloaded = true;
+                    });
+
+                var ensureTask = service.EnsureModelsReadyAsync();
+                await downloadStarted.Task;
+
+                Assert.False(service.TryUnloadModelsIfIdle());
+                Assert.False(service.IsIdlePastThreshold(clock + TinyAsrService.DefaultIdleUnloadMs));
+
+                Interlocked.Exchange(ref clock, 40_000);
+                releaseDownload.TrySetResult(true);
+                var result = await ensureTask;
+
+                Assert.True(result.Ok);
+                Assert.True(service.IsLoaded);
+                Assert.Equal(1, bridge.LoadCalls);
+                Assert.Equal(40_000, service.LastActivityTick);
+
+                Assert.False(service.IsIdlePastThreshold(40_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+                Assert.True(service.IsIdlePastThreshold(40_000 + TinyAsrService.DefaultIdleUnloadMs));
+                Assert.True(service.TryUnloadModelsIfIdle());
+                Assert.False(service.IsLoaded);
+                Assert.Equal(1, bridge.UnloadCalls);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task TinyAsrService_FailedDictationStart_RecordsActivityAndUnloadsAfter180Seconds()
+        {
+            long clock = 60_000;
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                DictationStartResult = -5,
+                LastError = "Microphone busy"
+            };
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_FailStartTest_" + Guid.NewGuid().ToString("N"));
+
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            var result = await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false);
+
+            Assert.False(result.Ok);
+            Assert.Equal("Microphone busy", result.Message);
+            Assert.False(service.IsListening);
+            Assert.True(service.IsLoaded);
+            Assert.Equal(60_000, service.LastActivityTick);
+
+            Assert.False(service.IsIdlePastThreshold(60_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+            Assert.True(service.IsIdlePastThreshold(60_000 + TinyAsrService.DefaultIdleUnloadMs));
+            Assert.True(service.TryUnloadModelsIfIdle());
+            Assert.False(service.IsLoaded);
+            Assert.Equal(1, bridge.UnloadCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_Dispose_UnloadsLoadedModelsSafelyAndIdempotently()
+        {
+            long clock = 100_000;
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_DisposeTest_" + Guid.NewGuid().ToString("N"));
+
+            // 1. Loaded models are unloaded once on Dispose and state is reset
+            var bridge = new FakeTinyAsrNativeBridge();
+            var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            var ready = await service.EnsureModelsReadyAsync();
+            Assert.True(ready.Ok);
+            Assert.True(service.IsLoaded);
+
+            service.Dispose();
+            Assert.False(service.IsLoaded);
+            Assert.Equal(0, service.LastActivityTick);
+            Assert.Equal(1, bridge.UnloadCalls);
+
+            // Second Dispose is a no-op
+            service.Dispose();
+            Assert.Equal(1, bridge.UnloadCalls);
+
+            // 2. Dispose stays exception-safe when native DLL is unavailable
+            var throwingBridge = new FakeTinyAsrNativeBridge { ThrowOnUnload = true };
+            var throwingService = new TinyAsrService(
+                throwingBridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            Assert.True((await throwingService.EnsureModelsReadyAsync()).Ok);
+            var ex = Record.Exception(() => throwingService.Dispose());
+            Assert.Null(ex);
+            Assert.False(throwingService.IsLoaded);
+            Assert.Equal(0, throwingService.LastActivityTick);
+            Assert.Equal(1, throwingBridge.UnloadCalls);
+
+            // 3. Unloaded service does not invoke native unload on Dispose
+            var idleBridge = new FakeTinyAsrNativeBridge();
+            var idleService = new TinyAsrService(
+                idleBridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+            idleService.Dispose();
+            Assert.Equal(0, idleBridge.UnloadCalls);
+        }
+
+        [Fact]
+        public void MainWindowCodeBehind_ChecksTinyAsrServiceActivityAndTouchesAllLoadPaths()
+        {
+            string codeBehind = File.ReadAllText(Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.Contains("_tinyAsrService.IsIdlePastThreshold(nowTick, TinyAsrService.DefaultIdleUnloadMs, _lastVoiceActiveTick)", codeBehind);
+            Assert.Contains("private void TouchVoiceModelActivity()", codeBehind);
+            Assert.Contains("_tinyAsrService?.TouchActivity();", codeBehind);
+            Assert.DoesNotContain("_lastVoiceActiveTick > 0 && (nowTick - _lastVoiceActiveTick) >= 180_000", codeBehind);
         }
     }
 }
