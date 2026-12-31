@@ -641,6 +641,158 @@ mod tests {
         );
     }
 
+    #[test]
+    fn convert_and_resample_decodes_int24_mono_and_stereo() {
+        // Signed 24-bit little-endian samples:
+        // +0x400000 (+4_194_304 -> +0.5), -0x400000 (-4_194_304 -> -0.5),
+        // +0x7FFFFF (~+1.0), -0x800000 (-1.0), 0 (0.0)
+        let mut raw_mono = Vec::new();
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0x40]); // +0.5
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0xC0]); // -0.5
+        raw_mono.extend_from_slice(&[0xFF, 0xFF, 0x7F]); // ~+1.0
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0x80]); // -1.0
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0x00]); // 0.0
+
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw_mono,
+            5,
+            1,
+            48_000,
+            MicSampleFormat::Int24,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 5);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] + 0.5).abs() < 1e-5);
+        assert!((out[2] - 1.0).abs() < 1e-5);
+        assert!((out[3] + 1.0).abs() < 1e-5);
+        assert_eq!(out[4], 0.0);
+
+        // Stereo Int24 downmix: L = +0.5, R = 0.0 -> mono = +0.25
+        let mut raw_stereo = Vec::new();
+        raw_stereo.extend_from_slice(&[0x00, 0x00, 0x40]); // L = +0.5
+        raw_stereo.extend_from_slice(&[0x00, 0x00, 0x00]); // R = 0.0
+        convert_and_resample_to_48k_mono(
+            &raw_stereo,
+            1,
+            2,
+            48_000,
+            MicSampleFormat::Int24,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn convert_and_resample_decodes_int32_mono_and_stereo() {
+        let mut raw_mono = Vec::new();
+        raw_mono.extend_from_slice(&1_073_741_824i32.to_le_bytes()); // +0.5
+        raw_mono.extend_from_slice(&(-1_073_741_824i32).to_le_bytes()); // -0.5
+        raw_mono.extend_from_slice(&i32::MAX.to_le_bytes()); // ~+1.0
+        raw_mono.extend_from_slice(&i32::MIN.to_le_bytes()); // -1.0
+        raw_mono.extend_from_slice(&0i32.to_le_bytes()); // 0.0
+
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw_mono,
+            5,
+            1,
+            48_000,
+            MicSampleFormat::Int32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 5);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] + 0.5).abs() < 1e-5);
+        assert!((out[2] - 1.0).abs() < 1e-5);
+        assert!((out[3] + 1.0).abs() < 1e-5);
+        assert_eq!(out[4], 0.0);
+
+        // Stereo Int32 downmix: L = +0.5, R = -0.5 -> mono = 0.0
+        let mut raw_stereo = Vec::new();
+        raw_stereo.extend_from_slice(&1_073_741_824i32.to_le_bytes());
+        raw_stereo.extend_from_slice(&(-1_073_741_824i32).to_le_bytes());
+        convert_and_resample_to_48k_mono(
+            &raw_stereo,
+            1,
+            2,
+            48_000,
+            MicSampleFormat::Int32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!(out[0].abs() < 1e-6);
+    }
+
+    #[test]
+    fn convert_and_resample_sanitizes_nan_inf_and_out_of_range_floats() {
+        let samples = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            2.5f32,
+            -3.5f32,
+            0.25f32,
+        ];
+        let mut raw = Vec::with_capacity(samples.len() * 4);
+        for s in samples {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw,
+            samples.len(),
+            1,
+            48_000,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+
+        assert_eq!(out, vec![0.0, 0.0, 0.0, 1.0, -1.0, 0.25]);
+        assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn audio_denoiser_clear_discards_pending_samples_and_resets_gate_state() {
+        let mut denoiser = AudioDenoiser::new();
+        let mut out = Vec::new();
+
+        // Feed a partial frame (< RNNOISE_FRAME_SIZE) so samples stay buffered in `pending`
+        let partial = vec![0.42f32; RNNOISE_FRAME_SIZE / 2];
+        denoiser.process_chunk(&partial, true, &mut out);
+        assert!(out.is_empty(), "Partial frame should remain buffered");
+
+        // Run silence frames (> VAD_HANGOVER_FRAMES) to drive gate_gain down toward noise floor
+        let silence = vec![0.0f32; RNNOISE_FRAME_SIZE * 35];
+        denoiser.process_chunk(&silence, true, &mut out);
+        assert!(denoiser.gate_gain < 1.0);
+
+        // Buffer another partial frame, then clear()
+        denoiser.process_chunk(&partial, true, &mut out);
+        denoiser.clear();
+
+        assert!(denoiser.pending.is_empty());
+        assert_eq!(denoiser.hangover_frames, 0);
+        assert_eq!(denoiser.gate_gain, 1.0);
+
+        // Bypass pass after clear() must only emit new input, not previously buffered samples
+        out.clear();
+        let fresh = vec![0.1, -0.2, 0.3];
+        denoiser.process_chunk(&fresh, false, &mut out);
+        assert_eq!(out, fresh);
+    }
+
     fn rms(samples: &[f32]) -> f32 {
         let sum: f32 = samples.iter().map(|s| s * s).sum();
         (sum / samples.len().max(1) as f32).sqrt()

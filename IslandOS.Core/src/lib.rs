@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod ffi;
+pub mod recorder_core;
 pub mod recorder_dsp;
 pub mod tinyasr_bridge;
 

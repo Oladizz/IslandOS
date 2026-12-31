@@ -1,9 +1,8 @@
-use std::collections::VecDeque;
 use std::ffi::{c_char, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -46,6 +45,11 @@ use crate::ffi::{
     catch_unwind_ffi, copy_c_utf8_to_buf, copy_to_raw_buf_checked, lock_or_recover,
     slice_from_raw_parts_checked,
 };
+pub(crate) use crate::recorder_core::{reset_live_mic_level, update_live_mic_level};
+use crate::recorder_core::{
+    get_live_mic_level, get_mic_test_peak, set_mic_test_peak, AudioFrameScheduler,
+    AudioWorkersGuard, RecorderManager, RecorderShared, MAX_AUDIO_QUEUE_SAMPLES,
+};
 use crate::recorder_dsp::{
     convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
     select_capture_action, AudioDenoiser, MicSampleFormat, RecordingClock, WindowCaptureAction,
@@ -55,73 +59,24 @@ use crate::recorder_dsp::{
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 2;
-const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2; // 1 second cap
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const WASAPI_RECONNECT_INITIAL_MS: u64 = 100;
 const WASAPI_RECONNECT_MAX_MS: u64 = 2_000;
 
-struct RecorderShared {
-    stop_requested: AtomicBool,
-    is_recording: AtomicBool,
-    is_paused: AtomicBool,
-    mic_enabled: AtomicBool,
-    system_audio_enabled: AtomicBool,
-    noise_cancellation_enabled: AtomicBool,
-    captions_enabled: AtomicBool,
-    elapsed_ms: AtomicU64,
-    sys_audio_queue: Mutex<VecDeque<i16>>,
-    mic_audio_queue: Mutex<VecDeque<f32>>,
-}
-
-struct ActiveRecorder {
-    shared: Arc<RecorderShared>,
-    worker: Option<JoinHandle<()>>,
-}
-
 lazy_static::lazy_static! {
-    static ref ACTIVE_RECORDER: Mutex<Option<ActiveRecorder>> = Mutex::new(None);
-    static ref LAST_ERROR: Mutex<String> = Mutex::new(String::new());
-}
-
-static MIC_LIVE_LEVEL_MILLI: AtomicU32 = AtomicU32::new(0);
-static MIC_TEST_PEAK_MILLI: AtomicU32 = AtomicU32::new(0);
-
-pub(crate) fn update_live_mic_level(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let mut sum_sq = 0.0f64;
-    let mut peak = 0.0f32;
-    for &s in samples {
-        let a = s.abs();
-        if a > peak {
-            peak = a;
-        }
-        sum_sq += (s as f64) * (s as f64);
-    }
-    let rms = (sum_sq / (samples.len() as f64)).sqrt() as f32;
-    // Perceptual boost so normal conversational speech (RMS ~0.03..0.20) drives 0.25..0.95 smoothly
-    let level = (rms * 4.5).max(peak * 1.1).clamp(0.0, 1.0);
-    let milli = (level * 1000.0).round() as u32;
-    MIC_LIVE_LEVEL_MILLI.store(milli, Ordering::Relaxed);
-    level
-}
-
-pub(crate) fn reset_live_mic_level() {
-    MIC_LIVE_LEVEL_MILLI.store(0, Ordering::Relaxed);
+    static ref RECORDER_MANAGER: RecorderManager = RecorderManager::new();
 }
 
 fn set_last_error(msg: impl Into<String>) {
-    let mut guard = lock_or_recover(&LAST_ERROR);
-    *guard = msg.into();
+    RECORDER_MANAGER.set_last_error(msg);
 }
 
 fn set_last_error_str(msg: String) {
-    set_last_error(msg);
+    RECORDER_MANAGER.set_last_error(msg);
 }
 
 fn clear_last_error() {
-    set_last_error(String::new());
+    RECORDER_MANAGER.clear_last_error();
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -894,16 +849,19 @@ fn run_recording_session(
 
             let sys_thread = spawn_system_audio_thread(Arc::clone(&shared));
             let mic_thread = spawn_mic_audio_thread(Arc::clone(&shared));
+            let mut audio_workers =
+                AudioWorkersGuard::new(Arc::clone(&shared), vec![sys_thread, mic_thread]);
 
             let frame_interval = Duration::from_nanos(1_000_000_000 / (fps as u64));
-            let min_audio_frames_per_tick = (RECORDER_SAMPLE_RATE / fps).max(1) as usize;
+            let mut audio_scheduler = AudioFrameScheduler::new(RECORDER_SAMPLE_RATE, fps);
+            let initial_audio_frames = (RECORDER_SAMPLE_RATE / fps).max(1) as usize;
             let max_audio_frames_per_tick = RECORDER_SAMPLE_RATE as usize;
             let frame_byte_len = (width as usize) * (height as usize) * 4;
 
             let mut clock = RecordingClock::new(fps);
-            let mut sys_buf = Vec::with_capacity(min_audio_frames_per_tick * 2);
-            let mut mic_buf = Vec::with_capacity(min_audio_frames_per_tick);
-            let mut mixed_buf = Vec::with_capacity(min_audio_frames_per_tick * 2);
+            let mut sys_buf = Vec::with_capacity(initial_audio_frames * 2);
+            let mut mic_buf = Vec::with_capacity(initial_audio_frames);
+            let mut mixed_buf = Vec::with_capacity(initial_audio_frames * 2);
             let mut has_previous_window_frame = false;
 
             let session_start = Instant::now();
@@ -1032,9 +990,10 @@ fn run_recording_session(
                     .store(active_elapsed_ms, Ordering::Release);
 
                 // Drain and mix matching audio slice aligned to active elapsed time
+                let scheduled_audio_frames = audio_scheduler.next_tick_frames();
                 let audio_frames_to_write = clock.audio_frames_for_tick(
                     RECORDER_SAMPLE_RATE,
-                    min_audio_frames_per_tick,
+                    scheduled_audio_frames,
                     max_audio_frames_per_tick,
                 );
 
@@ -1090,9 +1049,7 @@ fn run_recording_session(
             let _ = DeleteDC(mem_dc);
             let _ = ReleaseDC(HWND(0), screen_dc);
 
-            shared.stop_requested.store(true, Ordering::Release);
-            let _ = sys_thread.join();
-            let _ = mic_thread.join();
+            audio_workers.stop_and_join();
         }
 
         unsafe {
@@ -1151,85 +1108,33 @@ pub extern "C" fn islandos_recorder_start(
             }
         };
 
-        let mut guard = lock_or_recover(&ACTIVE_RECORDER);
-
-        if let Some(ref existing) = *guard {
-            if existing.shared.is_recording.load(Ordering::Acquire) {
-                set_last_error("A recording is already active.");
-                return -4;
-            }
-        }
-
-        if let Some(mut stale) = guard.take() {
-            stale.shared.stop_requested.store(true, Ordering::Release);
-            if let Some(handle) = stale.worker.take() {
-                let _ = handle.join();
-            }
-        }
-
-        crate::tinyasr_bridge::clear_recording_caption_audio();
-
         let safe_fps = fps.clamp(15, 60);
-        let shared = Arc::new(RecorderShared {
-            stop_requested: AtomicBool::new(false),
-            is_recording: AtomicBool::new(true),
-            is_paused: AtomicBool::new(false),
-            mic_enabled: AtomicBool::new(mic_enabled != 0),
-            system_audio_enabled: AtomicBool::new(sys_audio_enabled != 0),
-            noise_cancellation_enabled: AtomicBool::new(nc_enabled != 0),
-            captions_enabled: AtomicBool::new(false),
-            elapsed_ms: AtomicU64::new(0),
-            sys_audio_queue: Mutex::new(VecDeque::new()),
-            mic_audio_queue: Mutex::new(VecDeque::new()),
-        });
-
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::spawn(move || {
-            let flag_shared = Arc::clone(&worker_shared);
-            catch_unwind_ffi((), Some(set_last_error_str), || {
-                if let Err(err) = run_recording_session(
-                    worker_shared,
-                    output_path,
-                    target_hwnd,
-                    safe_fps,
-                    ready_tx,
-                ) {
-                    set_last_error(err);
-                }
-            });
-            flag_shared.is_recording.store(false, Ordering::Release);
-        });
-
-        match ready_rx.recv_timeout(STARTUP_READY_TIMEOUT) {
-            Ok(Ok(())) => {
-                *guard = Some(ActiveRecorder {
-                    shared,
-                    worker: Some(worker),
-                });
-                0
-            }
-            Ok(Err(err)) => {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
-                set_last_error(err);
-                -5
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
-                set_last_error("Recorder startup timed out.");
-                -6
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
-                let is_empty = lock_or_recover(&LAST_ERROR).is_empty();
-                if is_empty {
-                    set_last_error("Recorder worker exited unexpectedly during startup.");
-                }
-                -7
-            }
+        match RECORDER_MANAGER.start_session(
+            mic_enabled != 0,
+            sys_audio_enabled != 0,
+            nc_enabled != 0,
+            STARTUP_READY_TIMEOUT,
+            move |worker_shared, ready_tx| {
+                crate::tinyasr_bridge::clear_recording_caption_audio();
+                thread::spawn(move || {
+                    let flag_shared = Arc::clone(&worker_shared);
+                    catch_unwind_ffi((), Some(set_last_error_str), || {
+                        if let Err(err) = run_recording_session(
+                            worker_shared,
+                            output_path,
+                            target_hwnd,
+                            safe_fps,
+                            ready_tx,
+                        ) {
+                            set_last_error(err);
+                        }
+                    });
+                    flag_shared.is_recording.store(false, Ordering::Release);
+                })
+            },
+        ) {
+            Ok(()) => 0,
+            Err(err) => err.ffi_code(),
         }
     })
 }
@@ -1237,33 +1142,18 @@ pub extern "C" fn islandos_recorder_start(
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_captions(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .captions_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_captions(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_stop() -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let active = {
-            let mut guard = lock_or_recover(&ACTIVE_RECORDER);
-            guard.take()
-        };
-
-        if let Some(mut rec) = active {
-            rec.shared.stop_requested.store(true, Ordering::Release);
-            if let Some(handle) = rec.worker.take() {
-                let _ = handle.join();
-            }
-            return 0;
-        }
-
+        RECORDER_MANAGER.stop_session();
         0
     })
 }
@@ -1271,80 +1161,62 @@ pub extern "C" fn islandos_recorder_stop() -> i32 {
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_paused(paused: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared.is_paused.store(paused != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_paused(paused != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_mic(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .mic_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_mic(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_system_audio(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .system_audio_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_system_audio(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_noise_cancellation(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .noise_cancellation_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_noise_cancellation(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_get_elapsed_ms() -> u64 {
     catch_unwind_ffi(0, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            return rec.shared.elapsed_ms.load(Ordering::Acquire);
-        }
-        0
+        RECORDER_MANAGER.elapsed_ms()
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_is_recording() -> i32 {
     catch_unwind_ffi(0, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            return if rec.shared.is_recording.load(Ordering::Acquire) {
-                1
-            } else {
-                0
-            };
+        if RECORDER_MANAGER.is_recording() {
+            1
+        } else {
+            0
         }
-        0
     })
 }
 
@@ -1352,8 +1224,8 @@ pub extern "C" fn islandos_recorder_is_recording() -> i32 {
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_recorder_get_last_error(buf: *mut u8, max_len: usize) -> usize {
     catch_unwind_ffi(0, None, || {
-        let guard = lock_or_recover(&LAST_ERROR);
-        unsafe { copy_c_utf8_to_buf(&guard, buf, max_len) }
+        let err = RECORDER_MANAGER.last_error();
+        unsafe { copy_c_utf8_to_buf(&err, buf, max_len) }
     })
 }
 
@@ -1385,7 +1257,7 @@ pub extern "C" fn islandos_recorder_test_mic(
 
         let dur_ms = duration_ms.clamp(1000, 8000);
         let use_nc = nc_enabled != 0;
-        MIC_TEST_PEAK_MILLI.store(0, Ordering::Relaxed);
+        set_mic_test_peak(0.0);
         reset_live_mic_level();
 
         let result = (|| -> Result<(), String> {
@@ -1463,10 +1335,7 @@ pub extern "C" fn islandos_recorder_test_mic(
                 }
 
                 let _ = mic.audio_client.Stop();
-                MIC_TEST_PEAK_MILLI.store(
-                    (max_level.clamp(0.0, 1.0) * 1000.0).round() as u32,
-                    Ordering::Relaxed,
-                );
+                set_mic_test_peak(max_level);
                 Ok::<Vec<f32>, String>(recorded)
             };
 
@@ -1497,14 +1366,10 @@ pub extern "C" fn islandos_recorder_test_mic(
 
 #[no_mangle]
 pub extern "C" fn islandos_get_live_mic_level() -> f32 {
-    catch_unwind_ffi(0.0, Some(set_last_error_str), || {
-        (MIC_LIVE_LEVEL_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
-    })
+    catch_unwind_ffi(0.0, Some(set_last_error_str), get_live_mic_level)
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_get_last_test_peak() -> f32 {
-    catch_unwind_ffi(0.0, Some(set_last_error_str), || {
-        (MIC_TEST_PEAK_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
-    })
+    catch_unwind_ffi(0.0, Some(set_last_error_str), get_mic_test_peak)
 }
