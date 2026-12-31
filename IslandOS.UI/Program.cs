@@ -10,11 +10,44 @@ namespace IslandOS.UI
 {
     public static class Program
     {
+        private static Mutex _singleInstanceMutex;
         internal static bool IsAutoStartupLaunch { get; private set; }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
+
+        private static bool TryAcquireSingleInstanceLock()
+        {
+            const string mutexName = @"Local\IslandOS_SingleInstance_Mutex_v1";
+            try
+            {
+                _singleInstanceMutex = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
+                if (createdNew)
+                {
+                    return true;
+                }
+
+                try
+                {
+                    return _singleInstanceMutex.WaitOne(0, exitContext: false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    // Previous instance exited abnormally; we now own the mutex.
+                    return true;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Another instance at a different elevation owns the mutex.
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
 
         [STAThread]
         static void Main(string[] args)
@@ -64,11 +97,7 @@ namespace IslandOS.UI
                 return;
             }
 
-            using var singleInstanceMutex = new Mutex(
-                initiallyOwned: true,
-                name: @"Local\IslandOS_SingleInstance_Mutex_v1",
-                out bool createdNew);
-            if (!createdNew)
+            if (!TryAcquireSingleInstanceLock())
             {
                 return;
             }
@@ -91,7 +120,7 @@ namespace IslandOS.UI
                 });
 
                 WinRT.ComWrappersSupport.InitializeComWrappers();
-                
+
                 Application.Start((p) =>
                 {
                     var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
@@ -110,6 +139,11 @@ namespace IslandOS.UI
                 catch { }
 
                 MessageBox(IntPtr.Zero, $"IslandOS encountered an error:\n\n{ex.Message}\n\nFull log saved to:\n{logFile}", "IslandOS Error", 0x10);
+            }
+            finally
+            {
+                try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+                GC.KeepAlive(_singleInstanceMutex);
             }
         }
     }

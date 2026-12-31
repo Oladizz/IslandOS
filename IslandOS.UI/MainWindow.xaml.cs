@@ -267,6 +267,8 @@ namespace IslandOS.UI
         private bool _isVoiceListeningActive = false;
         private bool _voiceNoiseCancellationEnabled = true;
         private long _moreTabsFlyoutClosedTick = 0;
+        private bool _moreTabsOpenedByHover = false;
+        private long _moreTabsOutsideStartTick = 0;
         private bool _isMicTestRecording = false;
         private DateTime _micTestDeadlineUtc = DateTime.MinValue;
         private double _micWavePhase = 0.0;
@@ -2077,69 +2079,160 @@ namespace IslandOS.UI
             }
         }
 
+        private bool IsCursorOverMoreTabsOrFlyout(POINT pt)
+        {
+            if (MoreTabsButton == null || _hwnd == IntPtr.Zero) return false;
+            try
+            {
+                double scale = _dpiScale > 0 ? _dpiScale : 1.0;
+                var ptDip = MoreTabsButton.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+                int btnLeft = _windowX + (int)Math.Round(ptDip.X * scale) - 10;
+                int btnTop = _windowY + (int)Math.Round(ptDip.Y * scale) - 10;
+                int btnRight = btnLeft + (int)Math.Round(MoreTabsButton.ActualWidth * scale) + 20;
+                int btnBottom = btnTop + (int)Math.Round(MoreTabsButton.ActualHeight * scale) + 20;
+
+                if (pt.X >= btnLeft && pt.X <= btnRight && pt.Y >= btnTop && pt.Y <= btnBottom)
+                {
+                    return true;
+                }
+
+                // Check actual open popup bounds if available
+                var xamlRoot = this.Content?.XamlRoot;
+                if (xamlRoot != null)
+                {
+                    var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
+                    for (int i = 0; i < popups.Count; i++)
+                    {
+                        if (popups[i]?.Child is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
+                        {
+                            var popOrigin = fe.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+                            int pad = (int)Math.Round(12 * scale);
+                            int pLeft = _windowX + (int)Math.Round(popOrigin.X * scale) - pad;
+                            int pTop = _windowY + (int)Math.Round(popOrigin.Y * scale) - pad;
+                            int pRight = pLeft + (int)Math.Round(fe.ActualWidth * scale) + pad * 2;
+                            int pBottom = pTop + (int)Math.Round(fe.ActualHeight * scale) + pad * 2;
+                            if (pt.X >= pLeft && pt.X <= pRight && pt.Y >= pTop && pt.Y <= pBottom)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                // Fallback bridge directly below MoreTabsButton
+                int menuLeft = btnRight - (int)Math.Round(185 * scale);
+                int menuRight = btnRight + (int)Math.Round(12 * scale);
+                int menuTop = btnTop;
+                int menuBottom = btnBottom + (int)Math.Round(210 * scale);
+                return pt.X >= menuLeft && pt.X <= menuRight && pt.Y >= menuTop && pt.Y <= menuBottom;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool IsTextInputFocusedInsideRoot()
+        {
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot;
+                if (xamlRoot == null) return false;
+                var focused = FocusManager.GetFocusedElement(xamlRoot);
+                return focused is TextBox || focused is PasswordBox || focused is ComboBox;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void AnimTimer_Tick(object sender, object e)
         {
-            // Lightweight cursor hit-testing only while expanded
-            if (_isExpanded && !_isDraggingFromShelf && !_isDraggingWindow && _hwnd != IntPtr.Zero && !HasOpenPopups() && GetCursorPos(out POINT pt))
+            if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || _hwnd == IntPtr.Zero) return;
+            if (!GetCursorPos(out POINT pt)) return;
+
+            long now = Environment.TickCount64;
+
+            // Auto-close hover-opened More Modules flyout when the cursor leaves both the button and the menu
+            if (MoreTabsFlyout != null && MoreTabsFlyout.IsOpen && _moreTabsOpenedByHover)
             {
-                int margin = 16;
-                bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
-                                pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
-
-                long now = Environment.TickCount64;
-                bool isIslandForeground = GetForegroundWindow() == _hwnd;
-                bool hasFocusInsideRoot = isIslandForeground && HasFocusInsideRoot();
-
-                // Allow Escape dismissal of hover-expanded content without moving the pointer (SC 1.4.13)
-                bool escapeDown = (GetAsyncKeyState(0x1B) & 0x8000) != 0;
-                if (_focusCoordinator.ActivationSource == IslandActivationSource.PointerHover &&
-                    !isIslandForeground &&
-                    escapeDown &&
-                    !_wasEscapePressedOutside)
+                if (IsCursorOverMoreTabsOrFlyout(pt))
                 {
-                    _wasEscapePressedOutside = true;
-                    CollapseIsland(restorePreviousFocus: false);
-                    return;
+                    _moreTabsOutsideStartTick = 0;
                 }
-                _wasEscapePressedOutside = escapeDown;
-
-                bool skipAutoCollapse = _focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(
-                    _expandOnClick,
-                    isIslandForeground,
-                    hasFocusInsideRoot);
-
-                if (!skipAutoCollapse)
+                else if (_moreTabsOutsideStartTick == 0)
                 {
-                    if (isInside)
-                    {
-                        _cursorOutsideStartTick = 0;
-                    }
-                    else if (now - _lastExpandTick > 300)
-                    {
-                        if (_cursorOutsideStartTick == 0)
-                        {
-                            _cursorOutsideStartTick = now;
-                        }
-                        else if (now - _cursorOutsideStartTick > 200)
-                        {
-                            _cursorOutsideStartTick = 0;
-                            CollapseIsland(restorePreviousFocus: false);
-                        }
-                    }
+                    _moreTabsOutsideStartTick = now;
                 }
-                else
+                else if (now - _moreTabsOutsideStartTick > 220)
+                {
+                    _moreTabsOutsideStartTick = 0;
+                    _moreTabsOpenedByHover = false;
+                    try { MoreTabsFlyout.Hide(); } catch { }
+                }
+            }
+
+            if (HasOpenPopups()) return;
+
+            int margin = 16;
+            bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
+                            pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
+
+            bool isIslandForeground = GetForegroundWindow() == _hwnd;
+            bool hasFocusInsideRoot = isIslandForeground && HasFocusInsideRoot();
+
+            // Allow Escape dismissal of hover-expanded content without moving the pointer (SC 1.4.13)
+            bool escapeDown = (GetAsyncKeyState(0x1B) & 0x8000) != 0;
+            if (_focusCoordinator.ActivationSource == IslandActivationSource.PointerHover &&
+                !isIslandForeground &&
+                escapeDown &&
+                !_wasEscapePressedOutside)
+            {
+                _wasEscapePressedOutside = true;
+                CollapseIsland(restorePreviousFocus: false);
+                return;
+            }
+            _wasEscapePressedOutside = escapeDown;
+
+            // Clicking outside always collapses the expanded island, even if foreground focus stayed inside
+            bool mouseDown = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
+            if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 280))
+            {
+                _wasMousePressedOutside = mouseDown;
+                CollapseIsland(restorePreviousFocus: false);
+                return;
+            }
+            _wasMousePressedOutside = mouseDown;
+
+            bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
+            bool skipAutoCollapse = _focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(
+                _expandOnClick,
+                isIslandForeground,
+                textFocused);
+
+            if (!skipAutoCollapse)
+            {
+                if (isInside)
                 {
                     _cursorOutsideStartTick = 0;
-                    if (_expandOnClick)
+                }
+                else if (now - _lastExpandTick > 300)
+                {
+                    if (_cursorOutsideStartTick == 0)
                     {
-                        bool mouseDown = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
-                        if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 280))
-                        {
-                            CollapseIsland(restorePreviousFocus: false);
-                        }
-                        _wasMousePressedOutside = mouseDown;
+                        _cursorOutsideStartTick = now;
+                    }
+                    else if (now - _cursorOutsideStartTick > 200)
+                    {
+                        _cursorOutsideStartTick = 0;
+                        CollapseIsland(restorePreviousFocus: false);
                     }
                 }
+            }
+            else
+            {
+                _cursorOutsideStartTick = 0;
             }
         }
 
@@ -9472,6 +9565,8 @@ namespace IslandOS.UI
             if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
             try
             {
+                _moreTabsOpenedByHover = true;
+                _moreTabsOutsideStartTick = 0;
                 MoreTabsFlyout.ShowAt(MoreTabsButton, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
                 {
                     Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight
@@ -9482,6 +9577,8 @@ namespace IslandOS.UI
 
         private void MoreTabsFlyout_Closed(object sender, object e)
         {
+            _moreTabsOpenedByHover = false;
+            _moreTabsOutsideStartTick = 0;
             _moreTabsFlyoutClosedTick = Environment.TickCount64;
         }
 
