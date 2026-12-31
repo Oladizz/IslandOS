@@ -236,6 +236,7 @@ namespace IslandOS.UI
         private List<DataGuardAppEntry> _dataGuardAllApps = new();
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
         private bool _isUpdatingDataGuardToggle = false;
+        private bool _dataGuardSettingsModifiedByUser = false;
 
         // Wi-Fi Session Data Usage State
         private readonly WifiSessionTracker _wifiSessionTracker = new WifiSessionTracker();
@@ -669,7 +670,7 @@ namespace IslandOS.UI
                 InitializeAppUpdater();
                 SetupMediaSync();
                 SetupClipboardManager();
-                await InitializeDataGuardAsync();
+                InitializeDataGuard();
                 SyncActiveTimers();
 
                 // Wave 2: stagger secondary hydration & WinRT/COM brokers after boot spikes clear
@@ -719,7 +720,8 @@ namespace IslandOS.UI
                     LoadShelfAsync(),
                     LoadCalendarDataAsync(),
                     LoadMediaHistoryAsync(),
-                    LoadWifiSessionAsync());
+                    LoadWifiSessionAsync(),
+                    LoadDataGuardSettingsAsync());
             }
             catch { }
         }
@@ -8703,17 +8705,12 @@ namespace IslandOS.UI
         // ====================================================================
         // 11. DATA GUARD MODULE (SIMPLE APP ALLOWLIST FIREWALL)
         // ====================================================================
-        private async Task InitializeDataGuardAsync()
+        private void InitializeDataGuard()
         {
             try
             {
                 string storePath = Path.Combine(_appDataDir, "dataguard.json");
-                var store = new DataGuardStore(storePath);
-                var loaded = await Task.Run(() => store.Load()) ?? new DataGuardSettings();
-                loaded.AllowedApps ??= new List<DataGuardSavedApp>();
-
-                _dataGuardStore = store;
-                _dataGuardSettings = loaded;
+                _dataGuardStore = new DataGuardStore(storePath, _jsonStore);
                 _dataGuardController = new DataGuardController();
                 _dataGuardController.StatusChanged += OnDataGuardStatusChanged;
 
@@ -8722,8 +8719,43 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
-                App.WriteCrashLog("InitializeDataGuardAsync failed", ex);
+                App.WriteCrashLog("InitializeDataGuard failed", ex);
             }
+        }
+
+        private async Task LoadDataGuardSettingsAsync()
+        {
+            DataGuardSettings loaded = null;
+            try
+            {
+                var store = _dataGuardStore;
+                if (store == null) return;
+                loaded = await store.LoadAsync();
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("LoadDataGuardSettingsAsync failed", ex);
+                return;
+            }
+
+            loaded ??= new DataGuardSettings();
+            loaded.AllowedApps ??= new List<DataGuardSavedApp>();
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_dataGuardSettingsModifiedByUser) return;
+
+                _dataGuardSettings = loaded;
+                if (_dataGuardController != null)
+                {
+                    UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                }
+
+                if (_isExpanded && _activeTab == "DataGuard")
+                {
+                    _ = RefreshDataGuardAppsAsync();
+                }
+            });
         }
 
         private void OnDataGuardStatusChanged(DataGuardStatus status)
@@ -8739,10 +8771,11 @@ namespace IslandOS.UI
         {
             try
             {
+                _dataGuardSettingsModifiedByUser = true;
                 if (_dataGuardStore == null) return;
                 _dataGuardSettings ??= new DataGuardSettings();
                 _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
-                _dataGuardStore.Save(_dataGuardSettings);
+                _dataGuardStore.ScheduleSave(_dataGuardSettings);
             }
             catch { }
         }
