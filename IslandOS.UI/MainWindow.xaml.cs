@@ -266,6 +266,7 @@ namespace IslandOS.UI
         private EventHandler<object> _batteryStatusChangedHandler;
         private EventHandler<object> _batteryChargeChangedHandler;
         private Windows.Networking.Connectivity.NetworkStatusChangedEventHandler _networkStatusChangedHandler;
+        private readonly NetworkStatusDebouncer _wifiStatusDebouncer = new NetworkStatusDebouncer();
 
         // Reusable Status Brushes (avoid per-tick SolidColorBrush allocations)
         private readonly Dictionary<uint, SolidColorBrush> _brushCache = new Dictionary<uint, SolidColorBrush>();
@@ -275,7 +276,7 @@ namespace IslandOS.UI
         private bool _deferredStartupStarted = false;
         private bool _mediaHistoryUiDirty = false;
         private int _mediaHistoryRenderGeneration = 0;
-        private bool _isCollectingSystemMetrics = false;
+        private readonly SystemMetricsRefreshGate _systemMetricsRefreshGate = new SystemMetricsRefreshGate();
         private long _lastCollapsedTick = 0;
         private long _lastVoiceActiveTick = 0;
 
@@ -4752,6 +4753,7 @@ namespace IslandOS.UI
             }
             else if (tag == "System" && _isExpanded)
             {
+                _systemMetricsRefreshGate.AdvanceGeneration();
                 _metricsCollector.ResetSamples();
                 RefreshSystemMetricsUI();
                 SyncHardwareSlidersFromSystem();
@@ -5818,24 +5820,56 @@ namespace IslandOS.UI
 
         private void RefreshSystemMetricsUI()
         {
-            if (!IsSystemPanelVisible || _isCollectingSystemMetrics) return;
-            _isCollectingSystemMetrics = true;
+            if (_hardwareMonitorsDisposed || !IsSystemPanelVisible) return;
+            if (!_systemMetricsRefreshGate.TryBegin(out int generation)) return;
+
             _ = Task.Run(() =>
             {
+                SystemMetricsSnapshot snap = null;
                 try
                 {
-                    var snap = _metricsCollector.Collect();
-                    DispatcherQueue.TryEnqueue(() =>
+                    if (!_hardwareMonitorsDisposed)
                     {
-                        _isCollectingSystemMetrics = false;
-                        if (!IsSystemPanelVisible) return;
+                        snap = _metricsCollector.Collect();
+                    }
+                }
+                catch
+                {
+                    snap = null;
+                }
+
+                bool enqueued = false;
+                try
+                {
+                    enqueued = DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _systemMetricsRefreshGate.Complete();
+                        if (_hardwareMonitorsDisposed || !IsSystemPanelVisible)
+                        {
+                            return;
+                        }
+
+                        if (!_systemMetricsRefreshGate.ShouldApply(generation, _hardwareMonitorsDisposed, IsSystemPanelVisible))
+                        {
+                            // A ResetSamples() generation bump occurred while this collection was in-flight;
+                            // discard the stale snapshot and trigger a fresh single-flight sample.
+                            RefreshSystemMetricsUI();
+                            return;
+                        }
+
+                        if (snap == null) return;
                         ApplySystemMetricsSnapshot(snap, allowAlerts: true);
                         SampleAndRenderWifiSession(refreshApps: false);
                     });
                 }
                 catch
                 {
-                    DispatcherQueue.TryEnqueue(() => _isCollectingSystemMetrics = false);
+                    enqueued = false;
+                }
+
+                if (!enqueued)
+                {
+                    _systemMetricsRefreshGate.Complete();
                 }
             });
         }
@@ -6642,6 +6676,7 @@ namespace IslandOS.UI
 
             try
             {
+                _wifiStatusDebouncer.Dispose();
                 if (_networkStatusChangedHandler != null)
                 {
                     Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged -= _networkStatusChangedHandler;
@@ -7972,90 +8007,184 @@ namespace IslandOS.UI
         {
             try
             {
+                if (_hardwareMonitorsDisposed) return;
+
+                // 1. Run the initial baseline WinRT network probe off the UI thread BEFORE subscribing
+                // to NetworkStatusChanged so early network events cannot fire a false startup alert.
+                WifiConnectionSnapshot? baselineSnapshot = await Task.Run(() =>
+                {
+                    if (_hardwareMonitorsDisposed) return (WifiConnectionSnapshot?)null;
+                    try
+                    {
+                        return ProbeWifiConnectionStatus();
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                });
+
+                if (_hardwareMonitorsDisposed) return;
+
+                var baselineApplied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!DispatcherQueue.TryEnqueue(() =>
+                {
+                    try
+                    {
+                        if (!_hardwareMonitorsDisposed && baselineSnapshot.HasValue)
+                        {
+                            ApplyWifiConnectionSnapshot(baselineSnapshot.Value, allowAlert: false);
+                        }
+                        _wifiStatusDebouncer.MarkBaselineCompleted();
+                    }
+                    finally
+                    {
+                        baselineApplied.TrySetResult(true);
+                    }
+                }))
+                {
+                    return;
+                }
+
+                await baselineApplied.Task;
+                if (_hardwareMonitorsDisposed) return;
+
+                // 2. Subscribe to NetworkStatusChanged off the UI thread and debounce bursts onto Task.Run.
                 await Task.Run(() =>
                 {
                     if (_hardwareMonitorsDisposed) return;
                     try
                     {
-                        _ = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
                         _networkStatusChangedHandler = (s) =>
                         {
-                            DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: true));
+                            if (_hardwareMonitorsDisposed) return;
+                            ScheduleDebouncedWifiStatusProbe(allowAlert: true);
                         };
                         Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _networkStatusChangedHandler;
+                        if (_hardwareMonitorsDisposed && _networkStatusChangedHandler != null)
+                        {
+                            Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged -= _networkStatusChangedHandler;
+                            _networkStatusChangedHandler = null;
+                        }
                     }
                     catch { }
                 });
-                if (!_hardwareMonitorsDisposed)
-                {
-                    DispatcherQueue.TryEnqueue(() => CheckWifiConnectionStatus(allowAlert: false));
-                }
             }
             catch { }
         }
 
-        private void CheckWifiConnectionStatus(bool allowAlert)
+        private void ScheduleDebouncedWifiStatusProbe(bool allowAlert)
         {
+            if (_hardwareMonitorsDisposed) return;
+
+            _wifiStatusDebouncer.Schedule(
+                allowAlert,
+                probeOnBackground: (token) =>
+                {
+                    if (token.IsCancellationRequested || _hardwareMonitorsDisposed) return null;
+                    return ProbeWifiConnectionStatus();
+                },
+                onSnapshotReady: (snapshot, effectiveAllowAlert, sequence, token) =>
+                {
+                    if (token.IsCancellationRequested || _hardwareMonitorsDisposed || !_wifiStatusDebouncer.IsCurrent(sequence))
+                    {
+                        return;
+                    }
+
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_hardwareMonitorsDisposed || token.IsCancellationRequested || !_wifiStatusDebouncer.IsCurrent(sequence))
+                        {
+                            return;
+                        }
+
+                        ApplyWifiConnectionSnapshot(snapshot, allowAlert: effectiveAllowAlert);
+                    });
+                });
+        }
+
+        private static WifiConnectionSnapshot ProbeWifiConnectionStatus()
+        {
+            var internetProfile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+            bool wifiConnected = internetProfile != null &&
+                                 internetProfile.IsWlanConnectionProfile &&
+                                 internetProfile.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None;
+
+            string ssid = "";
+            if (wifiConnected && internetProfile != null)
+            {
+                if (internetProfile.WlanConnectionProfileDetails != null)
+                {
+                    ssid = internetProfile.WlanConnectionProfileDetails.GetConnectedSsid();
+                }
+                if (string.IsNullOrWhiteSpace(ssid))
+                {
+                    ssid = internetProfile.ProfileName ?? "Wi-Fi";
+                }
+            }
+
+            // Also detect Ethernet connect/disconnect via WinRT ConnectionProfiles (IANA type 6 = ethernetCsmacd)
+            bool ethConnected = false;
+            string ethName = "";
+            long ethSpeedMbps = 0;
+
+            var profiles = new List<Windows.Networking.Connectivity.ConnectionProfile>();
+            if (internetProfile != null) profiles.Add(internetProfile);
             try
             {
-                var internetProfile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
-                bool wifiConnected = internetProfile != null &&
-                                     internetProfile.IsWlanConnectionProfile &&
-                                     internetProfile.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None;
+                var allProfiles = Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles();
+                if (allProfiles != null) profiles.AddRange(allProfiles);
+            }
+            catch { }
 
-                string ssid = "";
-                if (wifiConnected && internetProfile != null)
+            foreach (var p in profiles)
+            {
+                if (p == null) continue;
+                if (p.GetNetworkConnectivityLevel() == Windows.Networking.Connectivity.NetworkConnectivityLevel.None)
+                    continue;
+
+                if (p.IsWlanConnectionProfile)
                 {
-                    if (internetProfile.WlanConnectionProfileDetails != null)
+                    if (!wifiConnected)
                     {
-                        ssid = internetProfile.WlanConnectionProfileDetails.GetConnectedSsid();
+                        wifiConnected = true;
+                        try { ssid = p.WlanConnectionProfileDetails?.GetConnectedSsid() ?? ""; } catch { }
+                        if (string.IsNullOrWhiteSpace(ssid)) ssid = p.ProfileName ?? "Wi-Fi";
                     }
-                    if (string.IsNullOrWhiteSpace(ssid))
-                    {
-                        ssid = internetProfile.ProfileName ?? "Wi-Fi";
-                    }
+                    continue;
                 }
 
-                // Also detect Ethernet connect/disconnect via WinRT ConnectionProfiles (IANA type 6 = ethernetCsmacd)
-                bool ethConnected = false;
-                string ethName = "";
-                long ethSpeedMbps = 0;
-
-                var profiles = new List<Windows.Networking.Connectivity.ConnectionProfile>();
-                if (internetProfile != null) profiles.Add(internetProfile);
-                try
+                if (!p.IsWwanConnectionProfile && p.NetworkAdapter != null && p.NetworkAdapter.IanaInterfaceType == 6)
                 {
-                    var allProfiles = Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles();
-                    if (allProfiles != null) profiles.AddRange(allProfiles);
+                    ethConnected = true;
+                    ethName = p.ProfileName ?? "Ethernet";
+                    ulong bps = p.NetworkAdapter.InboundMaxBitsPerSecond;
+                    ethSpeedMbps = bps > 0 ? (long)(bps / 1_000_000UL) : 0;
+                    break;
                 }
-                catch { }
+            }
 
-                foreach (var p in profiles)
-                {
-                    if (p == null) continue;
-                    if (p.GetNetworkConnectivityLevel() == Windows.Networking.Connectivity.NetworkConnectivityLevel.None)
-                        continue;
+            return new WifiConnectionSnapshot
+            {
+                IsWifiConnected = wifiConnected,
+                WifiSsid = ssid ?? "",
+                IsEthernetConnected = ethConnected,
+                EthernetName = ethName ?? "",
+                EthernetSpeedMbps = ethSpeedMbps
+            };
+        }
 
-                    if (p.IsWlanConnectionProfile)
-                    {
-                        if (!wifiConnected)
-                        {
-                            wifiConnected = true;
-                            try { ssid = p.WlanConnectionProfileDetails?.GetConnectedSsid() ?? ""; } catch { }
-                            if (string.IsNullOrWhiteSpace(ssid)) ssid = p.ProfileName ?? "Wi-Fi";
-                        }
-                        continue;
-                    }
+        private void ApplyWifiConnectionSnapshot(WifiConnectionSnapshot snapshot, bool allowAlert)
+        {
+            if (_hardwareMonitorsDisposed) return;
 
-                    if (!p.IsWwanConnectionProfile && p.NetworkAdapter != null && p.NetworkAdapter.IanaInterfaceType == 6)
-                    {
-                        ethConnected = true;
-                        ethName = p.ProfileName ?? "Ethernet";
-                        ulong bps = p.NetworkAdapter.InboundMaxBitsPerSecond;
-                        ethSpeedMbps = bps > 0 ? (long)(bps / 1_000_000UL) : 0;
-                        break;
-                    }
-                }
+            try
+            {
+                bool wifiConnected = snapshot.IsWifiConnected;
+                string ssid = snapshot.WifiSsid ?? "";
+                bool ethConnected = snapshot.IsEthernetConnected;
+                string ethName = snapshot.EthernetName ?? "";
+                long ethSpeedMbps = snapshot.EthernetSpeedMbps;
 
                 bool newlyWifiConnected = wifiConnected && (!_wasWifiConnected || (!string.IsNullOrWhiteSpace(ssid) && ssid != _lastWifiSsid));
                 bool newlyWifiDisconnected = !wifiConnected && _wasWifiConnected;
