@@ -117,7 +117,7 @@ namespace IslandOS.UI
     /// Coordinates the native Rust MP4/WASAPI/RNNoise screen recorder, window enumeration,
     /// and local user-scoped CLI command pipe (`IslandOS.exe --cmd "<command>"`).
     /// </summary>
-    public sealed class ScreenRecorderController : IDisposable
+    public sealed class ScreenRecorderController : IDisposable, IAsyncDisposable
     {
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -186,30 +186,56 @@ namespace IslandOS.UI
         private const int InitialPathBufferChars = 1024;
         private const int MaxPathBufferChars = 32768;
 
+        internal static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(6);
+
         private readonly object _lock = new object();
         private readonly Func<int> _isNativeRecording;
         private readonly Func<string> _getNativeLastError;
         private readonly Func<ulong> _getNativeElapsedMs;
+        private readonly Func<int> _nativeStop;
+        private readonly Func<string> _nativeGetLastError;
+        private readonly TimeSpan _stopTimeout;
         private CancellationTokenSource _pipeCts;
         private NamedPipeServerStream _pipeServer;
-        private bool _disposed;
+        private Task<(bool Ok, string OutputPath, string Error)> _inFlightStopTask;
+        private int _disposed;
 
         public ScreenRecorderController()
             : this(
                 () => NativeInterop.islandos_recorder_is_recording(),
                 () => NativeInterop.GetRecorderLastError(),
-                () => NativeInterop.islandos_recorder_get_elapsed_ms())
+                () => NativeInterop.islandos_recorder_get_elapsed_ms(),
+                NativeInterop.islandos_recorder_stop,
+                DefaultStopTimeout)
+        {
+        }
+
+        internal ScreenRecorderController(
+            Func<int> nativeStop,
+            Func<string> nativeGetLastError,
+            TimeSpan? stopTimeout = null)
+            : this(
+                () => NativeInterop.islandos_recorder_is_recording(),
+                nativeGetLastError,
+                () => NativeInterop.islandos_recorder_get_elapsed_ms(),
+                nativeStop,
+                stopTimeout)
         {
         }
 
         internal ScreenRecorderController(
             Func<int> isNativeRecording,
             Func<string> getNativeLastError,
-            Func<ulong> getNativeElapsedMs)
+            Func<ulong> getNativeElapsedMs,
+            Func<int> nativeStop = null,
+            TimeSpan? stopTimeout = null)
         {
             _isNativeRecording = isNativeRecording ?? (() => NativeInterop.islandos_recorder_is_recording());
             _getNativeLastError = getNativeLastError ?? (() => NativeInterop.GetRecorderLastError());
             _getNativeElapsedMs = getNativeElapsedMs ?? (() => NativeInterop.islandos_recorder_get_elapsed_ms());
+            _nativeStop = nativeStop ?? NativeInterop.islandos_recorder_stop;
+            _nativeGetLastError = _getNativeLastError;
+            _stopTimeout = stopTimeout ?? DefaultStopTimeout;
         }
 
         public RecorderStateSnapshot State { get; } = new RecorderStateSnapshot();
@@ -446,6 +472,11 @@ namespace IslandOS.UI
         {
             lock (_lock)
             {
+                if (_inFlightStopTask != null)
+                {
+                    return (false, "", "Stopping previous recording...");
+                }
+
                 if (State.IsRecording)
                 {
                     return (false, "", "A recording is already in progress.");
@@ -496,30 +527,109 @@ namespace IslandOS.UI
 
         public (bool Ok, string OutputPath, string Error) StopRecording()
         {
+            return StopRecordingAsync().GetAwaiter().GetResult();
+        }
+
+        public Task<(bool Ok, string OutputPath, string Error)> StopRecordingAsync(CancellationToken cancellationToken = default)
+        {
+            Task<(bool Ok, string OutputPath, string Error)> stopTask;
+
             lock (_lock)
             {
-                if (!State.IsRecording)
+                if (_inFlightStopTask != null)
                 {
-                    return (true, State.LastOutputPath, "");
+                    stopTask = _inFlightStopTask;
+                }
+                else if (!State.IsRecording)
+                {
+                    return Task.FromResult((true, State.LastOutputPath, ""));
+                }
+                else
+                {
+                    string outputPath = State.LastOutputPath;
+                    stopTask = StopRecordingCoreAsync(outputPath);
+                    if (!stopTask.IsCompleted)
+                    {
+                        _inFlightStopTask = stopTask;
+                    }
+                }
+            }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                return stopTask.WaitAsync(cancellationToken);
+            }
+
+            return stopTask;
+        }
+
+        private async Task<(bool Ok, string OutputPath, string Error)> StopRecordingCoreAsync(string outputPath)
+        {
+            try
+            {
+                Task<(int Rc, string Err)> nativeStopTask = Task.Run(() =>
+                {
+                    int rc = _nativeStop();
+                    string err = _nativeGetLastError();
+                    return (rc, err);
+                });
+
+                using var timeoutCts = new CancellationTokenSource(_stopTimeout);
+                Task delayTask = Task.Delay(_stopTimeout, timeoutCts.Token);
+                Task completed = await Task.WhenAny(nativeStopTask, delayTask).ConfigureAwait(false);
+
+                if (completed != nativeStopTask)
+                {
+                    _ = nativeStopTask.ContinueWith(
+                        static t => _ = t.Exception,
+                        TaskContinuationOptions.OnlyOnFaulted);
+
+                    const string timeoutError = "Timed out waiting for screen recorder to stop.";
+                    lock (_lock)
+                    {
+                        State.IsRecording = false;
+                        State.IsPaused = false;
+                        State.StatusMessage = timeoutError;
+                    }
+
+                    return (false, outputPath, timeoutError);
                 }
 
-                try
+                timeoutCts.Cancel();
+                var (rc, err) = await nativeStopTask.ConfigureAwait(false);
+                if (rc != 0 && string.IsNullOrWhiteSpace(err))
                 {
-                    NativeInterop.islandos_recorder_stop();
-                    string err = NativeInterop.GetRecorderLastError();
+                    err = $"Recorder failed to stop cleanly (code {rc}).";
+                }
+
+                bool ok = rc == 0 && string.IsNullOrWhiteSpace(err);
+                lock (_lock)
+                {
                     State.IsRecording = false;
                     State.IsPaused = false;
-                    State.StatusMessage = string.IsNullOrWhiteSpace(err)
-                        ? $"Saved: {Path.GetFileName(State.LastOutputPath)}"
+                    State.StatusMessage = ok
+                        ? $"Saved: {Path.GetFileName(outputPath)}"
                         : err;
-                    return (string.IsNullOrWhiteSpace(err), State.LastOutputPath, err);
                 }
-                catch (Exception ex)
+
+                return (ok, outputPath, err ?? "");
+            }
+            catch (Exception ex)
+            {
+                lock (_lock)
                 {
                     State.IsRecording = false;
                     State.IsPaused = false;
                     State.StatusMessage = $"Stop error: {ex.Message}";
-                    return (false, State.LastOutputPath, ex.Message);
+                }
+
+                return (false, outputPath, ex.Message);
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _inFlightStopTask = null;
                 }
             }
         }
@@ -719,7 +829,7 @@ namespace IslandOS.UI
             NamedPipeServerStream server;
             lock (_lock)
             {
-                if (_disposed || _pipeCts != null) return;
+                if (Volatile.Read(ref _disposed) != 0 || _pipeCts != null) return;
 
                 try
                 {
@@ -870,7 +980,7 @@ namespace IslandOS.UI
             }
         }
 
-        public void Dispose()
+        private bool ReleasePipeResourcesAndCheckRecording()
         {
             CancellationTokenSource pipeCts;
             NamedPipeServerStream pipeServer;
@@ -878,23 +988,48 @@ namespace IslandOS.UI
 
             lock (_lock)
             {
-                if (_disposed) return;
-                _disposed = true;
-
                 pipeCts = _pipeCts;
                 _pipeCts = null;
                 pipeServer = _pipeServer;
                 _pipeServer = null;
-                shouldStopRecording = State.IsRecording;
+                shouldStopRecording = State.IsRecording || _inFlightStopTask != null;
             }
 
             try { pipeCts?.Cancel(); } catch { }
             try { pipeServer?.Dispose(); } catch { }
             try { pipeCts?.Dispose(); } catch { }
 
+            return shouldStopRecording;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
             if (shouldStopRecording)
             {
-                StopRecording();
+                await StopRecordingAsync().ConfigureAwait(false);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
+            if (shouldStopRecording)
+            {
+                Task stopTask = StopRecordingAsync();
+                _ = stopTask.ContinueWith(
+                    static t => _ = t.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted);
             }
         }
     }

@@ -1477,3 +1477,104 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    lazy_static::lazy_static! {
+        static ref RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
+    }
+
+    fn make_test_shared() -> Arc<RecorderShared> {
+        Arc::new(RecorderShared {
+            stop_requested: AtomicBool::new(false),
+            is_recording: AtomicBool::new(true),
+            is_paused: AtomicBool::new(false),
+            mic_enabled: AtomicBool::new(false),
+            system_audio_enabled: AtomicBool::new(false),
+            noise_cancellation_enabled: AtomicBool::new(false),
+            captions_enabled: AtomicBool::new(false),
+            elapsed_ms: AtomicU64::new(0),
+            sys_audio_queue: Mutex::new(VecDeque::new()),
+            mic_audio_queue: Mutex::new(VecDeque::new()),
+        })
+    }
+
+    #[test]
+    fn stop_active_recorder_returns_timeout_error_when_worker_stalls() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_last_error();
+
+        let shared = make_test_shared();
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
+            // Simulate a stalled audio thread join or Media Foundation Finalize().
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            worker_shared.is_recording.store(false, Ordering::Release);
+        });
+
+        {
+            let mut active = lock_or_recover(&ACTIVE_RECORDER);
+            *active = Some(ActiveRecorder {
+                shared: Arc::clone(&shared),
+                worker: Some(worker),
+                done_rx: Some(done_rx),
+            });
+        }
+
+        let start = Instant::now();
+        let rc = stop_active_recorder_with_timeout(Duration::from_millis(80));
+        let elapsed = start.elapsed();
+        let _ = release_tx.try_send(());
+
+        assert_eq!(rc, STOP_TIMEOUT_ERROR_CODE);
+        assert!(shared.stop_requested.load(Ordering::Acquire));
+        assert!(!shared.is_recording.load(Ordering::Acquire));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "Expected stop to return near timeout bound, took {elapsed:?}"
+        );
+        let last_err = lock_or_recover(&LAST_ERROR).clone();
+        assert!(
+            last_err.to_lowercase().contains("timed out"),
+            "Expected timeout error message, got: {last_err}"
+        );
+    }
+
+    #[test]
+    fn islandos_recorder_stop_succeeds_promptly_when_worker_exits() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_last_error();
+
+        let shared = make_test_shared();
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
+            while !worker_shared.stop_requested.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            worker_shared.is_recording.store(false, Ordering::Release);
+        });
+
+        {
+            let mut active = lock_or_recover(&ACTIVE_RECORDER);
+            *active = Some(ActiveRecorder {
+                shared: Arc::clone(&shared),
+                worker: Some(worker),
+                done_rx: Some(done_rx),
+            });
+        }
+
+        let start = Instant::now();
+        let rc = islandos_recorder_stop();
+        assert_eq!(rc, 0);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(!shared.is_recording.load(Ordering::Acquire));
+        assert!(lock_or_recover(&LAST_ERROR).is_empty());
+    }
+}
