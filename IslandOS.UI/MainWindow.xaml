@@ -1071,22 +1071,38 @@
                                                 </Border>
                                             </Grid>
                                         </Button>
-                                        <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
-                                                                       Click="RemoveShelfItem_Click"
-                                                                       AccessibleName="{Binding RemoveAccessibleName}"
-                                                                       Glyph="&#xE711;"
-                                                                       GlyphSize="8"
-                                                                       GlyphForeground="#F87171"
-                                                                       Background="#E0181A1F"
-                                                                       BorderBrush="{StaticResource IslandControlBorderBrush}"
-                                                                       BorderThickness="1"
-                                                                       CornerRadius="6"
-                                                                       Width="22"
-                                                                       Height="22"
-                                                                       Padding="0"
-                                                                       HorizontalAlignment="Right"
-                                                                       VerticalAlignment="Top"
-                                                                       Margin="0,4,4,0"/>
+                                        <StackPanel Orientation="Horizontal"
+                                                    Spacing="4"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Top"
+                                                    Margin="0,4,4,0">
+                                            <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
+                                                                           Click="CopyShelfItem_Click"
+                                                                           AccessibleName="{Binding CopyAccessibleName}"
+                                                                           Glyph="&#xE8C8;"
+                                                                           GlyphSize="9"
+                                                                           GlyphForeground="#CBD5E1"
+                                                                           Background="#E0181A1F"
+                                                                           BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                                           BorderThickness="1"
+                                                                           CornerRadius="6"
+                                                                           Width="22"
+                                                                           Height="22"
+                                                                           Padding="0"/>
+                                            <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
+                                                                           Click="RemoveShelfItem_Click"
+                                                                           AccessibleName="{Binding RemoveAccessibleName}"
+                                                                           Glyph="&#xE711;"
+                                                                           GlyphSize="8"
+                                                                           GlyphForeground="#F87171"
+                                                                           Background="#E0181A1F"
+                                                                           BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                                           BorderThickness="1"
+                                                                           CornerRadius="6"
+                                                                           Width="22"
+                                                                           Height="22"
+                                                                           Padding="0"/>
+                                        </StackPanel>
                                     </Grid>
                                 </DataTemplate>
 
@@ -1704,6 +1720,24 @@
                                 </ToggleButton>
                                 <Button x:Name="RecordTestNcBtn" Grid.Column="5" Click="RecordTestNc_Click" Content="Test NC" Background="#1E2026" Foreground="#E4E4E7" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Height="32" Padding="10,0" FontSize="11" FontWeight="SemiBold" ToolTipService.ToolTip="Record 4 seconds of mic audio using current NC setting and play back"/>
                             </Grid>
+
+                            <!-- Camera Bubble Position Nudge Controls (shown when camera overlay is open) -->
+                            <Border x:Name="CameraPositionNudgeRow" Visibility="Collapsed" Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,7">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Camera position" Foreground="#8E95A2" FontSize="11.5" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <controls:AccessibleIconButton Click="NudgeCameraPosition_Click" Tag="-20,0" AccessibleName="Move camera bubble left" AutomationProperties.Name="Move camera bubble left" Glyph="&#xE72B;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#1E2026" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="NudgeCameraPosition_Click" Tag="0,-20" AccessibleName="Move camera bubble up" AutomationProperties.Name="Move camera bubble up" Glyph="&#xE74A;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#1E2026" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="NudgeCameraPosition_Click" Tag="0,20" AccessibleName="Move camera bubble down" AutomationProperties.Name="Move camera bubble down" Glyph="&#xE74B;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#1E2026" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="NudgeCameraPosition_Click" Tag="20,0" AccessibleName="Move camera bubble right" AutomationProperties.Name="Move camera bubble right" Glyph="&#xE72A;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#1E2026" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="ResetCameraPosition_Click" AccessibleName="Reset camera bubble position" AutomationProperties.Name="Reset camera bubble position" Glyph="&#xE777;" GlyphSize="12" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
 
                             <!-- Live 3-Stage Mic & NC Test Indicator (Recording -> Playing -> Done) -->
                             <Border x:Name="RecordMicTestBanner" Visibility="Collapsed" Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,7">

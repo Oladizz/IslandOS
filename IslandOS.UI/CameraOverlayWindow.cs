@@ -16,6 +16,7 @@ using Windows.Media.Capture;
 using Windows.Media.Capture.Frames;
 using Windows.Media.Core;
 using Windows.Media.Playback;
+using Windows.System;
 using WinRT.Interop;
 
 namespace IslandOS.UI
@@ -136,6 +137,7 @@ namespace IslandOS.UI
         private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
 
         private const int BubbleLogicalSize = 188;
+        private const int KeyboardNudgeStepLogical = 20;
 
         private Window _window;
         private AppWindow _appWindow;
@@ -222,20 +224,34 @@ namespace IslandOS.UI
                     Child = _playerElement
                 };
 
-                AutomationHelper.SetAccessibleName(
-                    rootBorder,
-                    "Camera preview overlay",
-                    helpText: "Drag to move the camera preview bubble");
-                AutomationProperties.SetAccessibilityView(rootBorder, AccessibilityView.Control);
+                AutomationProperties.SetAccessibilityView(rootBorder, AccessibilityView.Raw);
 
                 rootBorder.PointerPressed += OnPointerPressed;
                 rootBorder.PointerMoved += OnPointerMoved;
                 rootBorder.PointerReleased += OnPointerReleased;
 
+                var focusHost = new ContentControl
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    VerticalContentAlignment = VerticalAlignment.Stretch,
+                    IsTabStop = true,
+                    UseSystemFocusVisuals = true,
+                    Content = rootBorder
+                };
+
+                AutomationHelper.SetAccessibleName(
+                    focusHost,
+                    "Camera preview overlay",
+                    helpText: "Drag or use arrow keys to move the camera preview bubble; press Home to reset position");
+                AutomationProperties.SetAccessibilityView(focusHost, AccessibilityView.Control);
+                focusHost.KeyDown += OnKeyDown;
+
                 _window = new Window
                 {
                     Title = "IslandOS Camera",
-                    Content = rootBorder
+                    Content = focusHost
                 };
 
                 _hwnd = WindowNative.GetWindowHandle(_window);
@@ -261,12 +277,12 @@ namespace IslandOS.UI
                 int physSize = Math.Max(120, (int)Math.Round(BubbleLogicalSize * dpiScale));
                 int screenW = Math.Max(800, GetSystemMetrics(0));
                 int screenH = Math.Max(600, GetSystemMetrics(1));
-                int marginRight = (int)Math.Round(28 * dpiScale);
-                int marginBottom = (int)Math.Round(76 * dpiScale);
+                var (startX, startY) = CameraOverlayPositionHelper.ComputeDefaultPosition(
+                    dpiScale, physSize, screenW, screenH);
 
                 _appWindow.MoveAndResize(new RectInt32(
-                    screenW - physSize - marginRight,
-                    screenH - physSize - marginBottom,
+                    startX,
+                    startY,
                     physSize,
                     physSize));
 
@@ -357,6 +373,77 @@ namespace IslandOS.UI
             }
         }
 
+        public void NudgePosition(int dxLogical, int dyLogical)
+        {
+            if (_disposed || _appWindow == null) return;
+            double dpiScale = GetDpiScale();
+            int bubbleSize = GetBubblePhysicalSize(dpiScale);
+            int screenW = Math.Max(800, GetSystemMetrics(0));
+            int screenH = Math.Max(600, GetSystemMetrics(1));
+            PointInt32 current = _appWindow.Position;
+            var (nextX, nextY) = CameraOverlayPositionHelper.ComputeNudgedPosition(
+                current.X, current.Y, dxLogical, dyLogical, dpiScale, bubbleSize, screenW, screenH);
+            _appWindow.Move(new PointInt32(nextX, nextY));
+        }
+
+        public void ResetPosition()
+        {
+            if (_disposed || _appWindow == null) return;
+            double dpiScale = GetDpiScale();
+            int bubbleSize = GetBubblePhysicalSize(dpiScale);
+            int screenW = Math.Max(800, GetSystemMetrics(0));
+            int screenH = Math.Max(600, GetSystemMetrics(1));
+            var (resetX, resetY) = CameraOverlayPositionHelper.ComputeDefaultPosition(
+                dpiScale, bubbleSize, screenW, screenH);
+            _appWindow.Move(new PointInt32(resetX, resetY));
+        }
+
+        private int GetBubblePhysicalSize(double dpiScale)
+        {
+            if (_appWindow != null && _appWindow.Size.Width > 0)
+            {
+                return _appWindow.Size.Width;
+            }
+            return Math.Max(120, (int)Math.Round(BubbleLogicalSize * dpiScale));
+        }
+
+        private (int X, int Y) ClampToScreenBounds(int x, int y)
+        {
+            double dpiScale = GetDpiScale();
+            int bubbleSize = GetBubblePhysicalSize(dpiScale);
+            int screenW = Math.Max(800, GetSystemMetrics(0));
+            int screenH = Math.Max(600, GetSystemMetrics(1));
+            return CameraOverlayPositionHelper.ClampPosition(x, y, bubbleSize, screenW, screenH);
+        }
+
+        private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (_disposed || _appWindow == null) return;
+            switch (e.Key)
+            {
+                case VirtualKey.Left:
+                    NudgePosition(-KeyboardNudgeStepLogical, 0);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Right:
+                    NudgePosition(KeyboardNudgeStepLogical, 0);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Up:
+                    NudgePosition(0, -KeyboardNudgeStepLogical);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Down:
+                    NudgePosition(0, KeyboardNudgeStepLogical);
+                    e.Handled = true;
+                    break;
+                case VirtualKey.Home:
+                    ResetPosition();
+                    e.Handled = true;
+                    break;
+            }
+        }
+
         private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
         {
             if (_appWindow == null) return;
@@ -379,7 +466,8 @@ namespace IslandOS.UI
             {
                 int dx = pt.X - _dragStartCursor.X;
                 int dy = pt.Y - _dragStartCursor.Y;
-                _appWindow.Move(new PointInt32(_dragStartPos.X + dx, _dragStartPos.Y + dy));
+                var (clampedX, clampedY) = ClampToScreenBounds(_dragStartPos.X + dx, _dragStartPos.Y + dy);
+                _appWindow.Move(new PointInt32(clampedX, clampedY));
             }
         }
 

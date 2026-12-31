@@ -324,5 +324,91 @@ namespace IslandOS.Tests
             Assert.True(afterDispose.Ok, $"Expected replacement server to bind after Dispose, got: {afterDispose.Response}");
             Assert.Equal("NEW:status", afterDispose.Response);
         }
+
+        [Theory]
+        [InlineData(500, 300, 20, 0, 1.0, 188, 1920, 1080, 520, 300)]
+        [InlineData(500, 300, -20, -20, 1.5, 282, 1920, 1080, 470, 270)]
+        [InlineData(10, 5, -20, -20, 1.0, 188, 1920, 1080, 0, 0)]
+        [InlineData(1720, 880, 20, 20, 1.0, 188, 1920, 1080, 1732, 892)]
+        [InlineData(1730, 890, 20, 20, 2.0, 376, 1920, 1080, 1544, 704)]
+        [InlineData(50, 50, 20, 20, 1.0, 200, 150, 120, 0, 0)]
+        public void CameraOverlayPositionHelper_ComputeNudgedPosition_ScalesDpiAndClampsToScreenBounds(
+            int currentX,
+            int currentY,
+            int dxLogical,
+            int dyLogical,
+            double dpiScale,
+            int bubbleSize,
+            int screenWidth,
+            int screenHeight,
+            int expectedX,
+            int expectedY)
+        {
+            var (x, y) = CameraOverlayPositionHelper.ComputeNudgedPosition(
+                currentX, currentY, dxLogical, dyLogical, dpiScale, bubbleSize, screenWidth, screenHeight);
+
+            Assert.Equal(expectedX, x);
+            Assert.Equal(expectedY, y);
+        }
+
+        [Fact]
+        public void CameraOverlayPositionHelper_ClampPosition_HandlesNegativeUnderflowAndScreenEdgeOverflow()
+        {
+            Assert.Equal((0, 0), CameraOverlayPositionHelper.ClampPosition(-40, -15, 188, 1920, 1080));
+            Assert.Equal((1732, 892), CameraOverlayPositionHelper.ClampPosition(2500, 1500, 188, 1920, 1080));
+            Assert.Equal((640, 360), CameraOverlayPositionHelper.ClampPosition(640, 360, 188, 1920, 1080));
+
+            var defaultPos = CameraOverlayPositionHelper.ComputeDefaultPosition(1.0, 188, 1920, 1080);
+            Assert.Equal((1920 - 188 - 28, 1080 - 188 - 76), defaultPos);
+        }
+
+        [Fact]
+        public void CameraNudgeAndShelfCopyWiring_ProvidesKeyboardAndSinglePointerAlternatives()
+        {
+            string root = GetRepoRoot();
+            string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
+            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // CameraOverlayWindow exposes nudge/reset APIs, focusable ContentControl, and arrow/Home key handling
+            Assert.Contains("public void NudgePosition(int dxLogical, int dyLogical)", camCs);
+            Assert.Contains("public void ResetPosition()", camCs);
+            Assert.Contains("CameraOverlayPositionHelper.ClampPosition", camCs);
+            Assert.Contains("CameraOverlayPositionHelper.ComputeNudgedPosition", camCs);
+            Assert.Contains("new ContentControl", camCs);
+            Assert.Contains("IsTabStop = true", camCs);
+            Assert.Contains("focusHost.KeyDown += OnKeyDown;", camCs);
+            Assert.Contains("VirtualKey.Left", camCs);
+            Assert.Contains("VirtualKey.Right", camCs);
+            Assert.Contains("VirtualKey.Up", camCs);
+            Assert.Contains("VirtualKey.Down", camCs);
+            Assert.Contains("VirtualKey.Home", camCs);
+
+            // RecordPanel includes CameraPositionNudgeRow with Left/Up/Down/Right/Reset buttons
+            Assert.Contains("x:Name=\"CameraPositionNudgeRow\"", xaml);
+            Assert.Contains("Click=\"NudgeCameraPosition_Click\"", xaml);
+            Assert.Contains("Click=\"ResetCameraPosition_Click\"", xaml);
+            Assert.Contains("AutomationProperties.Name=\"Move camera bubble left\"", xaml);
+            Assert.Contains("AutomationProperties.Name=\"Move camera bubble up\"", xaml);
+            Assert.Contains("AutomationProperties.Name=\"Move camera bubble down\"", xaml);
+            Assert.Contains("AutomationProperties.Name=\"Move camera bubble right\"", xaml);
+            Assert.Contains("AutomationProperties.Name=\"Reset camera bubble position\"", xaml);
+
+            // MainWindow code-behind wires camera nudge/reset and visibility sync
+            Assert.Contains("private void NudgeCameraPosition_Click(", codeBehind);
+            Assert.Contains("private void ResetCameraPosition_Click(", codeBehind);
+            Assert.Contains("_cameraOverlay.NudgePosition(dx, dy);", codeBehind);
+            Assert.Contains("_cameraOverlay.ResetPosition();", codeBehind);
+            Assert.Contains("CameraPositionNudgeRow.Visibility", codeBehind);
+
+            // ShelfFileCardTemplate includes single-click Copy button wired to CopyShelfItem_Click
+            Assert.Contains("Click=\"CopyShelfItem_Click\"", xaml);
+            Assert.Contains("AccessibleName=\"{Binding CopyAccessibleName}\"", xaml);
+            Assert.Contains("Glyph=\"&#xE8C8;\"", xaml);
+            Assert.Contains("private void CopyShelfItem_Click(", codeBehind);
+            Assert.Contains("public string CopyAccessibleName", codeBehind);
+            Assert.Contains("_isSettingClipboardInternally = true;", codeBehind);
+            Assert.Contains("HandleMissingShelfFileAsync(item.FilePath)", codeBehind);
+        }
     }
 }
