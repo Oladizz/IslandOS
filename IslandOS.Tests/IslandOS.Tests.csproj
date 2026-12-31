@@ -35,6 +35,7 @@
     <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\SingleInstanceLock.cs" Link="SingleInstanceLock.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
+    <Compile Include="..\IslandOS.UI\TinyAsrService.cs" Link="TinyAsrService.cs" />
     <Compile Include="..\IslandOS.UI\VoiceAssistantModels.cs" Link="VoiceAssistantModels.cs" />
     <Compile Include="..\IslandOS.UI\VoicePersonalization.cs" Link="VoicePersonalization.cs" />
     <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />

@@ -5365,13 +5365,14 @@ namespace IslandOS.UI
                         MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true);
                         _lastCollapsedTick = 0;
                     }
-                    if (_tinyAsrService != null && _tinyAsrService.IsLoaded && _lastVoiceActiveTick > 0 && (nowTick - _lastVoiceActiveTick) >= 180_000)
+                    if (_tinyAsrService != null &&
+                        _tinyAsrService.IsIdlePastThreshold(nowTick, TinyAsrService.DefaultIdleUnloadMs, _lastVoiceActiveTick))
                     {
                         if (_tinyAsrService.TryUnloadModelsIfIdle())
                         {
                             MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: false);
+                            _lastVoiceActiveTick = 0;
                         }
-                        _lastVoiceActiveTick = 0;
                     }
                 }
             });
@@ -9191,6 +9192,13 @@ namespace IslandOS.UI
                     if (RecordStatusText != null) RecordStatusText.Text = $"Caption error: {ex.Message}";
                 });
             }
+            finally
+            {
+                if (_tinyAsrService?.IsLoaded == true)
+                {
+                    TouchVoiceModelActivity();
+                }
+            }
         }
 
         private void ToggleRecorderPause()
@@ -11432,12 +11440,22 @@ namespace IslandOS.UI
             });
         }
 
+        private void TouchVoiceModelActivity()
+        {
+            _lastVoiceActiveTick = Environment.TickCount64;
+            _tinyAsrService?.TouchActivity();
+        }
+
         private void VoiceDownloadModel_Click(object sender, RoutedEventArgs e)
         {
             RunUiAction(nameof(VoiceDownloadModel_Click), async () =>
             {
                 if (_tinyAsrService == null) return;
                 var result = await _tinyAsrService.EnsureModelsReadyAsync();
+                if (_tinyAsrService.IsLoaded)
+                {
+                    TouchVoiceModelActivity();
+                }
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     UpdateVoiceUi(_tinyAsrService.GetSnapshot());
@@ -11742,12 +11760,17 @@ namespace IslandOS.UI
             var (ok, message) = await _tinyAsrService.StartListeningAsync(assistantMode, autoStopOnSilence);
             if (!ok)
             {
+                if (_tinyAsrService.IsLoaded)
+                {
+                    TouchVoiceModelActivity();
+                }
                 SetVoiceTranscript(message);
                 ShowNotificationBanner("LOLA", "Could not start mic", message, "\uE720", "Voice");
                 UpdateVoiceUi(_tinyAsrService.GetSnapshot());
                 return;
             }
 
+            TouchVoiceModelActivity();
             _isVoiceListeningActive = true;
             UpdateVoiceUi(_tinyAsrService.GetSnapshot());
             UpdateCollapsedState();
@@ -11761,7 +11784,7 @@ namespace IslandOS.UI
 
             bool wasAssistant = _tinyAsrService.IsAssistantMode;
             _isVoiceListeningActive = false;
-            _lastVoiceActiveTick = Environment.TickCount64;
+            TouchVoiceModelActivity();
             _voicePollTimer?.Stop();
 
             string tail = _tinyAsrService.StopListening();

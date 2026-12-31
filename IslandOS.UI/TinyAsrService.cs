@@ -25,6 +25,45 @@ namespace IslandOS.UI
         public string StatusMessage { get; init; } = "TinyASR ready to download (~34 MB)";
     }
 
+    internal interface ITinyAsrNativeBridge
+    {
+        int LoadModels(string asrPath, string vadPath, uint threads);
+        int UnloadModels();
+        int SetNoiseCancellation(int enabled);
+        int DictationStart(string lang, int autoStopOnSilence);
+        int DictationPoll(byte[] committedBuf, UIntPtr committedMax, byte[] partialBuf, UIntPtr partialMax, out int isActive, out int eouTriggered);
+        int DictationStop(byte[] finalBuf, UIntPtr finalMax);
+        int TranscribeRecordingToSrt(string srtPath, string lang);
+        string GetLastError();
+    }
+
+    internal sealed class DefaultTinyAsrNativeBridge : ITinyAsrNativeBridge
+    {
+        public static readonly DefaultTinyAsrNativeBridge Instance = new DefaultTinyAsrNativeBridge();
+
+        public int LoadModels(string asrPath, string vadPath, uint threads) =>
+            NativeInterop.islandos_asr_load_models(asrPath, vadPath, threads);
+
+        public int UnloadModels() => NativeInterop.islandos_asr_unload_models();
+
+        public int SetNoiseCancellation(int enabled) =>
+            NativeInterop.islandos_asr_set_noise_cancellation(enabled);
+
+        public int DictationStart(string lang, int autoStopOnSilence) =>
+            NativeInterop.islandos_asr_dictation_start(lang, autoStopOnSilence);
+
+        public int DictationPoll(byte[] committedBuf, UIntPtr committedMax, byte[] partialBuf, UIntPtr partialMax, out int isActive, out int eouTriggered) =>
+            NativeInterop.islandos_asr_dictation_poll(committedBuf, committedMax, partialBuf, partialMax, out isActive, out eouTriggered);
+
+        public int DictationStop(byte[] finalBuf, UIntPtr finalMax) =>
+            NativeInterop.islandos_asr_dictation_stop(finalBuf, finalMax);
+
+        public int TranscribeRecordingToSrt(string srtPath, string lang) =>
+            NativeInterop.islandos_asr_transcribe_recording_to_srt(srtPath, lang);
+
+        public string GetLastError() => NativeInterop.GetAsrLastError();
+    }
+
     /// <summary>
     /// Manages Telegram TinyASR offline speech-to-text models (~34 MB total),
     /// live dictation with Unicode SendInput typing, video .srt caption generation,
@@ -121,15 +160,24 @@ namespace IslandOS.UI
         private static readonly Lazy<HttpClient> SharedHttp = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: true));
         private static readonly Lazy<HttpClient> DirectHttp = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
 
+        public const long DefaultIdleUnloadMs = 180_000;
+
+        private readonly ITinyAsrNativeBridge _native;
+        private readonly Func<long> _tickProvider;
+        private readonly Func<bool> _areModelsDownloaded;
+        private readonly Func<string> _modelsDirProvider;
+        private readonly Func<string, string, string, int, int, CancellationToken, Task> _downloadFileAsync;
         private readonly SemaphoreSlim _downloadGate = new SemaphoreSlim(1, 1);
         private readonly byte[] _committedBuf = new byte[8192];
         private readonly byte[] _partialBuf = new byte[4096];
         private volatile bool _modelsLoaded;
         private volatile bool _noiseCancellationEnabled = true;
-        private bool _isDownloading;
+        private volatile bool _isDownloading;
         private int _downloadPct;
-        private bool _isListening;
+        private volatile bool _isListening;
         private bool _isAssistantMode;
+        private int _activeCaptionJobs;
+        private long _lastActivityTick;
         private string _livePartial = "";
         private string _statusMessage = "";
         private bool _disposed;
@@ -137,8 +185,24 @@ namespace IslandOS.UI
         public event Action<TinyAsrStatusSnapshot> StatusChanged;
 
         public TinyAsrService()
+            : this(DefaultTinyAsrNativeBridge.Instance, null, null, null, null)
         {
-            bool downloaded = AreModelsDownloaded();
+        }
+
+        internal TinyAsrService(
+            ITinyAsrNativeBridge nativeBridge,
+            Func<long> tickProvider = null,
+            Func<bool> areModelsDownloaded = null,
+            Func<string> modelsDirProvider = null,
+            Func<string, string, string, int, int, CancellationToken, Task> downloadFileAsync = null)
+        {
+            _native = nativeBridge ?? DefaultTinyAsrNativeBridge.Instance;
+            _tickProvider = tickProvider ?? (() => Environment.TickCount64);
+            _areModelsDownloaded = areModelsDownloaded ?? AreModelsDownloaded;
+            _modelsDirProvider = modelsDirProvider ?? GetModelsDirectory;
+            _downloadFileAsync = downloadFileAsync ?? DownloadVerifyAndGunzipAsync;
+
+            bool downloaded = _areModelsDownloaded();
             _statusMessage = downloaded
                 ? "Offline · Ready"
                 : "34 MB offline voice model";
@@ -185,6 +249,24 @@ namespace IslandOS.UI
         public bool IsLoaded => _modelsLoaded;
         public bool IsListening => _isListening;
         public bool IsAssistantMode => _isAssistantMode;
+        public bool IsGeneratingCaptions => Volatile.Read(ref _activeCaptionJobs) > 0;
+        public long LastActivityTick => Interlocked.Read(ref _lastActivityTick);
+
+        public void TouchActivity()
+        {
+            Interlocked.Exchange(ref _lastActivityTick, _tickProvider());
+        }
+
+        public bool IsIdlePastThreshold(long nowTick, long idleThresholdMs = DefaultIdleUnloadMs, long externalLastActivityTick = 0)
+        {
+            if (!_modelsLoaded || _isListening || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0)
+            {
+                return false;
+            }
+
+            long lastActiveTick = Math.Max(externalLastActivityTick, LastActivityTick);
+            return lastActiveTick > 0 && (nowTick - lastActiveTick) >= idleThresholdMs;
+        }
 
         public bool NoiseCancellationEnabled
         {
@@ -194,24 +276,25 @@ namespace IslandOS.UI
                 _noiseCancellationEnabled = value;
                 if (_modelsLoaded)
                 {
-                    try { NativeInterop.islandos_asr_set_noise_cancellation(value ? 1 : 0); } catch { }
+                    try { _native.SetNoiseCancellation(value ? 1 : 0); } catch { }
                 }
             }
         }
 
         public bool TryUnloadModelsIfIdle()
         {
-            if (_isListening || _isDownloading || !_modelsLoaded)
+            if (_isListening || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0 || !_modelsLoaded)
             {
                 return false;
             }
 
             try
             {
-                if (NativeInterop.islandos_asr_unload_models() != 0)
+                if (_native.UnloadModels() != 0)
                 {
                     _modelsLoaded = false;
-                    _statusMessage = AreModelsDownloaded()
+                    Interlocked.Exchange(ref _lastActivityTick, 0);
+                    _statusMessage = _areModelsDownloaded()
                         ? "Offline · Ready"
                         : "34 MB offline voice model";
                     Publish();
@@ -225,7 +308,7 @@ namespace IslandOS.UI
 
         public TinyAsrStatusSnapshot GetSnapshot() => new TinyAsrStatusSnapshot
         {
-            ModelsDownloaded = AreModelsDownloaded(),
+            ModelsDownloaded = _areModelsDownloaded(),
             ModelsLoaded = _modelsLoaded,
             IsDownloading = _isDownloading,
             DownloadPercent = _downloadPct,
@@ -239,28 +322,39 @@ namespace IslandOS.UI
         {
             if (_modelsLoaded)
             {
+                TouchActivity();
                 return (true, "Offline · Ready");
             }
 
-            if (!AreModelsDownloaded())
+            if (!_areModelsDownloaded())
             {
                 var dl = await DownloadModelsAsync(ct).ConfigureAwait(false);
                 if (!dl.Ok) return dl;
+                if (_modelsLoaded)
+                {
+                    TouchActivity();
+                    return dl;
+                }
             }
 
             return await Task.Run(() =>
             {
                 UpdateStatus("Loading voice model...");
-                int rc = NativeInterop.islandos_asr_load_models(GetAsrModelPath(), GetVadModelPath(), 2);
+                string dir = _modelsDirProvider();
+                int rc = _native.LoadModels(
+                    Path.Combine(dir, TinyAsrModelCatalog.EnglishPackFileName),
+                    Path.Combine(dir, TinyAsrModelCatalog.VadFileName),
+                    2);
                 if (rc != 0)
                 {
-                    string err = NativeInterop.GetAsrLastError();
+                    string err = _native.GetLastError();
                     if (string.IsNullOrWhiteSpace(err)) err = $"Failed to load voice model (code {rc}).";
                     UpdateStatus(err);
                     return (false, err);
                 }
 
                 _modelsLoaded = true;
+                TouchActivity();
                 UpdateStatus("Offline · Ready");
                 return (true, "Offline · Ready");
             }, ct).ConfigureAwait(false);
@@ -277,39 +371,42 @@ namespace IslandOS.UI
             _downloadPct = 0;
             try
             {
-                string dir = GetModelsDirectory();
+                string dir = _modelsDirProvider();
                 Directory.CreateDirectory(dir);
+                string vadPath = Path.Combine(dir, TinyAsrModelCatalog.VadFileName);
+                string asrPath = Path.Combine(dir, TinyAsrModelCatalog.EnglishPackFileName);
 
                 UpdateStatus("Downloading Silero VAD (1.9 MB)...");
-                await DownloadVerifyAndGunzipAsync(
+                await _downloadFileAsync(
                     TinyAsrModelCatalog.VadGzipUrl,
                     TinyAsrModelCatalog.VadGzipSha256,
-                    GetVadModelPath(),
-                    pctBase: 0,
-                    pctSpan: 10,
+                    vadPath,
+                    0,
+                    10,
                     ct).ConfigureAwait(false);
 
                 UpdateStatus("Downloading Telegram TinyASR English pack (32 MB)...");
-                await DownloadVerifyAndGunzipAsync(
+                await _downloadFileAsync(
                     TinyAsrModelCatalog.EnglishPackGzipUrl,
                     TinyAsrModelCatalog.EnglishPackGzipSha256,
-                    GetAsrModelPath(),
-                    pctBase: 10,
-                    pctSpan: 85,
+                    asrPath,
+                    10,
+                    85,
                     ct).ConfigureAwait(false);
 
                 _downloadPct = 98;
                 UpdateStatus("Loading TinyASR model...");
-                int rc = NativeInterop.islandos_asr_load_models(GetAsrModelPath(), GetVadModelPath(), 2);
+                int rc = _native.LoadModels(asrPath, vadPath, 2);
                 if (rc != 0)
                 {
-                    string err = NativeInterop.GetAsrLastError();
+                    string err = _native.GetLastError();
                     if (string.IsNullOrWhiteSpace(err)) err = $"TinyASR load error ({rc}).";
                     UpdateStatus(err);
                     return (false, err);
                 }
 
                 _modelsLoaded = true;
+                TouchActivity();
                 _downloadPct = 100;
                 UpdateStatus("Offline · Ready");
                 return (true, "Offline · Ready");
@@ -423,15 +520,16 @@ namespace IslandOS.UI
             var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
             if (!ready.Ok) return ready;
 
-            try { NativeInterop.islandos_asr_set_noise_cancellation(_noiseCancellationEnabled ? 1 : 0); } catch { }
+            try { _native.SetNoiseCancellation(_noiseCancellationEnabled ? 1 : 0); } catch { }
 
-            int rc = NativeInterop.islandos_asr_dictation_start(
+            int rc = _native.DictationStart(
                 TinyAsrModelCatalog.DefaultLanguageCode,
                 autoStopOnSilence ? 1 : 0);
 
             if (rc != 0)
             {
-                string err = NativeInterop.GetAsrLastError();
+                TouchActivity();
+                string err = _native.GetLastError();
                 if (string.IsNullOrWhiteSpace(err)) err = $"Could not start mic listening ({rc}).";
                 UpdateStatus(err);
                 return (false, err);
@@ -440,6 +538,7 @@ namespace IslandOS.UI
             _isListening = true;
             _isAssistantMode = assistantMode;
             _livePartial = "";
+            TouchActivity();
             UpdateStatus(assistantMode ? "Listening for command..." : "Listening...");
             return (true, _statusMessage);
         }
@@ -451,7 +550,7 @@ namespace IslandOS.UI
             Array.Clear(_committedBuf, 0, _committedBuf.Length);
             Array.Clear(_partialBuf, 0, _partialBuf.Length);
 
-            int rc = NativeInterop.islandos_asr_dictation_poll(
+            int rc = _native.DictationPoll(
                 _committedBuf, (UIntPtr)_committedBuf.Length,
                 _partialBuf, (UIntPtr)_partialBuf.Length,
                 out int isActive,
@@ -472,8 +571,9 @@ namespace IslandOS.UI
             _livePartial = "";
 
             Array.Clear(_committedBuf, 0, _committedBuf.Length);
-            NativeInterop.islandos_asr_dictation_stop(_committedBuf, (UIntPtr)_committedBuf.Length);
+            _native.DictationStop(_committedBuf, (UIntPtr)_committedBuf.Length);
             string finalText = ReadNullTerminatedUtf8(_committedBuf);
+            TouchActivity();
             UpdateStatus("Offline · Ready");
             return finalText;
         }
@@ -485,25 +585,37 @@ namespace IslandOS.UI
                 return (false, "", "No recording file path.");
             }
 
-            var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
-            if (!ready.Ok) return (false, "", ready.Message);
-
-            string srtPath = Path.ChangeExtension(mp4Path, ".srt");
-            return await Task.Run(() =>
+            Interlocked.Increment(ref _activeCaptionJobs);
+            try
             {
-                int rc = NativeInterop.islandos_asr_transcribe_recording_to_srt(
-                    srtPath,
-                    TinyAsrModelCatalog.DefaultLanguageCode);
+                var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
+                if (!ready.Ok) return (false, "", ready.Message);
 
-                if (rc != 0)
+                string srtPath = Path.ChangeExtension(mp4Path, ".srt");
+                return await Task.Run(() =>
                 {
-                    string err = NativeInterop.GetAsrLastError();
-                    if (string.IsNullOrWhiteSpace(err)) err = $"Caption generation skipped ({rc}).";
-                    return (false, "", err);
-                }
+                    int rc = _native.TranscribeRecordingToSrt(
+                        srtPath,
+                        TinyAsrModelCatalog.DefaultLanguageCode);
 
-                return (true, srtPath, $"Saved captions: {Path.GetFileName(srtPath)}");
-            }).ConfigureAwait(false);
+                    if (rc != 0)
+                    {
+                        string err = _native.GetLastError();
+                        if (string.IsNullOrWhiteSpace(err)) err = $"Caption generation skipped ({rc}).";
+                        return (false, "", err);
+                    }
+
+                    return (true, srtPath, $"Saved captions: {Path.GetFileName(srtPath)}");
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeCaptionJobs);
+                if (_modelsLoaded)
+                {
+                    TouchActivity();
+                }
+            }
         }
 
         /// <summary>
@@ -759,6 +871,12 @@ namespace IslandOS.UI
             if (_disposed) return;
             _disposed = true;
             try { StopListening(); } catch { }
+            if (_modelsLoaded)
+            {
+                try { _native.UnloadModels(); } catch { }
+                _modelsLoaded = false;
+                Interlocked.Exchange(ref _lastActivityTick, 0);
+            }
             try { _downloadGate.Dispose(); } catch { }
         }
     }
