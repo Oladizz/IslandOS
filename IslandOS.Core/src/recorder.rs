@@ -55,7 +55,7 @@ use crate::recorder_dsp::{
     select_capture_action, AudioDenoiser, MicSampleFormat, RecorderDiagnostics, RecordingClock,
     WindowCaptureAction, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
-use crate::recorder_lifecycle::StagingFileGuard;
+use crate::recorder_lifecycle::{RecordingFlagGuard, StagingFileGuard};
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;

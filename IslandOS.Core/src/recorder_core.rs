@@ -53,7 +53,7 @@ impl AudioFrameScheduler {
 /// Shared cross-thread recorder session state and audio sample queues.
 pub struct RecorderShared {
     pub stop_requested: AtomicBool,
-    pub is_recording: AtomicBool,
+    pub is_recording: Arc<AtomicBool>,
     pub is_paused: AtomicBool,
     pub mic_enabled: AtomicBool,
     pub system_audio_enabled: AtomicBool,
@@ -68,7 +68,7 @@ impl RecorderShared {
     pub fn new(mic_enabled: bool, system_audio_enabled: bool, noise_cancellation_enabled: bool) -> Self {
         Self {
             stop_requested: AtomicBool::new(false),
-            is_recording: AtomicBool::new(true),
+            is_recording: Arc::new(AtomicBool::new(true)),
             is_paused: AtomicBool::new(false),
             mic_enabled: AtomicBool::new(mic_enabled),
             system_audio_enabled: AtomicBool::new(system_audio_enabled),
