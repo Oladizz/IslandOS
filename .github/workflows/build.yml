@@ -90,6 +90,7 @@ jobs:
 
         Write-Host "Running IslandOS.exe --smoke-test..."
         $process = Start-Process -FilePath "IslandOS-Release\IslandOS.exe" -ArgumentList "--smoke-test" -PassThru -NoNewWindow
+        $null = $process.Handle
         $exited = $process.WaitForExit(30000)
 
         if (-not $exited) {
@@ -106,6 +107,7 @@ jobs:
             exit 1
         }
 
+        $process.WaitForExit()
         $exitCode = $process.ExitCode
         Write-Host "IslandOS.exe --smoke-test exited with code: $exitCode"
 
@@ -218,10 +220,12 @@ jobs:
                 [string]$Label
             )
             $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -NoNewWindow
+            $null = $proc.Handle
             if (-not $proc.WaitForExit($TimeoutMs)) {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
                 throw "$Label timed out after ${TimeoutMs}ms."
             }
+            $proc.WaitForExit()
             if ($proc.ExitCode -ne 0) {
                 throw "$Label failed with exit code $($proc.ExitCode)."
             }
