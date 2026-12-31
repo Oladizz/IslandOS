@@ -479,12 +479,37 @@ namespace IslandOS.UI
         private readonly List<ClipboardItem> _clipboardFilterBuffer = new List<ClipboardItem>();
         private readonly HashSet<string> _clipboardThumbnailsInFlight = new HashSet<string>(StringComparer.Ordinal);
         private List<PersistedCalendarEvent> _allCalendarEvents = new List<PersistedCalendarEvent>();
+        private readonly HashSet<DateTime> _calendarEventDates = new HashSet<DateTime>();
         private ObservableCollection<CalendarEventItem> _calendarList = new ObservableCollection<CalendarEventItem>();
 
-        // Calendar State
+        // Calendar State, WinRT Cache & Pooled Month Grid
+        private static readonly Windows.UI.Color[] CalendarEventPalette =
+        {
+            Windows.UI.Color.FromArgb(255, 56, 189, 248),
+            Windows.UI.Color.FromArgb(255, 168, 85, 247),
+            Windows.UI.Color.FromArgb(255, 16, 185, 129),
+            Windows.UI.Color.FromArgb(255, 244, 63, 94),
+            Windows.UI.Color.FromArgb(255, 245, 158, 11)
+        };
         private DateTime _selectedCalendarDate = DateTime.Today;
         private DateTime _currentGridMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         private bool _isCalendarGridView = false;
+        private Windows.ApplicationModel.Appointments.AppointmentStore _cachedAppointmentStore;
+        private DateTime? _calendarStoreLastFailureUtc;
+        private readonly CalendarDayCache<CachedWinRtAppointment> _calendarAppointmentCache =
+            new CalendarDayCache<CachedWinRtAppointment>(
+                CalendarCachePolicy.DefaultAppointmentCacheTtl,
+                CalendarCachePolicy.DefaultMaxCachedDates);
+        private long _calendarRefreshVersion = 0;
+        private MonthGridCell[] _monthGridCells;
+        private readonly DateTime[] _monthGridDatesBuffer = new DateTime[CalendarCachePolicy.MonthGridCellCount];
+
+        private sealed class MonthGridCell
+        {
+            public Button Button { get; init; }
+            public TextBlock DayText { get; init; }
+            public Microsoft.UI.Xaml.Shapes.Ellipse EventDot { get; init; }
+        }
 
         // Tasks Pending Time
         private string _pendingTaskTime = null;
@@ -8013,8 +8038,17 @@ namespace IslandOS.UI
                         }
                     }
                 }
-                RefreshCalendarUI();
+                RebuildCalendarEventDatesIndex();
+                if (_isExpanded && _activeTab == "Calendar")
+                {
+                    RenderCalendarSnapshot(_selectedCalendarDate);
+                }
             });
+        }
+
+        private void RebuildCalendarEventDatesIndex()
+        {
+            CalendarCachePolicy.RebuildEventDateIndex(_allCalendarEvents.Select(ev => ev.Date), _calendarEventDates);
         }
 
         private void SaveCalendarData()
@@ -8035,88 +8069,155 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void RenderCalendarSnapshot(DateTime targetDate)
+        {
+            if (CalendarPanel == null || CalendarDateText == null) return;
+
+            DateTime normalizedDate = targetDate.Date;
+            CalendarDateText.Text = targetDate.ToString("dddd, d MMMM").ToUpperInvariant();
+
+            var dayEvents = new List<CalendarEventItem>();
+            int colorIdx = 0;
+
+            foreach (var ev in _allCalendarEvents
+                .Where(e => e.Date.Date == normalizedDate)
+                .OrderBy(e => e.TimeText))
+            {
+                string meetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
+                string tag = ExtractMeetingPlatformTag(meetingUrl);
+                var c = CalendarEventPalette[colorIdx++ % CalendarEventPalette.Length];
+                dayEvents.Add(new CalendarEventItem
+                {
+                    Id = ev.Id,
+                    Title = ev.Title,
+                    TimeText = string.IsNullOrWhiteSpace(ev.TimeText) ? "All day" : ev.TimeText,
+                    MeetingUrl = meetingUrl,
+                    TagText = tag,
+                    ColorBrush = GetCachedBrush(c.A, c.R, c.G, c.B)
+                });
+            }
+
+            if (_calendarAppointmentCache.TryGetAny(normalizedDate, out var cachedWinRt) && cachedWinRt != null)
+            {
+                foreach (var a in cachedWinRt)
+                {
+                    var c = CalendarEventPalette[colorIdx++ % CalendarEventPalette.Length];
+                    dayEvents.Add(new CalendarEventItem
+                    {
+                        Id = "",
+                        Title = a.Subject,
+                        TimeText = a.TimeText,
+                        MeetingUrl = a.MeetingUrl,
+                        TagText = a.TagText,
+                        ColorBrush = GetCachedBrush(c.A, c.R, c.G, c.B)
+                    });
+                }
+            }
+
+            _calendarList.Clear();
+            foreach (var item in dayEvents) _calendarList.Add(item);
+
+            if (CalendarEmptyStateText != null) CalendarEmptyStateText.Visibility = _calendarList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (CalendarListView != null) CalendarListView.Visibility = _calendarList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+            if (_isCalendarGridView)
+            {
+                GenerateSingleMonthGrid();
+            }
+
+            if (_isExpanded && _activeTab == "Calendar")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
         private void RefreshCalendarUI()
         {
             if (CalendarPanel == null || CalendarDateText == null) return;
+
+            DateTime targetDate = _selectedCalendarDate;
+            DateTime normalizedDate = targetDate.Date;
+            DateTime nowUtc = DateTime.UtcNow;
+
+            // Render local persisted events and any cached WinRT appointments synchronously first
+            RenderCalendarSnapshot(targetDate);
+
+            // Bump request version so any in-flight WinRT query for an older date/state is discarded
+            long requestVersion = ++_calendarRefreshVersion;
+
+            // Skip WinRT IPC when the selected date already has a fresh cache entry
+            if (_calendarAppointmentCache.TryGetFresh(normalizedDate, nowUtc, out _))
+            {
+                return;
+            }
+
+            // Respect retry backoff when AppointmentStore acquisition previously failed
+            if (_cachedAppointmentStore == null &&
+                !CalendarCachePolicy.ShouldRetryStoreRequest(_calendarStoreLastFailureUtc, nowUtc, CalendarCachePolicy.DefaultStoreRetryBackoff))
+            {
+                return;
+            }
+
             RunUiAction(nameof(RefreshCalendarUI), async () =>
             {
-                CalendarDateText.Text = _selectedCalendarDate.ToString("dddd, d MMMM").ToUpperInvariant();
-
-                var dayEvents = new List<CalendarEventItem>();
-                Windows.UI.Color[] palette =
-                {
-                    Windows.UI.Color.FromArgb(255, 56, 189, 248),
-                    Windows.UI.Color.FromArgb(255, 168, 85, 247),
-                    Windows.UI.Color.FromArgb(255, 16, 185, 129),
-                    Windows.UI.Color.FromArgb(255, 244, 63, 94),
-                    Windows.UI.Color.FromArgb(255, 245, 158, 11)
-                };
-                int colorIdx = 0;
-
-                foreach (var ev in _allCalendarEvents.Where(e => e.Date.Date == _selectedCalendarDate.Date).OrderBy(e => e.TimeText))
-                {
-                    string meetingUrl = CalendarMeetingHelper.SanitizeMeetingUrl(ev.MeetingUrl);
-                    string tag = ExtractMeetingPlatformTag(meetingUrl);
-                    var c = palette[colorIdx++ % palette.Length];
-                    dayEvents.Add(new CalendarEventItem
-                    {
-                        Id = ev.Id,
-                        Title = ev.Title,
-                        TimeText = string.IsNullOrWhiteSpace(ev.TimeText) ? "All day" : ev.TimeText,
-                        MeetingUrl = meetingUrl,
-                        TagText = tag,
-                        ColorBrush = new SolidColorBrush(c)
-                    });
-                }
-
                 try
                 {
-                    var store = await Windows.ApplicationModel.Appointments.AppointmentManager.RequestStoreAsync(
-                        Windows.ApplicationModel.Appointments.AppointmentStoreAccessType.AllCalendarsReadOnly);
-                    if (store != null)
+                    var store = _cachedAppointmentStore;
+                    if (store == null)
                     {
-                        var appts = await store.FindAppointmentsAsync(_selectedCalendarDate.Date, TimeSpan.FromDays(1));
+                        store = await Windows.ApplicationModel.Appointments.AppointmentManager.RequestStoreAsync(
+                            Windows.ApplicationModel.Appointments.AppointmentStoreAccessType.AllCalendarsReadOnly);
+                        if (store == null)
+                        {
+                            _calendarStoreLastFailureUtc = DateTime.UtcNow;
+                            return;
+                        }
+
+                        _cachedAppointmentStore = store;
+                        _calendarStoreLastFailureUtc = null;
+                    }
+
+                    var appts = await store.FindAppointmentsAsync(normalizedDate, TimeSpan.FromDays(1));
+                    var fetched = new List<CachedWinRtAppointment>(appts?.Count ?? 0);
+                    if (appts != null)
+                    {
                         foreach (var a in appts)
                         {
                             string combined = $"{a.Subject} {a.Location} {a.Details}";
                             string url = ExtractUrl(combined);
                             string tag = ExtractMeetingPlatformTag(url);
-                            var c = palette[colorIdx++ % palette.Length];
-                            dayEvents.Add(new CalendarEventItem
-                            {
-                                Id = "",
-                                Title = a.Subject,
-                                TimeText = a.AllDay ? "All day" : a.StartTime.ToString("HH:mm"),
-                                MeetingUrl = url,
-                                TagText = tag,
-                                ColorBrush = new SolidColorBrush(c)
-                            });
+                            fetched.Add(new CachedWinRtAppointment(
+                                a.Subject,
+                                a.AllDay ? "All day" : a.StartTime.ToString("HH:mm"),
+                                url,
+                                tag));
                         }
                     }
+
+                    _calendarAppointmentCache.Set(normalizedDate, fetched, DateTime.UtcNow);
+
+                    if (!CalendarCachePolicy.IsResponseCurrent(
+                        requestVersion,
+                        _calendarRefreshVersion,
+                        normalizedDate,
+                        _selectedCalendarDate))
+                    {
+                        return;
+                    }
+
+                    RenderCalendarSnapshot(_selectedCalendarDate);
                 }
-                catch { }
-
-                _calendarList.Clear();
-                foreach (var item in dayEvents) _calendarList.Add(item);
-
-                if (CalendarEmptyStateText != null) CalendarEmptyStateText.Visibility = _calendarList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                if (CalendarListView != null) CalendarListView.Visibility = _calendarList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-
-                if (_isCalendarGridView)
+                catch
                 {
-                    GenerateSingleMonthGrid();
-                }
-
-                if (_isExpanded && _activeTab == "Calendar")
-                {
-                    RecalculateTargetSize();
+                    _cachedAppointmentStore = null;
+                    _calendarStoreLastFailureUtc = DateTime.UtcNow;
                 }
             });
         }
 
         private string ExtractUrl(string text)
         {
-            return CalendarMeetingHelper.ExtractUrl(text);
+            return CalendarCachePolicy.ExtractUrl(text);
         }
 
         private string ExtractMeetingPlatformTag(string url)
@@ -8168,6 +8269,7 @@ namespace IslandOS.UI
                 TimeText = timeStr,
                 MeetingUrl = url
             });
+            _calendarEventDates.Add(_selectedCalendarDate.Date);
 
             CalendarEventTitleBox.Text = "";
             CalendarEventTimeBox.Text = "";
@@ -8194,6 +8296,7 @@ namespace IslandOS.UI
             if (sender is Button b && b.Tag is string id && !string.IsNullOrEmpty(id))
             {
                 _allCalendarEvents.RemoveAll(ev => ev.Id == id);
+                RebuildCalendarEventDatesIndex();
                 SaveCalendarData();
                 RefreshCalendarUI();
             }
@@ -8311,28 +8414,34 @@ namespace IslandOS.UI
             RefreshCalendarUI();
         }
 
-        private void GenerateSingleMonthGrid()
+        private static readonly Thickness MonthGridCellMargin = new Thickness(0, 2, 0, 2);
+        private static readonly Thickness MonthGridZeroPadding = new Thickness(0);
+        private static readonly Thickness MonthGridDayTextWithDotMargin = new Thickness(0, 0, 0, 4);
+        private static readonly Thickness MonthGridDayTextNoDotMargin = new Thickness(0);
+        private static readonly Thickness MonthGridDotMargin = new Thickness(0, 0, 0, 3);
+        private static readonly CornerRadius MonthGridCellCornerRadius = new CornerRadius(9);
+
+        private void EnsureMonthGridInitialized()
         {
-            SingleMonthGrid.Children.Clear();
-            SingleMonthGrid.RowDefinitions.Clear();
-            SingleMonthGrid.ColumnDefinitions.Clear();
+            if (SingleMonthGrid == null) return;
+            if (_monthGridCells != null && SingleMonthGrid.Children.Count > 0) return;
 
-            SingleMonthText.Text = _currentGridMonth.ToString("MMMM yyyy");
-
-            HashSet<DateTime> eventDates = _allCalendarEvents.Select(ev => ev.Date.Date).ToHashSet();
-
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < CalendarCachePolicy.MonthGridColumns; i++)
                 SingleMonthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < CalendarCachePolicy.MonthGridTotalRows; i++)
                 SingleMonthGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            string[] daysOfWeek = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-            for (int i = 0; i < 7; i++)
+            var headerBrush = GetCachedBrush(255, 56, 189, 248);
+            var cellStyle = Application.Current.Resources["IslandCardButtonStyle"] as Style;
+            var transparentBrush = GetCachedBrush(0, 0, 0, 0);
+            var whiteBrush = GetCachedBrush(255, 255, 255, 255);
+
+            for (int i = 0; i < CalendarCachePolicy.WeekdayHeaders.Length; i++)
             {
                 var header = new TextBlock
                 {
-                    Text = daysOfWeek[i],
-                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248)),
+                    Text = CalendarCachePolicy.WeekdayHeaders[i],
+                    Foreground = headerBrush,
                     FontSize = 12,
                     FontWeight = Microsoft.UI.Text.FontWeights.Bold,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -8343,93 +8452,131 @@ namespace IslandOS.UI
                 SingleMonthGrid.Children.Add(header);
             }
 
-            DateTime firstDay = new DateTime(_currentGridMonth.Year, _currentGridMonth.Month, 1);
-            int startDow = (int)firstDay.DayOfWeek;
-            if (startDow == 0) startDow = 7;
-
-            DateTime cur = firstDay.AddDays(-(startDow - 1));
-
-            for (int r = 1; r < 7; r++)
+            _monthGridCells = new MonthGridCell[CalendarCachePolicy.MonthGridCellCount];
+            int idx = 0;
+            for (int r = 1; r < CalendarCachePolicy.MonthGridTotalRows; r++)
             {
-                for (int c = 0; c < 7; c++)
+                for (int c = 0; c < CalendarCachePolicy.MonthGridColumns; c++)
                 {
-                    DateTime cellDate = cur.Date;
-                    bool isCurrentMonth = cellDate.Month == _currentGridMonth.Month;
-                    bool isToday = cellDate == DateTime.Today;
-                    bool isSelected = cellDate == _selectedCalendarDate.Date;
-                    bool hasEvent = eventDates.Contains(cellDate);
-
-                    var cellButton = new Button
-                    {
-                        Style = Application.Current.Resources["IslandCardButtonStyle"] as Style,
-                        CornerRadius = new CornerRadius(9),
-                        Width = 36,
-                        Height = 30,
-                        Margin = new Thickness(0, 2, 0, 2),
-                        Padding = new Thickness(0),
-                        Background = isToday
-                            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 2, 132, 199))
-                            : (isSelected
-                                ? new SolidColorBrush(Windows.UI.Color.FromArgb(55, 56, 189, 248))
-                                : new SolidColorBrush(Microsoft.UI.Colors.Transparent)),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                        VerticalContentAlignment = VerticalAlignment.Stretch
-                    };
-                    IslandStyling.SetSkipDepthStyling(cellButton, true);
-                    AutomationProperties.SetName(cellButton, cellDate.ToString("D"));
-                    AutomationProperties.SetHelpText(cellButton, hasEvent ? "Has scheduled events" : "No scheduled events");
-
                     var dayText = new TextBlock
                     {
-                        Text = cellDate.Day.ToString(),
                         FontSize = 13,
-                        FontWeight = (isToday || isSelected) ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
-                        Foreground = isToday
-                            ? new SolidColorBrush(Microsoft.UI.Colors.White)
-                            : (isCurrentMonth
-                                ? new SolidColorBrush(Microsoft.UI.Colors.White)
-                                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 71, 85, 105))),
+                        FontWeight = Microsoft.UI.Text.FontWeights.Normal,
+                        Foreground = whiteBrush,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
-                        Margin = hasEvent ? new Thickness(0, 0, 0, 4) : new Thickness(0)
+                        Margin = MonthGridDayTextNoDotMargin
+                    };
+
+                    var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
+                    {
+                        Width = 4,
+                        Height = 4,
+                        Fill = headerBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Bottom,
+                        Margin = MonthGridDotMargin,
+                        Visibility = Visibility.Collapsed
                     };
 
                     var inner = new Grid();
                     inner.Children.Add(dayText);
+                    inner.Children.Add(dot);
 
-                    if (hasEvent)
+                    var cellButton = new Button
                     {
-                        var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
-                        {
-                            Width = 4,
-                            Height = 4,
-                            Fill = isToday
-                                ? new SolidColorBrush(Microsoft.UI.Colors.White)
-                                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248)),
-                            HorizontalAlignment = HorizontalAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Bottom,
-                            Margin = new Thickness(0, 0, 0, 3)
-                        };
-                        inner.Children.Add(dot);
-                    }
-
-                    cellButton.Content = inner;
-                    cellButton.Click += (s, args) =>
-                    {
-                        _selectedCalendarDate = cellDate;
-                        _isCalendarGridView = false;
-                        CalendarAgendaContainer.Visibility = Visibility.Visible;
-                        CalendarGridView.Visibility = Visibility.Collapsed;
-                        SyncCalendarViewButtonsUI();
-                        RefreshCalendarUI();
+                        Style = cellStyle,
+                        CornerRadius = MonthGridCellCornerRadius,
+                        Width = 36,
+                        Height = 30,
+                        Margin = MonthGridCellMargin,
+                        Padding = MonthGridZeroPadding,
+                        Background = transparentBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        VerticalContentAlignment = VerticalAlignment.Stretch,
+                        Content = inner
                     };
+                    IslandStyling.SetSkipDepthStyling(cellButton, true);
+                    cellButton.Click += CalendarGridCell_Click;
 
                     Grid.SetRow(cellButton, r);
                     Grid.SetColumn(cellButton, c);
                     SingleMonthGrid.Children.Add(cellButton);
 
-                    cur = cur.AddDays(1);
+                    _monthGridCells[idx++] = new MonthGridCell
+                    {
+                        Button = cellButton,
+                        DayText = dayText,
+                        EventDot = dot
+                    };
+                }
+            }
+        }
+
+        private void CalendarGridCell_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button cellButton && cellButton.Tag is DateTime cellDate)
+            {
+                _selectedCalendarDate = cellDate;
+                _isCalendarGridView = false;
+                CalendarAgendaContainer.Visibility = Visibility.Visible;
+                CalendarGridView.Visibility = Visibility.Collapsed;
+                SyncCalendarViewButtonsUI();
+                RefreshCalendarUI();
+            }
+        }
+
+        private void GenerateSingleMonthGrid()
+        {
+            if (SingleMonthGrid == null || SingleMonthText == null) return;
+
+            EnsureMonthGridInitialized();
+            if (_monthGridCells == null) return;
+
+            SingleMonthText.Text = _currentGridMonth.ToString("MMMM yyyy");
+
+            CalendarCachePolicy.GenerateMonthGridDates(_currentGridMonth, _monthGridDatesBuffer);
+            DateTime today = DateTime.Today;
+            DateTime selectedDate = _selectedCalendarDate.Date;
+            int currentMonth = _currentGridMonth.Month;
+
+            var brushTodayBg = GetCachedBrush(255, 2, 132, 199);
+            var brushSelectedBg = GetCachedBrush(55, 56, 189, 248);
+            var brushTransparent = GetCachedBrush(0, 0, 0, 0);
+            var brushWhite = GetCachedBrush(255, 255, 255, 255);
+            var brushMutedDay = GetCachedBrush(255, 71, 85, 105);
+            var brushEventDot = GetCachedBrush(255, 56, 189, 248);
+
+            for (int i = 0; i < CalendarCachePolicy.MonthGridCellCount; i++)
+            {
+                DateTime cellDate = _monthGridDatesBuffer[i];
+                bool isCurrentMonth = cellDate.Month == currentMonth;
+                bool isToday = cellDate == today;
+                bool isSelected = cellDate == selectedDate;
+                bool hasEvent = _calendarEventDates.Contains(cellDate);
+
+                MonthGridCell cell = _monthGridCells[i];
+                cell.Button.Tag = cellDate;
+                cell.Button.Background = isToday
+                    ? brushTodayBg
+                    : (isSelected ? brushSelectedBg : brushTransparent);
+                AutomationProperties.SetName(cell.Button, cellDate.ToString("D"));
+                AutomationProperties.SetHelpText(cell.Button, hasEvent ? "Has scheduled events" : "No scheduled events");
+
+                cell.DayText.Text = CalendarCachePolicy.FormatDayNumber(cellDate.Day);
+                cell.DayText.FontWeight = (isToday || isSelected)
+                    ? Microsoft.UI.Text.FontWeights.Bold
+                    : Microsoft.UI.Text.FontWeights.Normal;
+                cell.DayText.Foreground = (isToday || isCurrentMonth)
+                    ? brushWhite
+                    : brushMutedDay;
+                cell.DayText.Margin = hasEvent ? MonthGridDayTextWithDotMargin : MonthGridDayTextNoDotMargin;
+
+                cell.EventDot.Visibility = hasEvent ? Visibility.Visible : Visibility.Collapsed;
+                if (hasEvent)
+                {
+                    cell.EventDot.Fill = isToday ? brushWhite : brushEventDot;
                 }
             }
         }
