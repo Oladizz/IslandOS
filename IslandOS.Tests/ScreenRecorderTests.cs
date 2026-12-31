@@ -192,5 +192,69 @@ namespace IslandOS.Tests
             Assert.True(cmd.IsValid);
             Assert.Equal(RecorderCommandAction.TestMic, cmd.Action);
         }
+
+        [Fact]
+        public void HadCaptionAudioThisSession_PersistsAfterMidSessionMute_AndResetsOnNewSession()
+        {
+            var state = new RecorderStateSnapshot
+            {
+                IsRecording = true,
+                CaptionsEnabled = true,
+                MicEnabled = true
+            };
+
+            state.ResetSessionCaptionAudio();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            // Muting the microphone or disabling captions mid-session must preserve the flag
+            state.MicEnabled = false;
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            state.CaptionsEnabled = false;
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            // Starting a new session with mic muted resets the flag to false
+            state.CaptionsEnabled = true;
+            state.MicEnabled = false;
+            state.ResetSessionCaptionAudio();
+            Assert.False(state.HadCaptionAudioThisSession);
+
+            // Enabling mic mid-session while captions are on sets the flag to true
+            state.MicEnabled = true;
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            // Outside recording, enabling both does not mark a session as having caption audio
+            state.IsRecording = false;
+            state.ResetSessionCaptionAudio();
+            Assert.False(state.HadCaptionAudioThisSession);
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.False(state.HadCaptionAudioThisSession);
+        }
+
+        [Fact]
+        public void RecorderLifecycleAndCaptionWiring_PollsNativeErrorsAndUsesSessionCaptionFlag()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // Controller exposes native status polling and updates session caption audio flag
+            Assert.Contains("PollNativeStatus()", controllerCs);
+            Assert.Contains("NativeInterop.islandos_recorder_is_recording()", controllerCs);
+            Assert.Contains("NativeInterop.GetRecorderLastError()", controllerCs);
+            Assert.Contains("State.ResetSessionCaptionAudio()", controllerCs);
+            Assert.Contains("State.UpdateSessionCaptionAudioFlag()", controllerCs);
+
+            // MainWindow polls native status on RecorderTimer_Tick and handles unexpected stops
+            Assert.Contains("_recorderController.PollNativeStatus()", codeBehind);
+            Assert.Contains("StopScreenRecording(unexpectedNativeError:", codeBehind);
+            Assert.Contains("ShowNotificationBanner(\"RECORDING ERROR\"", codeBehind);
+
+            // StopScreenRecording checks HadCaptionAudioThisSession instead of current MicEnabled
+            Assert.Contains("bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;", codeBehind);
+        }
     }
 }
