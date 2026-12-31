@@ -634,11 +634,14 @@ namespace IslandOS.UI
 
                 foreach (var layer in new FrameworkElement[]
                 {
-                    CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
+                    CollapsedDefaultState, CollapsedStatusBadgeRail, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
                     TimeSlide, BrandSlide, MetricsSlide, BatterySlide
                 })
                 {
-                    _layerShown[layer] = layer.Visibility == Visibility.Visible;
+                    if (layer != null)
+                    {
+                        _layerShown[layer] = layer.Visibility == Visibility.Visible;
+                    }
                 }
                 _currentIdleSlide = TimeSlide;
 
@@ -771,15 +774,39 @@ namespace IslandOS.UI
         // ====================================================================
         // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (PITCH BLACK, BORDERLESS)
         // ====================================================================
+        private CollapsedStatusBadgesState GetCollapsedStatusBadgesState()
+        {
+            int pendingTasks = _focusUiMode ? 0 : _tasksList.Count(t => !t.IsCompleted);
+            bool showRam = _ramAlertEnabled && _isRamHigh;
+            bool showDataGuard = _dataGuardController?.CurrentStatus.IsEnabled == true;
+            bool showVoicePrompt = _voiceTriggerMode == VoiceTriggerMode.SmartPillPrompt
+                && _isExternalTextFocused
+                && !_isVoiceListeningActive
+                && !_isRecordingActive;
+            bool showUpdate = _updateReadyToInstall && !_isRecordingActive;
+            bool showPomodoro = _isTimerRunning;
+            bool showTasks = pendingTasks > 0;
+
+            return new CollapsedStatusBadgesState(
+                ShowRamBadge: showRam,
+                ShowDataGuardBadge: showDataGuard,
+                ShowVoicePromptBadge: showVoicePrompt,
+                ShowUpdateBadge: showUpdate,
+                ShowPomodoroBadge: showPomodoro,
+                ShowTaskBadge: showTasks);
+        }
+
         private void UpdateCollapsedState()
         {
             UpdateCollapsedTimeText();
 
             int pendingTasks = _tasksList.Count(t => !t.IsCompleted);
-            CollapsedTaskIndicator.Visibility = (pendingTasks > 0 && !_focusUiMode) ? Visibility.Visible : Visibility.Collapsed;
+            CollapsedStatusBadgesState badges = GetCollapsedStatusBadgesState();
+
+            CollapsedTaskIndicator.Visibility = badges.ShowTaskBadge ? Visibility.Visible : Visibility.Collapsed;
             CollapsedTaskCount.Text = pendingTasks.ToString();
 
-            if (_isTimerRunning)
+            if (badges.ShowPomodoroBadge)
             {
                 CollapsedPomodoroIndicator.Visibility = Visibility.Visible;
                 int m = _timeRemaining / 60;
@@ -797,7 +824,7 @@ namespace IslandOS.UI
                 CollapsedPomodoroIndicator.Visibility = Visibility.Collapsed;
             }
 
-            if (_ramAlertEnabled && _isRamHigh)
+            if (badges.ShowRamBadge)
             {
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
@@ -814,24 +841,21 @@ namespace IslandOS.UI
 
             if (CollapsedDataGuardIndicator != null)
             {
-                CollapsedDataGuardIndicator.Visibility = _dataGuardController?.CurrentStatus.IsEnabled == true
+                CollapsedDataGuardIndicator.Visibility = badges.ShowDataGuardBadge
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
 
             if (CollapsedVoicePromptBtn != null)
             {
-                CollapsedVoicePromptBtn.Visibility = (_voiceTriggerMode == VoiceTriggerMode.SmartPillPrompt &&
-                                                      _isExternalTextFocused &&
-                                                      !_isVoiceListeningActive &&
-                                                      !_isRecordingActive)
+                CollapsedVoicePromptBtn.Visibility = badges.ShowVoicePromptBadge
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
 
             if (CollapsedUpdateIndicator != null)
             {
-                CollapsedUpdateIndicator.Visibility = (_updateReadyToInstall && !_isRecordingActive)
+                CollapsedUpdateIndicator.Visibility = badges.ShowUpdateBadge
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
@@ -888,6 +912,13 @@ namespace IslandOS.UI
                 {
                     AnimateLayer(layer, layer == activeLayer, 8);
                 }
+            }
+
+            if (CollapsedStatusBadgeRail != null)
+            {
+                bool showBadgeRail = (activeLayer == CollapsedDefaultState || activeLayer == CollapsedMedia)
+                    && badges.HasAnyVisible;
+                AnimateLayer(CollapsedStatusBadgeRail, showBadgeRail, 8);
             }
 
             ApplyShellSurfaceForCurrentMode();
@@ -1624,19 +1655,28 @@ namespace IslandOS.UI
                 }
                 else if (_isMediaActive)
                 {
-                    _targetWidth = string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text) ? 165 : 225;
+                    CollapsedStatusBadgesState badges = GetCollapsedStatusBadgesState();
+                    bool hasTrackTitle = CollapsedTrackTitle != null && !string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text);
+                    CollapsedPillLayout mediaLayout = IslandLayoutMath.ComputeCollapsedMediaLayout(
+                        hasTrackTitle,
+                        badges,
+                        CanvasLogicalW);
+                    if (CollapsedTrackTitle != null)
+                    {
+                        CollapsedTrackTitle.MaxWidth = mediaLayout.TrackTitleMaxWidthDip;
+                    }
+                    _targetWidth = mediaLayout.TargetWidthDip;
                     _targetHeight = 42;
                     _targetRadius = 8;
                 }
                 else
                 {
-                    int pendingTasks = _focusUiMode ? 0 : _tasksList.Count(t => !t.IsCompleted);
-                    bool ramBadge = _ramAlertEnabled && _isRamHigh;
-                    bool dataGuardBadge = _dataGuardController?.CurrentStatus.IsEnabled == true;
-                    bool voicePromptBadge = _voiceTriggerMode == VoiceTriggerMode.SmartPillPrompt && _isExternalTextFocused;
-                    bool updateBadge = _updateReadyToInstall;
-                    int badgeCount = (pendingTasks > 0 ? 1 : 0) + (_isTimerRunning ? 1 : 0) + (ramBadge ? 1 : 0) + (dataGuardBadge ? 1 : 0) + (voicePromptBadge ? 1 : 0) + (updateBadge ? 1 : 0);
-                    _targetWidth = badgeCount >= 3 ? 318 : (badgeCount == 2 ? 256 : (badgeCount == 1 ? 196 : 142));
+                    CollapsedStatusBadgesState badges = GetCollapsedStatusBadgesState();
+                    if (CollapsedTrackTitle != null)
+                    {
+                        CollapsedTrackTitle.MaxWidth = IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip;
+                    }
+                    _targetWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(badges, CanvasLogicalW);
                     _targetHeight = 42;
                     _targetRadius = 8;
                 }
@@ -9590,14 +9630,20 @@ namespace IslandOS.UI
 
         private bool IsCollapsedTopLineActive()
         {
-            return _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine &&
-                   !_isExpanded &&
-                   !_isNotificationShowing &&
-                   !_isRecordingActive &&
-                   !_isVoiceListeningActive &&
-                   !_isOsdHudActive &&
-                   !_isDeviceAlertActive &&
-                   !_isBatteryAlertActive;
+            return IslandLayoutMath.ShouldUseCollapsedTopLine(
+                isTopEdgeLineStyle: _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine,
+                isExpanded: _isExpanded,
+                isNotificationShowing: _isNotificationShowing,
+                isRecordingActive: _isRecordingActive,
+                isVoiceListeningActive: _isVoiceListeningActive,
+                isOsdHudActive: _isOsdHudActive,
+                isDeviceAlertActive: _isDeviceAlertActive,
+                isBatteryAlertActive: _isBatteryAlertActive,
+                isTimerRunning: _isTimerRunning,
+                isHighRamWarningActive: _ramAlertEnabled && _isRamHigh,
+                isDataGuardActive: _dataGuardController?.CurrentStatus.IsEnabled == true,
+                isUpdateReadyToInstall: _updateReadyToInstall,
+                isMediaPlaying: _isMediaPlaying);
         }
 
         private void ApplyShellSurfaceForCurrentMode()

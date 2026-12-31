@@ -13,6 +13,37 @@ namespace IslandOS.UI
         int CornerDiameterPx);
 
     /// <summary>
+    /// Visibility flags for persistent collapsed pill status badges rendered inside CollapsedStatusBadgeRail.
+    /// </summary>
+    internal readonly record struct CollapsedStatusBadgesState(
+        bool ShowRamBadge,
+        bool ShowDataGuardBadge,
+        bool ShowVoicePromptBadge,
+        bool ShowUpdateBadge,
+        bool ShowPomodoroBadge,
+        bool ShowTaskBadge)
+    {
+        public static CollapsedStatusBadgesState None => default;
+
+        public int VisibleCount =>
+            (ShowRamBadge ? 1 : 0)
+            + (ShowDataGuardBadge ? 1 : 0)
+            + (ShowVoicePromptBadge ? 1 : 0)
+            + (ShowUpdateBadge ? 1 : 0)
+            + (ShowPomodoroBadge ? 1 : 0)
+            + (ShowTaskBadge ? 1 : 0);
+
+        public bool HasAnyVisible => VisibleCount > 0;
+    }
+
+    /// <summary>
+    /// Computed logical width and media track title max width for the collapsed pill.
+    /// </summary>
+    internal readonly record struct CollapsedPillLayout(
+        double TargetWidthDip,
+        double TrackTitleMaxWidthDip);
+
+    /// <summary>
     /// Pure layout and GDI region math helpers decoupled from WinUI / Win32 APIs for testability.
     /// </summary>
     internal static class IslandLayoutMath
@@ -23,10 +54,154 @@ namespace IslandOS.UI
         public const double DefaultCanvasLogicalWidth = 580;
         public const double DefaultCanvasLogicalHeight = 480;
 
+        public const double CollapsedHorizontalPaddingDip = 28; // CollapsedContent Padding="14,0"
+        public const double PrimaryToBadgeRailSpacingDip = 8;
+        public const double BadgeRailItemSpacingDip = 6;
+
+        public const double CollapsedIdlePrimaryWidthDip = 96; // IdleCarousel Width="96"
+        public const double MinCollapsedDefaultWidthDip = 142;
+
+        public const double CollapsedMediaChromeWidthDip = 74; // 28 art + 2*10 spacing + 21 waveform + 5 safety buffer
+        public const double DefaultMediaTrackTitleMaxWidthDip = 110;
+        public const double MinMediaTrackTitleMaxWidthDip = 48;
+        public const double MinCollapsedMediaNoTitleWidthDip = 165;
+        public const double MinCollapsedMediaWithTitleWidthDip = 225;
+
+        public const double RamBadgeWidthDip = 80;
+        public const double DataGuardBadgeWidthDip = 22;
+        public const double VoicePromptBadgeWidthDip = 22;
+        public const double UpdateBadgeWidthDip = 68;
+        public const double PomodoroBadgeWidthDip = 52;
+        public const double TaskBadgeWidthDip = 46;
+
         public const double ExpandedHeightPaddingDip = 4;
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
+
+        public static bool ShouldUseCollapsedTopLine(
+            bool isTopEdgeLineStyle,
+            bool isExpanded,
+            bool isNotificationShowing,
+            bool isRecordingActive,
+            bool isVoiceListeningActive,
+            bool isOsdHudActive,
+            bool isDeviceAlertActive,
+            bool isBatteryAlertActive,
+            bool isTimerRunning,
+            bool isHighRamWarningActive,
+            bool isDataGuardActive,
+            bool isUpdateReadyToInstall,
+            bool isMediaPlaying)
+        {
+            return isTopEdgeLineStyle
+                && !isExpanded
+                && !isNotificationShowing
+                && !isRecordingActive
+                && !isVoiceListeningActive
+                && !isOsdHudActive
+                && !isDeviceAlertActive
+                && !isBatteryAlertActive
+                && !isTimerRunning
+                && !isHighRamWarningActive
+                && !isDataGuardActive
+                && !isUpdateReadyToInstall
+                && !isMediaPlaying;
+        }
+
+        public static double ComputeBadgeRailWidth(CollapsedStatusBadgesState badges)
+        {
+            int count = badges.VisibleCount;
+            if (count == 0)
+            {
+                return 0;
+            }
+
+            double width = 0;
+            if (badges.ShowRamBadge) width += RamBadgeWidthDip;
+            if (badges.ShowDataGuardBadge) width += DataGuardBadgeWidthDip;
+            if (badges.ShowVoicePromptBadge) width += VoicePromptBadgeWidthDip;
+            if (badges.ShowUpdateBadge) width += UpdateBadgeWidthDip;
+            if (badges.ShowPomodoroBadge) width += PomodoroBadgeWidthDip;
+            if (badges.ShowTaskBadge) width += TaskBadgeWidthDip;
+
+            width += (count - 1) * BadgeRailItemSpacingDip;
+            return width;
+        }
+
+        public static double ComputeCollapsedMediaTrackTitleMaxWidth(
+            CollapsedStatusBadgesState badges,
+            double canvasLogicalW = DefaultCanvasLogicalWidth)
+        {
+            int count = badges.VisibleCount;
+            double preferredTitleWidth = count switch
+            {
+                <= 1 => DefaultMediaTrackTitleMaxWidthDip,
+                2 => 96,
+                3 => 84,
+                _ => 72
+            };
+
+            double badgeRailWidth = ComputeBadgeRailWidth(badges);
+            double availableForTitle = canvasLogicalW
+                - CollapsedHorizontalPaddingDip
+                - CollapsedMediaChromeWidthDip
+                - (count > 0 ? PrimaryToBadgeRailSpacingDip + badgeRailWidth : 0);
+
+            if (availableForTitle <= 0)
+            {
+                return 0;
+            }
+
+            double boundedMax = Math.Min(preferredTitleWidth, availableForTitle);
+            if (availableForTitle >= MinMediaTrackTitleMaxWidthDip)
+            {
+                return Math.Clamp(boundedMax, MinMediaTrackTitleMaxWidthDip, DefaultMediaTrackTitleMaxWidthDip);
+            }
+
+            return Math.Clamp(boundedMax, 0, DefaultMediaTrackTitleMaxWidthDip);
+        }
+
+        public static double ComputeCollapsedDefaultWidth(
+            CollapsedStatusBadgesState badges,
+            double canvasLogicalW = DefaultCanvasLogicalWidth)
+        {
+            double badgeRailWidth = ComputeBadgeRailWidth(badges);
+            double contentWidth = CollapsedHorizontalPaddingDip
+                + CollapsedIdlePrimaryWidthDip
+                + (badges.HasAnyVisible ? PrimaryToBadgeRailSpacingDip + badgeRailWidth : 0);
+
+            return Math.Clamp(
+                Math.Max(MinCollapsedDefaultWidthDip, contentWidth),
+                MinPillWidthDip,
+                canvasLogicalW);
+        }
+
+        public static CollapsedPillLayout ComputeCollapsedMediaLayout(
+            bool hasTrackTitle,
+            CollapsedStatusBadgesState badges,
+            double canvasLogicalW = DefaultCanvasLogicalWidth)
+        {
+            double trackTitleMaxWidth = ComputeCollapsedMediaTrackTitleMaxWidth(badges, canvasLogicalW);
+            double badgeRailWidth = ComputeBadgeRailWidth(badges);
+            double primaryWidth = hasTrackTitle
+                ? CollapsedMediaChromeWidthDip + trackTitleMaxWidth
+                : CollapsedMediaChromeWidthDip;
+            double minWidth = hasTrackTitle
+                ? MinCollapsedMediaWithTitleWidthDip
+                : MinCollapsedMediaNoTitleWidthDip;
+
+            double contentWidth = CollapsedHorizontalPaddingDip
+                + primaryWidth
+                + (badges.HasAnyVisible ? PrimaryToBadgeRailSpacingDip + badgeRailWidth : 0);
+
+            double targetWidth = Math.Clamp(
+                Math.Max(minWidth, contentWidth),
+                MinPillWidthDip,
+                canvasLogicalW);
+
+            return new CollapsedPillLayout(targetWidth, trackTitleMaxWidth);
+        }
 
         public static bool ShouldUseCompactHwnd(bool isExpanded, bool isNotificationShowing, bool isAnimating)
         {
