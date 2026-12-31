@@ -146,5 +146,33 @@ namespace IslandOS.Tests
             Assert.Contains("x:Name=\"FocusUiModeToggle\"", xaml);
             Assert.Contains("x:Name=\"MoreTabsButton\"", xaml);
         }
+
+        [Fact]
+        public void MainWindowUi_EnforcesUnifiedWidthIconFirstControlsAndCleanCopy()
+        {
+            string root = GetRepoRoot();
+            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // Unified expanded tab width across all 11 tabs
+            Assert.Contains("double logicalW = 516;", codeBehind);
+
+            // Manual recorder command bar removed; search & voice command bars collapsed behind icon triggers
+            Assert.DoesNotContain("x:Name=\"RecordCommandBox\"", xaml);
+            Assert.Contains("x:Name=\"ClipboardSearchContainer\" Grid.Column=\"0\" Visibility=\"Collapsed\"", xaml);
+            Assert.Contains("x:Name=\"DataGuardSearchContainer\" Visibility=\"Collapsed\"", xaml);
+            Assert.Contains("x:Name=\"VoiceCommandContainer\" Visibility=\"Collapsed\"", xaml);
+
+            // Circular CPU/RAM gauges preserved
+            Assert.Contains("<ProgressRing x:Name=\"SysCpuBar\"", xaml);
+            Assert.Contains("<ProgressRing x:Name=\"SysRamBar\"", xaml);
+
+            // Obvious redundant copy removed
+            Assert.DoesNotContain("\"Mic On\"", xaml);
+            Assert.DoesNotContain("\"Cam Off\"", xaml);
+            Assert.DoesNotContain("Click Play to launch", xaml);
+            Assert.DoesNotContain("RECENTLY PLAYED", xaml);
+            Assert.DoesNotContain("Drop / Add", xaml);
+        }
     }
 }

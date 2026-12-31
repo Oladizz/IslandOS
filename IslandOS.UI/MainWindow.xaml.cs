@@ -686,7 +686,7 @@ namespace IslandOS.UI
             _brushRamCriticalBorderWarn = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 248, 113, 113));
             _brushRamCriticalBorderNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 248, 113, 113));
             _brushRamWarningBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 251, 191, 36));
-            _brushRamNormalBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(38, 168, 85, 247));
+            _brushRamNormalBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(20, 255, 255, 255));
             _brushMetricsNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 211, 238));
             _brushCollapsedRamBgCritical = new SolidColorBrush(Windows.UI.Color.FromArgb(70, 239, 68, 68));
             _brushCollapsedRamBgWarning = new SolidColorBrush(Windows.UI.Color.FromArgb(60, 245, 158, 11));
@@ -1509,21 +1509,7 @@ namespace IslandOS.UI
         {
             if (_isExpanded)
             {
-                double logicalW = 500;
-                switch (_activeTab)
-                {
-                    case "Media": logicalW = 490; break;
-                    case "System": logicalW = 510; break;
-                    case "DataGuard": logicalW = 520; break;
-                    case "Record": logicalW = 520; break;
-                    case "Voice": logicalW = 520; break;
-                    case "Calendar": logicalW = _isCalendarGridView ? 450 : 520; break;
-                    case "Tasks": logicalW = 500; break;
-                    case "Clipboard": logicalW = 520; break;
-                    case "Shelf": logicalW = 520; break;
-                    case "Pomodoro": logicalW = 490; break;
-                    case "Settings": logicalW = 490; break;
-                }
+                double logicalW = 516;
 
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
@@ -3073,22 +3059,16 @@ namespace IslandOS.UI
 
         private void UpdateRamThresholdButtonsUI()
         {
-            if (RamAlertToggle != null)
-            {
-                RamAlertToggle.Subtitle = $"Warn in collapsed pill when RAM usage reaches {_ramAlertThreshold}%";
-            }
-
             Button[] btns = { RamThresh75Btn, RamThresh80Btn, RamThresh85Btn, RamThresh90Btn };
             foreach (var btn in btns)
             {
                 if (btn == null) continue;
                 bool active = btn.Tag is string s && int.TryParse(s, out int v) && v == _ramAlertThreshold;
-                btn.Foreground = new SolidColorBrush(active
-                    ? Windows.UI.Color.FromArgb(255, 252, 165, 165)
-                    : Windows.UI.Color.FromArgb(255, 226, 232, 240));
-                btn.BorderBrush = new SolidColorBrush(active
-                    ? Windows.UI.Color.FromArgb(180, 239, 68, 68)
-                    : Windows.UI.Color.FromArgb(40, 255, 255, 255));
+                StyleAudioPresetBtn(btn, active);
+                if (active)
+                {
+                    btn.Foreground = GetCachedBrush(255, 252, 165, 165);
+                }
             }
         }
 
@@ -3733,10 +3713,11 @@ namespace IslandOS.UI
                 SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
                 SysMicMuteIcon.Foreground = isMuted ? _brushRamCritical : _brushStatusConnectedGreen;
             }
-            if (SysMicMuteText != null)
+            if (SysMicMuteBtn != null)
             {
-                SysMicMuteText.Text = isMuted ? "Mic Muted" : "Mic On";
-                SysMicMuteText.Foreground = isMuted ? _brushMicMutedText : _brushMicOnText;
+                SysMicMuteBtn.Background = isMuted ? GetCachedBrush(0x26, 0xEF, 0x44, 0x44) : GetCachedBrush(0xFF, 0x1E, 0x20, 0x26);
+                SysMicMuteBtn.BorderBrush = isMuted ? GetCachedBrush(0x40, 0xEF, 0x44, 0x44) : GetCachedBrush(0x18, 0xFF, 0xFF, 0xFF);
+                AutomationProperties.SetName(SysMicMuteBtn, isMuted ? "Unmute microphone" : "Mute microphone");
             }
         }
 
@@ -4247,10 +4228,9 @@ namespace IslandOS.UI
                     MediaPlayPauseBtn.Glyph = _isMediaPlaying ? "\uE769" : "\uE768";
                     AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, _isMediaPlaying);
 
-                    MediaSourceStatusText.Text = _isMediaPlaying ? $"{appName} • Playing" : $"{appName} • Paused";
-                    MediaSourceDot.Fill = new SolidColorBrush(_isMediaPlaying
-                        ? Windows.UI.Color.FromArgb(255, 29, 185, 84)
-                        : Windows.UI.Color.FromArgb(255, 251, 191, 36));
+                    MediaSourceStatusText.Text = appName;
+                    MediaSourceDot.Visibility = _isMediaPlaying ? Visibility.Visible : Visibility.Collapsed;
+                    MediaSourceDot.Fill = GetCachedBrush(255, 29, 185, 84);
 
                     bool shuffle = playbackInfo.IsShuffleActive ?? false;
                     MediaShuffleBtn.GlyphForeground = new SolidColorBrush(shuffle
@@ -4270,7 +4250,8 @@ namespace IslandOS.UI
                     _isMediaPlaying = false;
                     MediaPlayPauseBtn.Glyph = "\uE768";
                     AutomationHelper.UpdateMediaPlayPauseButton(MediaPlayPauseBtn, false);
-                    MediaSourceStatusText.Text = $"{appName} • Connected";
+                    MediaSourceStatusText.Text = appName;
+                    MediaSourceDot.Visibility = Visibility.Collapsed;
                 }
 
                 SyncAudioWaveformState();
@@ -4538,8 +4519,8 @@ namespace IslandOS.UI
                     var last = _mediaHistory[0];
                     MediaTitleText.Text = last.Title;
                     MediaArtistText.Text = last.Artist;
-                    MediaSourceStatusText.Text = $"Last played on {last.AppName} • Click Play to resume";
-                    MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 148, 163, 184));
+                    MediaSourceStatusText.Text = last.AppName;
+                    MediaSourceDot.Visibility = Visibility.Collapsed;
 
                     if (!string.IsNullOrEmpty(last.ThumbnailPath) && File.Exists(last.ThumbnailPath))
                     {
@@ -4560,10 +4541,10 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    MediaTitleText.Text = "Ready to Play";
-                    MediaArtistText.Text = $"Click Play to launch {_preferredMusicApp}";
-                    MediaSourceStatusText.Text = $"{_preferredMusicApp} • Standby";
-                    MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+                    MediaTitleText.Text = "No Track";
+                    MediaArtistText.Text = "";
+                    MediaSourceStatusText.Text = "";
+                    MediaSourceDot.Visibility = Visibility.Collapsed;
                     AlbumArtImage.Source = null;
                     AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
                 }
@@ -4738,8 +4719,9 @@ namespace IslandOS.UI
                     ? targetAppOverride
                     : _preferredMusicApp;
 
-                MediaSourceStatusText.Text = $"Connecting to {app}...";
-                MediaSourceDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 189, 248));
+                MediaSourceStatusText.Text = app;
+                MediaSourceDot.Visibility = Visibility.Visible;
+                MediaSourceDot.Fill = GetCachedBrush(255, 56, 189, 248);
 
                 bool launched = false;
                 if (app == "Spotify")
@@ -6082,6 +6064,42 @@ namespace IslandOS.UI
             RecalculateTargetSize();
         }
 
+        private void SetClipboardSearchOpen(bool open)
+        {
+            if (ClipboardSearchContainer != null) ClipboardSearchContainer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            if (ClipboardHeaderTitle != null) ClipboardHeaderTitle.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+            if (ClipboardSearchToggleBtn != null)
+            {
+                ClipboardSearchToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                ClipboardSearchToggleBtn.BorderBrush = open ? GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+            }
+            if (open)
+            {
+                ClipboardSearchBox?.Focus(FocusState.Programmatic);
+            }
+            else if (ClipboardSearchBox != null && !string.IsNullOrEmpty(ClipboardSearchBox.Text))
+            {
+                ClipboardSearchBox.Text = "";
+                _clipboardSearchDebounceTimer?.Stop();
+                RefreshClipboardFilter();
+            }
+        }
+
+        private void ClipboardSearchToggle_Click(object sender, RoutedEventArgs e)
+        {
+            bool isOpen = ClipboardSearchContainer?.Visibility == Visibility.Visible;
+            SetClipboardSearchOpen(!isOpen);
+        }
+
+        private void ClipboardSearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                SetClipboardSearchOpen(false);
+            }
+        }
+
         private void ClipboardSearchBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             if (!_isUiInitialized) return;
@@ -6658,7 +6676,7 @@ namespace IslandOS.UI
             if (sender is Button b && b.Tag is string tagStr && int.TryParse(tagStr, out int mins))
             {
                 _isBreakPhase = false;
-                TimerStatus.Text = "FOCUS";
+                TimerStatus.Text = "Focus";
                 TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                 SetCustomFocusMinutes(mins);
             }
@@ -6669,7 +6687,7 @@ namespace IslandOS.UI
             if (sender is Button b && b.Tag is string deltaStr && int.TryParse(deltaStr, out int delta))
             {
                 _isBreakPhase = false;
-                TimerStatus.Text = "FOCUS";
+                TimerStatus.Text = "Focus";
                 TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                 SetCustomFocusMinutes(_customFocusMinutes + delta);
             }
@@ -6729,7 +6747,7 @@ namespace IslandOS.UI
             _isBreakPhase = false;
             _timeRemaining = _customFocusMinutes * 60;
             TimerText.Text = $"{_customFocusMinutes:D2}:00";
-            TimerStatus.Text = "FOCUS";
+            TimerStatus.Text = "Focus";
             TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
             PomodoroPlayPauseBtn.Glyph = "\uE768";
             AutomationHelper.UpdatePomodoroPlayPauseButton(PomodoroPlayPauseBtn, _isTimerRunning, _isBreakPhase);
@@ -6771,7 +6789,7 @@ namespace IslandOS.UI
                 _isBreakPhase = true;
                 _timeRemaining = _customBreakMinutes * 60;
                 TimerText.Text = $"{_customBreakMinutes:D2}:00";
-                TimerStatus.Text = "BREAK";
+                TimerStatus.Text = "Break";
                 TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129));
 
                 if (notify)
@@ -6784,7 +6802,7 @@ namespace IslandOS.UI
                 _isBreakPhase = false;
                 _timeRemaining = _customFocusMinutes * 60;
                 TimerText.Text = $"{_customFocusMinutes:D2}:00";
-                TimerStatus.Text = "FOCUS";
+                TimerStatus.Text = "Focus";
                 TimerStatus.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
 
                 if (notify)
@@ -6809,7 +6827,7 @@ namespace IslandOS.UI
                     dots[i].Child = new FontIcon
                     {
                         Glyph = "\uE73E",
-                        FontSize = 14,
+                        FontSize = 9,
                         Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 11, 12, 16)),
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
@@ -6819,7 +6837,7 @@ namespace IslandOS.UI
                 {
                     dots[i].Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                     dots[i].BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(64, 245, 158, 11));
-                    dots[i].BorderThickness = new Thickness(2);
+                    dots[i].BorderThickness = new Thickness(1.5);
                     dots[i].Child = null;
                 }
             }
@@ -7533,13 +7551,12 @@ namespace IslandOS.UI
             {
                 RecPillMicMeter.Visibility = s.MicEnabled ? Visibility.Visible : Visibility.Collapsed;
             }
-            if (RecordOptMicBtn != null && RecordOptMicIcon != null && RecordOptMicText != null)
+            if (RecordOptMicBtn != null && RecordOptMicIcon != null)
             {
-                RecordOptMicBtn.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordOptMicBtn.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                RecordOptMicBtn.BorderBrush = s.MicEnabled ? GetCachedBrush(0x3D, 0x10, 0xB9, 0x81) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
                 RecordOptMicIcon.Glyph = s.MicEnabled ? "\uE720" : "\uEC54";
-                RecordOptMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 148, 163, 184);
-                RecordOptMicText.Text = s.MicEnabled ? "Mic On" : "Mic Off";
-                RecordOptMicText.Foreground = s.MicEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 142, 149, 162);
             }
 
             // Noise Cancellation (Pill + Panel)
@@ -7550,10 +7567,11 @@ namespace IslandOS.UI
             }
             if (RecordOptNcBtn != null && RecordOptNcIcon != null && RecordOptNcText != null)
             {
-                RecordOptNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x22, 0x06, 0xB6, 0xD4) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                RecordOptNcIcon.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 148, 163, 184);
-                RecordOptNcText.Text = s.NoiseCancellationEnabled ? "NC On" : "NC Off";
-                RecordOptNcText.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x22, 0x06, 0xB6, 0xD4) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                RecordOptNcBtn.BorderBrush = s.NoiseCancellationEnabled ? GetCachedBrush(0x3D, 0x06, 0xB6, 0xD4) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+                RecordOptNcIcon.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 142, 149, 162);
+                RecordOptNcText.Text = "NC";
+                RecordOptNcText.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 244, 244, 246) : GetCachedBrush(255, 142, 149, 162);
             }
 
             // System Audio (Pill + Panel)
@@ -7563,13 +7581,12 @@ namespace IslandOS.UI
                 RecPillSysAudioIcon.Glyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
                 RecPillSysAudioIcon.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 148, 163, 184);
             }
-            if (RecordOptSysAudioBtn != null && RecordOptSysAudioIcon != null && RecordOptSysAudioText != null)
+            if (RecordOptSysAudioBtn != null && RecordOptSysAudioIcon != null)
             {
-                RecordOptSysAudioBtn.Background = s.SystemAudioEnabled ? GetCachedBrush(0x22, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
+                RecordOptSysAudioBtn.Background = s.SystemAudioEnabled ? GetCachedBrush(0x22, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                RecordOptSysAudioBtn.BorderBrush = s.SystemAudioEnabled ? GetCachedBrush(0x3D, 0x38, 0xBD, 0xF8) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
                 RecordOptSysAudioIcon.Glyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
-                RecordOptSysAudioIcon.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 148, 163, 184);
-                RecordOptSysAudioText.Text = s.SystemAudioEnabled ? "Audio On" : "Audio Off";
-                RecordOptSysAudioText.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptSysAudioIcon.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 142, 149, 162);
             }
 
             // Camera (Pill + Panel)
@@ -7578,12 +7595,11 @@ namespace IslandOS.UI
                 RecPillCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x26, 0xEC, 0x48, 0x99) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
                 RecPillCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 148, 163, 184);
             }
-            if (RecordOptCamBtn != null && RecordOptCamIcon != null && RecordOptCamText != null)
+            if (RecordOptCamBtn != null && RecordOptCamIcon != null)
             {
-                RecordOptCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x22, 0xEC, 0x48, 0x99) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                RecordOptCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 148, 163, 184);
-                RecordOptCamText.Text = s.CameraEnabled ? "Cam On" : "Cam Off";
-                RecordOptCamText.Foreground = s.CameraEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x22, 0xEC, 0x48, 0x99) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                RecordOptCamBtn.BorderBrush = s.CameraEnabled ? GetCachedBrush(0x3D, 0xEC, 0x48, 0x99) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+                RecordOptCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 142, 149, 162);
             }
 
             // Captions (CC) via Telegram TinyASR (Pill + Panel)
@@ -7592,12 +7608,11 @@ namespace IslandOS.UI
                 RecPillCcBtn.Background = s.CaptionsEnabled ? GetCachedBrush(0x26, 0x22, 0xD3, 0xEE) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
                 RecPillCcText.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 148, 163, 184);
             }
-            if (RecordOptCcBtn != null && RecordOptCcIcon != null && RecordOptCcText != null)
+            if (RecordOptCcBtn != null && RecordOptCcIcon != null)
             {
-                RecordOptCcBtn.Background = s.CaptionsEnabled ? GetCachedBrush(0x22, 0x22, 0xD3, 0xEE) : GetCachedBrush(0xFF, 0x16, 0x1A, 0x22);
-                RecordOptCcIcon.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 148, 163, 184);
-                RecordOptCcText.Text = s.CaptionsEnabled ? "CC On" : "CC Off";
-                RecordOptCcText.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 226, 232, 240) : GetCachedBrush(255, 148, 163, 184);
+                RecordOptCcBtn.Background = s.CaptionsEnabled ? GetCachedBrush(0x22, 0x22, 0xD3, 0xEE) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                RecordOptCcBtn.BorderBrush = s.CaptionsEnabled ? GetCachedBrush(0x3D, 0x22, 0xD3, 0xEE) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+                RecordOptCcIcon.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 142, 149, 162);
             }
 
             // Quick Audio Mode Presets (Both / System Only / Mic Only / Silent)
@@ -7966,25 +7981,6 @@ namespace IslandOS.UI
             }
         }
 
-        private async void RecordCommandBox_KeyDown(object sender, KeyRoutedEventArgs e)
-        {
-            if (e.Key == VirtualKey.Enter && RecordCommandBox != null)
-            {
-                e.Handled = true;
-                string text = RecordCommandBox.Text;
-                RecordCommandBox.Text = "";
-                await ExecuteRecorderCommandAsync(text);
-            }
-        }
-
-        private async void RecordRunCommand_Click(object sender, RoutedEventArgs e)
-        {
-            if (RecordCommandBox == null) return;
-            string text = RecordCommandBox.Text;
-            RecordCommandBox.Text = "";
-            await ExecuteRecorderCommandAsync(text);
-        }
-
         private void RecordOpenLastVideo_Click(object sender, RoutedEventArgs e)
         {
             string path = _recorderController?.State.LastOutputPath;
@@ -8155,6 +8151,7 @@ namespace IslandOS.UI
 
             if (status.IsBusy)
             {
+                DataGuardStatusBadge.Visibility = Visibility.Visible;
                 DataGuardStatusBadge.Background = _brushDataGuardBusyBg;
                 DataGuardStatusBadgeText.Foreground = _brushDataGuardBusyText;
                 DataGuardStatusBadgeText.Text = "BUSY";
@@ -8185,6 +8182,7 @@ namespace IslandOS.UI
 
             if (status.IsEnabled)
             {
+                DataGuardStatusBadge.Visibility = Visibility.Visible;
                 DataGuardStatusBadge.Background = _brushDataGuardOnBg;
                 DataGuardStatusBadgeText.Foreground = _brushDataGuardOnText;
                 DataGuardStatusBadgeText.Text = "ON";
@@ -8196,22 +8194,18 @@ namespace IslandOS.UI
                 }
                 else if (allowedAppsCount == 0)
                 {
-                    DataGuardStatusText.Text = "On — 0 apps checked. All non-essential internet is blocked.";
+                    DataGuardStatusText.Text = "Blocking all";
                     DataGuardStatusText.Foreground = _brushDataGuardBusyText;
                 }
                 else
                 {
-                    DataGuardStatusText.Text = !string.IsNullOrWhiteSpace(status.Message)
-                        ? status.Message
-                        : $"On — {status.AllowedAppCount} app(s) allowed ({status.AllowedExecutableCount} exe rules).";
+                    DataGuardStatusText.Text = $"{status.AllowedAppCount} allowed";
                     DataGuardStatusText.Foreground = _brushDataGuardStatusOn;
                 }
             }
             else
             {
-                DataGuardStatusBadge.Background = _brushDataGuardOffBg;
-                DataGuardStatusBadgeText.Foreground = _brushDataGuardOffText;
-                DataGuardStatusBadgeText.Text = "OFF";
+                DataGuardStatusBadge.Visibility = Visibility.Collapsed;
 
                 if (!string.IsNullOrWhiteSpace(status.LastError))
                 {
@@ -8220,12 +8214,12 @@ namespace IslandOS.UI
                 }
                 else if (allowedAppsCount > 0)
                 {
-                    DataGuardStatusText.Text = $"Off — {allowedAppsCount} app(s) checked. Turn ON to block everything else.";
+                    DataGuardStatusText.Text = $"Off · {allowedAppsCount} selected";
                     DataGuardStatusText.Foreground = _brushDataGuardOffText;
                 }
                 else
                 {
-                    DataGuardStatusText.Text = "Off — all apps can use data. Turn ON to allow only checked apps.";
+                    DataGuardStatusText.Text = "Off";
                     DataGuardStatusText.Foreground = _brushDataGuardOffText;
                 }
             }
@@ -8503,6 +8497,44 @@ namespace IslandOS.UI
             }
         }
 
+        private void SetDataGuardSearchOpen(bool open)
+        {
+            if (DataGuardSearchContainer != null) DataGuardSearchContainer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            if (DataGuardSearchToggleBtn != null)
+            {
+                DataGuardSearchToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                DataGuardSearchToggleBtn.BorderBrush = open ? GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+            }
+            if (open)
+            {
+                DataGuardSearchBox?.Focus(FocusState.Programmatic);
+            }
+            else if (DataGuardSearchBox != null && !string.IsNullOrEmpty(DataGuardSearchBox.Text))
+            {
+                DataGuardSearchBox.Text = "";
+                ApplyDataGuardFilter();
+            }
+            if (_isExpanded && _activeTab == "DataGuard")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void DataGuardSearchToggle_Click(object sender, RoutedEventArgs e)
+        {
+            bool isOpen = DataGuardSearchContainer?.Visibility == Visibility.Visible;
+            SetDataGuardSearchOpen(!isOpen);
+        }
+
+        private void DataGuardSearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                SetDataGuardSearchOpen(false);
+            }
+        }
+
         private void DataGuardSearchBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             ApplyDataGuardFilter();
@@ -8652,9 +8684,7 @@ namespace IslandOS.UI
                 WifiSessionAppsEmptyText.Visibility = _wifiSessionApps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 if (_wifiSessionApps.Count == 0)
                 {
-                    WifiSessionAppsEmptyText.Text = snap.IsConnected
-                        ? "Per-app breakdown appears once Windows logs Wi-Fi usage (~1 min)."
-                        : "No per-app breakdown was logged for that session.";
+                    WifiSessionAppsEmptyText.Text = "No app data yet";
                 }
             }
         }
@@ -8664,6 +8694,11 @@ namespace IslandOS.UI
             _isDataGuardWifiView = showWifiUsage;
 
             if (DataGuardAppsView != null) DataGuardAppsView.Visibility = showWifiUsage ? Visibility.Collapsed : Visibility.Visible;
+            if (DataGuardAppsToolbar != null) DataGuardAppsToolbar.Visibility = showWifiUsage ? Visibility.Collapsed : Visibility.Visible;
+            if (showWifiUsage && DataGuardSearchContainer != null && DataGuardSearchContainer.Visibility == Visibility.Visible)
+            {
+                SetDataGuardSearchOpen(false);
+            }
             if (DataGuardWifiUsageView != null) DataGuardWifiUsageView.Visibility = showWifiUsage ? Visibility.Visible : Visibility.Collapsed;
 
             StyleAudioPresetBtn(DataGuardAppsViewBtn, !showWifiUsage);
@@ -9176,7 +9211,7 @@ namespace IslandOS.UI
             DispatcherQueue.TryEnqueue(() =>
             {
                 UpdateVoiceUi(_tinyAsrService.GetSnapshot());
-                if (VoiceTranscriptText != null) VoiceTranscriptText.Text = result.Message;
+                SetVoiceTranscript(result.Message);
             });
         }
 
@@ -9225,8 +9260,45 @@ namespace IslandOS.UI
             StopVoiceListeningAndFinalize();
         }
 
+        private void SetVoiceCommandOpen(bool open)
+        {
+            if (VoiceCommandContainer != null) VoiceCommandContainer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            if (VoiceCommandToggleBtn != null)
+            {
+                VoiceCommandToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                VoiceCommandToggleBtn.BorderBrush = open ? GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+            }
+            if (open)
+            {
+                VoiceAssistantCommandBox?.Focus(FocusState.Programmatic);
+            }
+            if (_isExpanded && _activeTab == "Voice")
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void VoiceCommandToggle_Click(object sender, RoutedEventArgs e)
+        {
+            bool isOpen = VoiceCommandContainer?.Visibility == Visibility.Visible;
+            SetVoiceCommandOpen(!isOpen);
+        }
+
+        private void SetVoiceTranscript(string text)
+        {
+            if (VoiceTranscriptText == null) return;
+            VoiceTranscriptText.Text = text ?? "";
+            VoiceTranscriptText.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         private async void VoiceAssistantCommandBox_KeyDown(object sender, KeyRoutedEventArgs e)
         {
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                SetVoiceCommandOpen(false);
+                return;
+            }
             if (e.Key == VirtualKey.Enter && VoiceAssistantCommandBox != null)
             {
                 e.Handled = true;
@@ -9278,7 +9350,7 @@ namespace IslandOS.UI
             var (ok, message) = await _tinyAsrService.StartListeningAsync(assistantMode, autoStopOnSilence);
             if (!ok)
             {
-                if (VoiceTranscriptText != null) VoiceTranscriptText.Text = message;
+                SetVoiceTranscript(message);
                 ShowNotificationBanner("TINYASR VOICE", "Could not start mic", message, "\uE720");
                 UpdateVoiceUi(_tinyAsrService.GetSnapshot());
                 return;
@@ -9323,7 +9395,7 @@ namespace IslandOS.UI
                 else
                 {
                     TinyAsrService.TypeTextIntoFocusedWindow(tail);
-                    if (VoiceTranscriptText != null) VoiceTranscriptText.Text = $"Typed: \"{tail}\"";
+                    SetVoiceTranscript($"Typed: \"{tail}\"");
                 }
             }
         }
@@ -9353,7 +9425,7 @@ namespace IslandOS.UI
                 else
                 {
                     TinyAsrService.TypeTextIntoFocusedWindow(committed + " ");
-                    if (VoiceTranscriptText != null) VoiceTranscriptText.Text = $"Typed: \"{committed}\"";
+                    SetVoiceTranscript($"Typed: \"{committed}\"");
                 }
             }
 
@@ -9374,7 +9446,7 @@ namespace IslandOS.UI
                 StopVoiceListeningAndFinalize();
                 if (!string.IsNullOrWhiteSpace(nativeErr))
                 {
-                    if (VoiceTranscriptText != null) VoiceTranscriptText.Text = $"Mic error: {nativeErr}";
+                    SetVoiceTranscript($"Mic error: {nativeErr}");
                     if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
                     ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720");
                 }
@@ -9427,43 +9499,45 @@ namespace IslandOS.UI
 
             if (VoiceDownloadModelBtn != null)
             {
-                if (snap.IsDownloading)
+                if (snap.ModelsLoaded)
                 {
+                    VoiceDownloadModelBtn.Visibility = Visibility.Collapsed;
+                }
+                else if (snap.IsDownloading)
+                {
+                    VoiceDownloadModelBtn.Visibility = Visibility.Visible;
                     VoiceDownloadModelBtn.IsEnabled = false;
                     VoiceDownloadModelBtn.Content = $"{snap.DownloadPercent}%";
                 }
-                else if (snap.ModelsLoaded)
-                {
-                    VoiceDownloadModelBtn.IsEnabled = false;
-                    VoiceDownloadModelBtn.Content = "Offline Ready";
-                }
                 else if (snap.ModelsDownloaded)
                 {
+                    VoiceDownloadModelBtn.Visibility = Visibility.Visible;
                     VoiceDownloadModelBtn.IsEnabled = true;
-                    VoiceDownloadModelBtn.Content = "Load Model";
+                    VoiceDownloadModelBtn.Content = "Load";
                 }
                 else
                 {
+                    VoiceDownloadModelBtn.Visibility = Visibility.Visible;
                     VoiceDownloadModelBtn.IsEnabled = true;
-                    VoiceDownloadModelBtn.Content = "Download (34 MB)";
+                    VoiceDownloadModelBtn.Content = "Download";
                 }
             }
 
-            if (TinyAsrBadgeText != null)
+            if (TinyAsrBadge != null)
             {
-                TinyAsrBadgeText.Text = snap.ModelsLoaded ? "OFFLINE" : (snap.ModelsDownloaded ? "READY" : "TinyASR");
+                TinyAsrBadge.Visibility = Visibility.Collapsed;
             }
 
             if (VoiceDictateBtn != null)
             {
                 bool dictating = snap.IsListening && !snap.IsAssistantMode;
-                VoiceDictateBtn.Content = dictating ? "Stop Dictating" : "Dictate (Ctrl+Shift+Space)";
+                VoiceDictateBtn.Content = dictating ? "Stop" : "Dictate";
             }
 
             if (VoiceAskAssistantBtn != null)
             {
                 bool assisting = snap.IsListening && snap.IsAssistantMode;
-                VoiceAskAssistantBtn.Content = assisting ? "Stop Listening" : "Ask Assistant (Ctrl+Shift+V)";
+                VoiceAskAssistantBtn.Content = assisting ? "Stop" : "Assistant";
             }
 
             if (VoiceLiveMeterBar != null)
@@ -9483,7 +9557,7 @@ namespace IslandOS.UI
             if (!intent.IsMatched)
             {
                 reply = $"Heard \"{trimmed}\" — try: open chrome, open wifi settings, youtube.com, volume 60, start recording, top line.";
-                if (VoiceTranscriptText != null) VoiceTranscriptText.Text = reply;
+                SetVoiceTranscript(reply);
                 if (!_isExpanded) ShowNotificationBanner("ASSISTANT", "Command not matched", trimmed, "\uE720");
                 return reply;
             }
@@ -9653,7 +9727,7 @@ namespace IslandOS.UI
                         _isBreakPhase = false;
                         _timeRemaining = mins * 60;
                         if (TimerText != null) TimerText.Text = $"{mins:D2}:00";
-                        if (TimerStatus != null) TimerStatus.Text = "FOCUS";
+                        if (TimerStatus != null) TimerStatus.Text = "Focus";
                         _pomodoroTimer?.Start();
                         _isTimerRunning = true;
                         if (PomodoroPlayPauseBtn != null) PomodoroPlayPauseBtn.Glyph = "\uE769";
@@ -9719,7 +9793,7 @@ namespace IslandOS.UI
                 reply = $"Command failed: {ex.Message}";
             }
 
-            if (VoiceTranscriptText != null) VoiceTranscriptText.Text = reply;
+            SetVoiceTranscript(reply);
             if (!_isExpanded)
             {
                 ShowNotificationBanner("ASSISTANT", trimmed, reply, "\uE720");

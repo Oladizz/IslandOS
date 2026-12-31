@@ -126,7 +126,6 @@ namespace IslandOS.Tests
             Assert.Contains("x:Name=\"RecPillStopBtn\"", xaml);
             Assert.Contains("x:Name=\"RecordTab\"", xaml);
             Assert.Contains("x:Name=\"RecordPanel\"", xaml);
-            Assert.Contains("x:Name=\"RecordCommandBox\"", xaml);
 
             // Pill MUST NOT open/expand during active recording
             Assert.Contains("if (_isRecordingActive)", codeBehind);

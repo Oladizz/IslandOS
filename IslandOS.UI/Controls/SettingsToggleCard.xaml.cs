@@ -23,7 +23,7 @@ namespace IslandOS.UI.Controls
                 nameof(Subtitle),
                 typeof(string),
                 typeof(SettingsToggleCard),
-                new PropertyMetadata(string.Empty));
+                new PropertyMetadata(string.Empty, OnSubtitleChanged));
 
         public static readonly DependencyProperty IsOnProperty =
             DependencyProperty.Register(
@@ -58,6 +58,7 @@ namespace IslandOS.UI.Controls
         public SettingsToggleCard()
         {
             InitializeComponent();
+            UpdateSubtitleVisibility();
         }
 
         public string Title
@@ -129,6 +130,24 @@ namespace IslandOS.UI.Controls
             {
                 card.FooterPresenter.Content = e.NewValue;
                 card.FooterPresenter.Visibility = e.NewValue != null ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private static void OnSubtitleChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            if (d is SettingsToggleCard card)
+            {
+                card.UpdateSubtitleVisibility();
+            }
+        }
+
+        private void UpdateSubtitleVisibility()
+        {
+            if (SubtitleTextBlock != null)
+            {
+                SubtitleTextBlock.Visibility = string.IsNullOrWhiteSpace(Subtitle)
+                    ? Visibility.Collapsed
+                    : Visibility.Visible;
             }
         }
 

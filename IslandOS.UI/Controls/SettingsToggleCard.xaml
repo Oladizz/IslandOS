@@ -23,7 +23,8 @@
                     <TextBlock x:Name="SubtitleTextBlock"
                                Text="{x:Bind Subtitle, Mode=OneWay}"
                                Foreground="#8E95A2"
-                               FontSize="11.5"/>
+                               FontSize="11.5"
+                               Visibility="Collapsed"/>
                 </StackPanel>
                 <ToggleSwitch x:Name="CardToggleSwitch"
                               Grid.Column="1"

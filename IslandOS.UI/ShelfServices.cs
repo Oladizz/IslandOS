@@ -474,8 +474,8 @@ namespace IslandOS.UI
         public int FileCount => _files.Count;
 
         public string StatusText => _files.Count == 0
-            ? "Drop files here — drag out copies as many times as you like"
-            : $"{_files.Count} {(_files.Count == 1 ? "file" : "files")} on shelf — drag out copies anytime (files stay on shelf)";
+            ? "Drop files here"
+            : $"{_files.Count} {(_files.Count == 1 ? "file" : "files")}";
 
         /// <summary>
         /// Loads persisted paths into memory without touching File.Exists or populating UI items.
