@@ -134,13 +134,17 @@ namespace IslandOS.Tests
             Assert.Contains("SetExcludeFromCapture(_hwnd, true)", codeBehind);
             Assert.Contains("SetExcludeFromCapture(_hwnd, false)", codeBehind);
 
-            // Global hotkeys and CLI command forwarding wired
-            Assert.Contains("RegisterHotKey(_hwnd, 2, 0x0006, 0x52)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 3, 0x0006, 0x50)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 4, 0x0006, 0x4D)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 5, 0x0006, 0x4E)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 6, 0x0006, 0x43)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 7, 0x0006, 0x41)", codeBehind);
+            // Context-scoped hotkeys and CLI command forwarding wired
+            string hotkeyManagerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "GlobalHotkeyManager.cs"));
+            Assert.Contains("_hotkeyManager.RegisterStartupHotkeys(_hwnd)", codeBehind);
+            Assert.Contains("_hotkeyManager.RegisterRecordingHotkeys(_hwnd)", codeBehind);
+            Assert.Contains("_hotkeyManager.UnregisterRecordingHotkeys(_hwnd)", codeBehind);
+            Assert.Contains("HotkeyAction.ToggleRecording", hotkeyManagerCs);
+            Assert.Contains("HotkeyAction.PauseResumeRecording", hotkeyManagerCs);
+            Assert.Contains("HotkeyAction.ToggleRecordingMic", hotkeyManagerCs);
+            Assert.Contains("HotkeyAction.ToggleNoiseCancellation", hotkeyManagerCs);
+            Assert.Contains("HotkeyAction.ToggleRecordingCamera", hotkeyManagerCs);
+            Assert.Contains("HotkeyAction.ToggleSystemAudio", hotkeyManagerCs);
             Assert.Contains("ScreenRecorderCommandParser.CliFlag", programCs);
             Assert.Contains("ScreenRecorderController.SendCliCommandAsync", programCs);
 

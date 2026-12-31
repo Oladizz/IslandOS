@@ -243,6 +243,7 @@ namespace IslandOS.UI
         private bool _capsLockInitialized = false;
 
         // OS Callback Handles & Subscription State
+        private readonly GlobalHotkeyManager _hotkeyManager = new GlobalHotkeyManager();
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
         private bool _rawInputRegistered = false;
         private bool _hardwareMonitorsDisposed = false;
@@ -685,12 +686,6 @@ namespace IslandOS.UI
         private const uint RIDEV_REMOVE = 0x00000001;
         private const uint RIDEV_INPUTSINK = 0x00000100;
         private const ushort VK_CAPITAL = 0x14;
-
-        [DllImport("user32.dll")]
-        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-
-        [DllImport("user32.dll")]
-        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         public delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
         private SubclassProc _subclassProc;
@@ -1610,17 +1605,11 @@ namespace IslandOS.UI
                 RecalculateTargetSize(immediate: true);
                 PlaceCanvasWindow();
 
-                // Global Hotkey: Win + Shift + I
-                RegisterHotKey(_hwnd, 1, 0x000C, 0x49);
-                // Recorder Global Hotkeys: Ctrl + Shift + R / P / M / N / C / A (MOD_CONTROL=0x0002 | MOD_SHIFT=0x0004 = 0x0006)
-                RegisterHotKey(_hwnd, 2, 0x0006, 0x52); // Ctrl+Shift+R: Start/Stop Recording
-                RegisterHotKey(_hwnd, 3, 0x0006, 0x50); // Ctrl+Shift+P: Pause/Resume
-                RegisterHotKey(_hwnd, 4, 0x0006, 0x4D); // Ctrl+Shift+M: Toggle Mic
-                RegisterHotKey(_hwnd, 5, 0x0006, 0x4E); // Ctrl+Shift+N: Toggle Noise Cancellation
-                RegisterHotKey(_hwnd, 6, 0x0006, 0x43); // Ctrl+Shift+C: Toggle Camera
-                RegisterHotKey(_hwnd, 7, 0x0006, 0x41); // Ctrl+Shift+A: Toggle System Audio
-                RegisterHotKey(_hwnd, 8, 0x0006, 0x20); // Ctrl+Shift+Space: TinyASR Voice Typing
-                RegisterHotKey(_hwnd, 9, 0x0006, 0x56); // Ctrl+Shift+V: Voice Assistant ("Siri" command)
+                // Register only the four always-on global hotkeys at startup (Win+Shift+I, Ctrl+Shift+R, Ctrl+Shift+Space, Win+Shift+L).
+                // Recording-only controls (Ctrl+Shift+P/M/N/C/A) stay unbound while idle and are scoped to active recordings.
+                var startupConflicts = _hotkeyManager.RegisterStartupHotkeys(_hwnd);
+                RefreshKeyboardShortcutsUI();
+                ShowHotkeyConflictBanner(startupConflicts, isRecordingScope: false);
                 _subclassProc = new SubclassProc(WindowProc);
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
 
@@ -3508,7 +3497,7 @@ namespace IslandOS.UI
             {
                 if (_isExiting) return;
                 _isExiting = true;
-                if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                _hotkeyManager.UnregisterAll(_hwnd);
                 await ShutdownDataGuardBeforeExitAsync();
                 CleanupHardwareMonitors();
                 await FlushAndDisposeShutdownResourcesAsync();
@@ -4157,8 +4146,156 @@ namespace IslandOS.UI
                     UpdatePositionLockUI();
                     UpdateRamThresholdButtonsUI();
                     ApplyShellStyleButtonsUI();
+                    RefreshKeyboardShortcutsUI();
                     if (_appUpdateService != null) ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
                     break;
+            }
+        }
+
+        private void ShowHotkeyConflictBanner(IReadOnlyList<HotkeyStatusEntry> conflicts, bool isRecordingScope)
+        {
+            if (conflicts == null || conflicts.Count == 0) return;
+
+            string title = isRecordingScope
+                ? "Recording shortcut conflict"
+                : "Shortcut conflict detected";
+            string body = GlobalHotkeyManager.FormatConflictWarningBody(conflicts);
+            ShowNotificationBanner("SHORTCUTS", title, body, "\uE7BA", "Settings");
+        }
+
+        private void RefreshKeyboardShortcutsUI()
+        {
+            if (KeyboardShortcutsList == null) return;
+
+            var snapshot = _hotkeyManager.GetSnapshot();
+            int activeCount = 0;
+            int recordingOnlyCount = 0;
+            int conflictCount = 0;
+
+            KeyboardShortcutsList.Children.Clear();
+
+            foreach (var entry in snapshot)
+            {
+                if (entry.Status == HotkeyRegistrationStatus.Active) activeCount++;
+                else if (entry.Status == HotkeyRegistrationStatus.WhileRecording) recordingOnlyCount++;
+                else if (entry.Status == HotkeyRegistrationStatus.Conflict) conflictCount++;
+
+                var row = new Grid
+                {
+                    ColumnSpacing = 6,
+                    Padding = new Thickness(0, 2, 0, 2)
+                };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                AutomationProperties.SetName(
+                    row,
+                    $"{entry.ActionName}, {entry.KeyGesture}, {entry.ScopeLabel}, {entry.StatusLabel}");
+
+                var labelStack = new StackPanel
+                {
+                    Spacing = 1,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                labelStack.Children.Add(new TextBlock
+                {
+                    Text = entry.ActionName,
+                    Foreground = GetCachedBrush(255, 244, 244, 246),
+                    FontSize = 11.5,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                labelStack.Children.Add(new TextBlock
+                {
+                    Text = entry.ScopeLabel,
+                    Foreground = GetCachedBrush(255, 142, 149, 162),
+                    FontSize = 10,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                Grid.SetColumn(labelStack, 0);
+                row.Children.Add(labelStack);
+
+                var chordBadge = new Border
+                {
+                    Background = GetCachedBrush(IslandContrastTokens.DefaultButtonBackground),
+                    BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = entry.KeyGesture,
+                        Foreground = GetCachedBrush(255, 226, 232, 240),
+                        FontSize = 10.5,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                    }
+                };
+                Grid.SetColumn(chordBadge, 1);
+                row.Children.Add(chordBadge);
+
+                SolidColorBrush statusBg;
+                SolidColorBrush statusBorder;
+                SolidColorBrush statusFg;
+                switch (entry.Status)
+                {
+                    case HotkeyRegistrationStatus.Active:
+                        statusBg = GetCachedBrush(255, 20, 41, 33);
+                        statusBorder = GetCachedBrush(IslandContrastTokens.AccentEmeraldBorder);
+                        statusFg = GetCachedBrush(255, 110, 231, 183);
+                        break;
+                    case HotkeyRegistrationStatus.Conflict:
+                        statusBg = GetCachedBrush(255, 45, 22, 25);
+                        statusBorder = GetCachedBrush(IslandContrastTokens.AccentRedBorder);
+                        statusFg = GetCachedBrush(255, 252, 165, 165);
+                        break;
+                    default:
+                        statusBg = GetCachedBrush(IslandContrastTokens.DefaultButtonBackground);
+                        statusBorder = GetCachedBrush(IslandContrastTokens.ControlBorder);
+                        statusFg = GetCachedBrush(255, 203, 213, 225);
+                        break;
+                }
+
+                var statusBadge = new Border
+                {
+                    Background = statusBg,
+                    BorderBrush = statusBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = entry.StatusLabel,
+                        Foreground = statusFg,
+                        FontSize = 10,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                    }
+                };
+                Grid.SetColumn(statusBadge, 2);
+                row.Children.Add(statusBadge);
+
+                KeyboardShortcutsList.Children.Add(row);
+            }
+
+            if (HotkeysSummaryText != null)
+            {
+                if (conflictCount > 0)
+                {
+                    HotkeysSummaryText.Text = $"{conflictCount} conflict{(conflictCount == 1 ? "" : "s")} · {activeCount} active";
+                    HotkeysSummaryText.Foreground = GetCachedBrush(255, 252, 165, 165);
+                }
+                else if (recordingOnlyCount > 0)
+                {
+                    HotkeysSummaryText.Text = $"{activeCount} active · {recordingOnlyCount} on record";
+                    HotkeysSummaryText.Foreground = GetCachedBrush(255, 142, 149, 162);
+                }
+                else
+                {
+                    HotkeysSummaryText.Text = $"{activeCount} active";
+                    HotkeysSummaryText.Foreground = GetCachedBrush(255, 110, 231, 183);
+                }
             }
         }
 
@@ -5371,11 +5508,7 @@ namespace IslandOS.UI
             _isTopLineContrastMonitoringActive = false;
             UnregisterTopLineWinEventHooks();
             try { _tinyAsrService?.Dispose(); } catch { }
-            if (_hwnd != IntPtr.Zero)
-            {
-                try { UnregisterHotKey(_hwnd, 8); } catch { }
-                try { UnregisterHotKey(_hwnd, 9); } catch { }
-            }
+            _hotkeyManager.UnregisterAll(_hwnd);
 
             try
             {
@@ -5486,10 +5619,7 @@ namespace IslandOS.UI
 
             if (_hwnd != IntPtr.Zero)
             {
-                for (int hkId = 1; hkId <= 9; hkId++)
-                {
-                    try { UnregisterHotKey(_hwnd, hkId); } catch { }
-                }
+                _hotkeyManager.UnregisterAll(_hwnd);
                 try
                 {
                     if (_subclassProc != null)
@@ -8973,16 +9103,16 @@ namespace IslandOS.UI
                     if (_isRecordingActive) ToggleRecorderPause();
                     break;
                 case 4: // Ctrl+Shift+M
-                    ToggleRecorderMic();
+                    if (_isRecordingActive) ToggleRecorderMic();
                     break;
                 case 5: // Ctrl+Shift+N
-                    ToggleRecorderNoiseCancellation();
+                    if (_isRecordingActive) ToggleRecorderNoiseCancellation();
                     break;
                 case 6: // Ctrl+Shift+C
-                    _ = ToggleRecorderCameraAsync();
+                    if (_isRecordingActive) _ = ToggleRecorderCameraAsync();
                     break;
                 case 7: // Ctrl+Shift+A
-                    ToggleRecorderSystemAudio();
+                    if (_isRecordingActive) ToggleRecorderSystemAudio();
                     break;
             }
         }
@@ -9039,6 +9169,9 @@ namespace IslandOS.UI
 
             _isRecordingActive = true;
             _recDotPulseOn = true;
+            var recordingHotkeyConflicts = _hotkeyManager.RegisterRecordingHotkeys(_hwnd);
+            RefreshKeyboardShortcutsUI();
+            ShowHotkeyConflictBanner(recordingHotkeyConflicts, isRecordingScope: true);
             if (RecPillTimerText != null)
             {
                 RecPillTimerText.Text = "00:00";
@@ -9064,6 +9197,8 @@ namespace IslandOS.UI
             _recorderTimer?.Stop();
             var (ok, outputPath, error) = _recorderController.StopRecording();
             _isRecordingActive = false;
+            _hotkeyManager.UnregisterRecordingHotkeys(_hwnd);
+            RefreshKeyboardShortcutsUI();
 
             // Close front camera bubble if it was open for the recording
             if (_cameraOverlay != null)
@@ -10770,7 +10905,7 @@ namespace IslandOS.UI
                 if (_appUpdateService.TryLaunchPendingUpdateNow(out string err))
                 {
                     _isExiting = true;
-                    if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                    _hotkeyManager.UnregisterAll(_hwnd);
                     await ShutdownDataGuardBeforeExitAsync();
                     CleanupHardwareMonitors();
                     await FlushAndDisposeShutdownResourcesAsync();
@@ -11373,7 +11508,7 @@ namespace IslandOS.UI
                 }
                 else if (hotkeyId == 9)
                 {
-                    // Ctrl+Shift+V: Toggle Siri-like Voice Assistant
+                    // Win+Shift+L: Toggle Lola Voice Assistant
                     if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == true)
                     {
                         StopVoiceListeningAndFinalize();

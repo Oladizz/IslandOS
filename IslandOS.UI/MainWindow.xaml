@@ -1814,7 +1814,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#09090B" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Shift+Space"/>
-                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Ctrl+Shift+V"/>
+                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Win+Shift+L"/>
                                 <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Type command" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                                 <controls:AccessibleIconButton x:Name="VoicePersonalizeToggleBtn" Grid.Column="3" Click="VoicePersonalizeToggle_Click" AccessibleName="Personalize Lola" Glyph="&#xE77B;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                             </Grid>
@@ -1973,6 +1973,21 @@
                                                                  Title="Notification Popups"
                                                                  IsOn="True"
                                                                  Toggled="AutoNotificationToggle_Toggled"/>
+
+                                    <!-- Keyboard Shortcuts (read-only live status) -->
+                                    <Border x:Name="KeyboardShortcutsCard" Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,9">
+                                        <StackPanel Spacing="7">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Keyboard Shortcuts" Foreground="#F4F4F6" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
+                                                <TextBlock x:Name="HotkeysSummaryText" Grid.Column="1" Text="4 active · 5 on record" Foreground="#8E95A2" FontSize="11" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <StackPanel x:Name="KeyboardShortcutsList" Spacing="5"/>
+                                        </StackPanel>
+                                    </Border>
 
                                     <!-- Auto Updates -->
                                     <controls:SettingsToggleCard x:Name="AutoUpdateToggle"
