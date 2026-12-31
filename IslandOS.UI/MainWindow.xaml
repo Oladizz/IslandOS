@@ -575,20 +575,42 @@
                                     BorderBrush="#14FFFFFF"
                                     BorderThickness="1"
                                     CornerRadius="6"
-                                    Width="30"
+                                    MinWidth="30"
                                     Height="30"
                                     Padding="0"
+                                    HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch"
+                                    KeyDown="TopNavItem_KeyDown"
                                     PointerEntered="MoreTabsButton_PointerEntered"
+                                    PointerExited="MoreTabsButton_PointerExited"
                                     ToolTipService.ToolTip="More modules"
                                     AutomationProperties.Name="More modules">
-                                <FontIcon Glyph="&#xE712;" FontSize="13" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                <Grid>
+                                    <StackPanel x:Name="MoreTabsContentPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="MoreTabsModuleIcon" Glyph="&#xE787;" FontSize="14" Foreground="#94A3B8" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="MoreTabsActiveLabel" Text="" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                        <FontIcon x:Name="MoreTabsOverflowIcon" Glyph="&#xE712;" FontSize="13" Foreground="#94A3B8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    </StackPanel>
+                                    <Ellipse x:Name="MoreTabsActivityDot"
+                                             Width="6"
+                                             Height="6"
+                                             Fill="#F59E0B"
+                                             Stroke="#09090B"
+                                             StrokeThickness="1"
+                                             HorizontalAlignment="Right"
+                                             VerticalAlignment="Top"
+                                             Margin="0,3,3,0"
+                                             Visibility="Collapsed"
+                                             IsHitTestVisible="False"
+                                             AutomationProperties.AccessibilityView="Raw"/>
+                                </Grid>
                                 <Button.Flyout>
-                                    <MenuFlyout x:Name="MoreTabsFlyout" Closed="MoreTabsFlyout_Closed">
-                                        <MenuFlyoutItem Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
+                                    <MenuFlyout x:Name="MoreTabsFlyout" Opening="MoreTabsFlyout_Opening" Closed="MoreTabsFlyout_Closed">
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabCalendarItem" Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabTasksItem" Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabClipboardItem" Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabShelfItem" Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabPomodoroItem" Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
