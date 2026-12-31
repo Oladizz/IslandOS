@@ -604,6 +604,48 @@ namespace IslandOS.UI
         }
 
         /// <summary>
+        /// Resolves the active external application (falling back to the previous foreground HWND
+        /// captured before the island took focus) for context commands like "record this" / "allow this".
+        /// </summary>
+        public static (IntPtr Hwnd, uint Pid, string ExePath, string WindowTitle) GetActiveExternalAppInfo(
+            IntPtr islandHwnd,
+            IntPtr fallbackHwnd)
+        {
+            try
+            {
+                IntPtr target = GetForegroundWindow();
+                if (target == IntPtr.Zero || target == islandHwnd)
+                {
+                    target = fallbackHwnd;
+                }
+                if (target == IntPtr.Zero || target == islandHwnd)
+                {
+                    return (IntPtr.Zero, 0, "", "");
+                }
+
+                GetWindowThreadProcessId(target, out uint pid);
+                string exePath = "";
+                string title = "";
+                if (pid > 0)
+                {
+                    try
+                    {
+                        using var proc = Process.GetProcessById((int)pid);
+                        title = proc.MainWindowTitle ?? "";
+                        try { exePath = proc.MainModule?.FileName ?? ""; } catch { }
+                    }
+                    catch { }
+                }
+
+                return (target, pid, exePath, title);
+            }
+            catch
+            {
+                return (IntPtr.Zero, 0, "", "");
+            }
+        }
+
+        /// <summary>
         /// Safely resolves and opens a Windows application by friendly name (built-in aliases + Start Menu shortcuts).
         /// </summary>
         public static (bool Ok, string Message) TryLaunchAppByName(string query)
