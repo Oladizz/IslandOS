@@ -704,10 +704,12 @@
                                         <ColumnDefinition Width="86"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="CalendarEventTitleBox" AutomationProperties.Name="Event title" AutomationProperties.HelpText="Enter an event title or paste a Zoom or Meet link, then press Enter to add" PlaceholderText="Event" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12.5" KeyDown="CalendarEventInput_KeyDown"/>
-                                    <TextBox x:Name="CalendarEventTimeBox" Grid.Column="1" AutomationProperties.Name="Event time" AutomationProperties.HelpText="Enter time in 24-hour format, for example 14:00" PlaceholderText="14:00" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12.5" KeyDown="CalendarEventInput_KeyDown"/>
+                                    <TextBox x:Name="CalendarEventTitleBox" AutomationProperties.Name="Event title" AutomationProperties.HelpText="Enter an event title or paste a Zoom or Meet link, then press Enter to add" PlaceholderText="Event" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12.5" KeyDown="CalendarEventInput_KeyDown" TextChanged="CalendarEventInput_TextChanged"/>
+                                    <TextBox x:Name="CalendarEventTimeBox" Grid.Column="1" AutomationProperties.Name="Event time" AutomationProperties.HelpText="Enter time in 24-hour format, for example 14:00" PlaceholderText="14:00" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12.5" KeyDown="CalendarEventInput_KeyDown" TextChanged="CalendarEventInput_TextChanged"/>
                                     <controls:AccessibleIconButton Grid.Column="2" Click="AddCalendarEvent_Click" AccessibleName="Add event" Glyph="&#xE710;" GlyphSize="13" GlyphForeground="White" Background="#0284C7" BorderThickness="0" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                 </Grid>
+
+                                <TextBlock x:Name="CalendarFormErrorText" Text="" Foreground="#F87171" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Visibility="Collapsed" Margin="2,-2,2,0" AutomationProperties.LiveSetting="Assertive"/>
 
                                 <ListView x:Name="CalendarListView" MaxHeight="200" SelectionMode="None" Padding="0">
                                     <ListView.ItemContainerStyle>
@@ -764,7 +766,7 @@
                                     </Grid.ColumnDefinitions>
 
                                     <Grid Grid.Column="0">
-                                        <TextBox x:Name="TaskInputBox" AutomationProperties.Name="New task" AutomationProperties.HelpText="Type a task title and optional time such as at 4pm, then press Enter to add" PlaceholderText="Add a task here" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown" Padding="10,5,34,5" FontSize="12.5"/>
+                                        <TextBox x:Name="TaskInputBox" AutomationProperties.Name="New task" AutomationProperties.HelpText="Type a task title and optional time such as at 4pm, then press Enter to add" PlaceholderText="Add a task here" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown" TextChanged="TaskInputBox_TextChanged" Padding="10,5,34,5" FontSize="12.5"/>
                                         <controls:AccessibleIconButton x:Name="TaskTimeToggleBtn" Click="TaskTimeToggle_Click" AccessibleName="Set reminder time" Glyph="&#xE823;" GlyphSize="12" Background="Transparent" Foreground="#A855F7" BorderThickness="0" CornerRadius="6" Height="26" Width="26" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"/>
                                     </Grid>
 
@@ -787,6 +789,8 @@
                                     </StackPanel>
                                 </Grid>
                             </Grid>
+
+                            <TextBlock x:Name="TasksFormErrorText" Text="" Foreground="#F87171" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Visibility="Collapsed" Margin="2,-4,2,0" AutomationProperties.LiveSetting="Assertive"/>
 
                             <ListView x:Name="TasksListView" MaxHeight="210" SelectionMode="None" Padding="0">
                                 <ListView.ItemContainerStyle>
@@ -1128,7 +1132,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Button Grid.Column="0" Click="AdjustFocusTime_Click" Tag="-5" Content="-5" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Height="30" Padding="0" FontSize="11.5"/>
                                                 <Button Grid.Column="1" Click="AdjustFocusTime_Click" Tag="-1" Content="-1" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Height="30" Padding="0" FontSize="11.5"/>
-                                                <TextBox x:Name="CustomFocusMinutesBox" Grid.Column="2" AutomationProperties.Name="Focus duration in minutes" AutomationProperties.HelpText="Enter a duration between 1 and 240 minutes" Text="25" KeyDown="CustomFocusMinutesBox_KeyDown" LostFocus="CustomFocusMinutesBox_LostFocus" Height="30" Padding="4,3" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Background="#111317" Foreground="#F4F4F6" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="6" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="CustomFocusMinutesBox" Grid.Column="2" AutomationProperties.Name="Focus duration in minutes" AutomationProperties.HelpText="Enter a duration between 1 and 240 minutes" Text="25" KeyDown="CustomFocusMinutesBox_KeyDown" LostFocus="CustomFocusMinutesBox_LostFocus" TextChanged="CustomFocusMinutesBox_TextChanged" Height="30" Padding="4,3" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Background="#111317" Foreground="#F4F4F6" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="6" VerticalAlignment="Center"/>
                                                 <Button Grid.Column="3" Click="AdjustFocusTime_Click" Tag="1" Content="+1" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Height="30" Padding="0" FontSize="11.5"/>
                                                 <Button Grid.Column="4" Click="AdjustFocusTime_Click" Tag="5" Content="+5" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Height="30" Padding="0" FontSize="11.5"/>
                                             </Grid>
@@ -1148,6 +1152,8 @@
                                     </Grid>
                                 </Grid>
                             </Border>
+
+                            <TextBlock x:Name="PomodoroFormErrorText" Text="" Foreground="#F87171" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Visibility="Collapsed" Margin="4,-4,4,0" AutomationProperties.LiveSetting="Assertive"/>
                         </StackPanel>
 
                         <!-- 7. SYSTEM & LIVE METRICS PANEL (Interactive) -->
