@@ -28,6 +28,7 @@
     <Compile Include="..\IslandOS.UI\DataGuardWfpEngine.cs" Link="DataGuardWfpEngine.cs" />
     <Compile Include="..\IslandOS.UI\FormInputValidator.cs" Link="FormInputValidator.cs" />
     <Compile Include="..\IslandOS.UI\IdleMemoryHygiene.cs" Link="IdleMemoryHygiene.cs" />
+    <Compile Include="..\IslandOS.UI\GlobalHotkeyManager.cs" Link="GlobalHotkeyManager.cs" />
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />

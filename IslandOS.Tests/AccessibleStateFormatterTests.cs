@@ -67,6 +67,26 @@ namespace IslandOS.Tests
             Assert.Equal("Voice noise cancellation: Off", AccessibleStateFormatter.GetVoiceNoiseCancellationAccessibleName(false));
         }
 
+        [Fact]
+        public void FormatDataGuardErrorText_AlwaysProvidesExplicitTextPrefix_AndDynamicShortcutLabels()
+        {
+            Assert.Equal("Shortcut only (Alt+D)", AccessibleStateFormatter.GetVoiceTriggerHotkeyOnlyLabel("Alt+D"));
+            Assert.Equal("Shortcut only", AccessibleStateFormatter.GetVoiceTriggerHotkeyOnlyLabel(null));
+            Assert.Equal("Shortcut only", AccessibleStateFormatter.GetVoiceTriggerHotkeyOnlyLabel("   "));
+
+            Assert.Equal("Start Recording (Ctrl+Alt+R)", AccessibleStateFormatter.GetRecordStartTooltip("Ctrl+Alt+R"));
+            Assert.Equal("Start Recording", AccessibleStateFormatter.GetRecordStartTooltip(null));
+            Assert.Equal("Stop Recording (Ctrl+Alt+R)", AccessibleStateFormatter.GetRecordStopTooltip("Ctrl+Alt+R"));
+            Assert.Equal("Stop Recording", AccessibleStateFormatter.GetRecordStopTooltip(string.Empty));
+
+            Assert.Equal("Pause recording (Alt+P)", AccessibleStateFormatter.GetRecorderPauseAccessibleName(false, "Alt+P"));
+            Assert.Equal("Resume recording", AccessibleStateFormatter.GetRecorderPauseAccessibleName(true, null));
+            Assert.Equal("Microphone on", AccessibleStateFormatter.GetRecorderMicAccessibleName(true, null));
+            Assert.Equal("Noise cancellation off", AccessibleStateFormatter.GetRecorderNoiseCancellationAccessibleName(false, ""));
+            Assert.Equal("System audio muted", AccessibleStateFormatter.GetRecorderSystemAudioAccessibleName(false, null));
+            Assert.Equal("Front camera on (Ctrl+Alt+C)", AccessibleStateFormatter.GetRecorderCameraAccessibleName(true, "Ctrl+Alt+C"));
+        }
+
         [Theory]
         [InlineData("Firewall service unavailable", "Error: Firewall service unavailable")]
         [InlineData("  Access denied  ", "Error: Access denied")]

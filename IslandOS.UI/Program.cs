@@ -49,6 +49,19 @@ namespace IslandOS.UI
             _ = NativeInterop.islandos_asr_is_loaded();
         }
 
+        internal static void WriteAppLog(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+            try
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                string logDir = Path.Combine(appData, "IslandOS");
+                string logFile = Path.Combine(logDir, "islandos.log");
+                AppendLogEntry(logDir, logFile, $"[{DateTime.Now:O}] {message}\n");
+            }
+            catch { }
+        }
+
         private static void AppendLogEntry(string logDir, string logFile, string message)
         {
             try
