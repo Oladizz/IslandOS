@@ -1,7 +1,10 @@
 use regex::Regex;
 use std::sync::{Mutex, OnceLock};
+#[cfg(target_os = "windows")]
 use windows::core::{w, PCWSTR};
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
+#[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EnumClipboardFormats, GetClipboardData,
     OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener,
@@ -26,8 +29,10 @@ fn url_regex() -> Option<&'static Regex> {
 }
 
 /// RAII guard ensuring `CloseClipboard` always executes when clipboard access exits.
+#[cfg(target_os = "windows")]
 struct ClipboardGuard;
 
+#[cfg(target_os = "windows")]
 impl ClipboardGuard {
     fn open(hwnd: HWND) -> Option<Self> {
         if unsafe { OpenClipboard(hwnd).as_bool() } {
@@ -38,6 +43,7 @@ impl ClipboardGuard {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         unsafe {
@@ -46,19 +52,33 @@ impl Drop for ClipboardGuard {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardItem {
     pub content: String,
     pub item_type: String, // "text", "hex_color", "url", "image"
     pub timestamp: String,
 }
 
+/// Categorizes copied clipboard text into `"hex_color"`, `"url"`, or `"text"`.
+pub fn classify_clipboard_text(text: &str) -> &'static str {
+    if hex_color_regex().is_some_and(|re| re.is_match(text)) {
+        "hex_color"
+    } else if url_regex().is_some_and(|re| re.is_match(text)) {
+        "url"
+    } else {
+        "text"
+    }
+}
+
 /// Registers our invisible OS hook to listen for any "Copy" action (Ctrl+C).
+#[cfg(target_os = "windows")]
 pub fn start_monitoring(hwnd: HWND) {
     unsafe {
         let _ = AddClipboardFormatListener(hwnd);
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn stop_monitoring(hwnd: HWND) {
     unsafe {
         let _ = RemoveClipboardFormatListener(hwnd);
@@ -66,6 +86,7 @@ pub fn stop_monitoring(hwnd: HWND) {
 }
 
 /// Called by the OS whenever the user presses Ctrl+C or "Copy"
+#[cfg(target_os = "windows")]
 pub fn on_clipboard_update() {
     let Some(_guard) = ClipboardGuard::open(HWND(0)) else {
         return;
@@ -114,14 +135,8 @@ pub fn on_clipboard_update() {
 }
 
 /// Parses the text to intelligently categorize it for the Island OS UI.
-fn process_copied_text(text: String) {
-    let mut item_type = "text".to_string();
-
-    if hex_color_regex().is_some_and(|re| re.is_match(&text)) {
-        item_type = "hex_color".to_string();
-    } else if url_regex().is_some_and(|re| re.is_match(&text)) {
-        item_type = "url".to_string();
-    }
+pub fn process_copied_text(text: String) {
+    let item_type = classify_clipboard_text(&text).to_string();
 
     // Push to our local memory (and eventually SQLite)
     let mut history = lock_or_recover(&CLIPBOARD_HISTORY);
@@ -135,6 +150,7 @@ fn process_copied_text(text: String) {
     );
 }
 
+#[cfg(target_os = "windows")]
 fn process_copied_image() {
     // TODO: Trigger local ONNX OCR model to extract text from the screenshot
 }
@@ -147,4 +163,60 @@ pub fn get_history_as_json() -> String {
         { "type": "hex_color", "content": "#F5A623", "time": "18:41" },
         { "type": "text", "content": "Thursday at four works for me.", "time": "18:33" }
     ]"##.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_clipboard_text_detects_hex_colors() {
+        assert_eq!(classify_clipboard_text("#F5A623"), "hex_color");
+        assert_eq!(classify_clipboard_text("#abc"), "hex_color");
+        assert_eq!(classify_clipboard_text("#00ff99"), "hex_color");
+        // Invalid hex lengths or characters fall back to plain text
+        assert_eq!(classify_clipboard_text("#12345"), "text");
+        assert_eq!(classify_clipboard_text("#GGGGGG"), "text");
+        assert_eq!(classify_clipboard_text("F5A623"), "text");
+    }
+
+    #[test]
+    fn classify_clipboard_text_detects_urls() {
+        assert_eq!(
+            classify_clipboard_text("https://zoom.us/j/9876543210"),
+            "url"
+        );
+        assert_eq!(
+            classify_clipboard_text("http://example.com/path?q=1&b=2"),
+            "url"
+        );
+        // Strings with spaces or non-http schemes are plain text
+        assert_eq!(
+            classify_clipboard_text("https://example.com with spaces"),
+            "text"
+        );
+        assert_eq!(classify_clipboard_text("ftp://example.com/file"), "text");
+    }
+
+    #[test]
+    fn classify_clipboard_text_defaults_to_plain_text() {
+        assert_eq!(
+            classify_clipboard_text("Thursday at four works for me."),
+            "text"
+        );
+        assert_eq!(classify_clipboard_text(""), "text");
+    }
+
+    #[test]
+    fn process_copied_text_records_classified_item_at_front() {
+        process_copied_text("#1E293B".to_string());
+        process_copied_text("https://github.com/Oladizz/IslandOS".to_string());
+
+        let history = lock_or_recover(&CLIPBOARD_HISTORY);
+        assert!(history.len() >= 2);
+        assert_eq!(history[0].content, "https://github.com/Oladizz/IslandOS");
+        assert_eq!(history[0].item_type, "url");
+        assert_eq!(history[1].content, "#1E293B");
+        assert_eq!(history[1].item_type, "hex_color");
+    }
 }
