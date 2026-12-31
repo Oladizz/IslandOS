@@ -25,10 +25,13 @@
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
+    <Compile Include="..\IslandOS.UI\NativeInterop.cs" Link="NativeInterop.cs" />
+    <Compile Include="..\IslandOS.UI\ScreenRecorderController.cs" Link="ScreenRecorderController.cs" />
     <Compile Include="..\IslandOS.UI\ScreenshotPathHelper.cs" Link="ScreenshotPathHelper.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
     <Compile Include="..\IslandOS.UI\VoiceAssistantModels.cs" Link="VoiceAssistantModels.cs" />
+    <Compile Include="..\IslandOS.UI\VoicePersonalization.cs" Link="VoicePersonalization.cs" />
     <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />
   </ItemGroup>
 

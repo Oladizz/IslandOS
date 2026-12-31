@@ -575,20 +575,42 @@
                                     BorderBrush="#14FFFFFF"
                                     BorderThickness="1"
                                     CornerRadius="6"
-                                    Width="30"
+                                    MinWidth="30"
                                     Height="30"
                                     Padding="0"
+                                    HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch"
+                                    KeyDown="TopNavItem_KeyDown"
                                     PointerEntered="MoreTabsButton_PointerEntered"
+                                    PointerExited="MoreTabsButton_PointerExited"
                                     ToolTipService.ToolTip="More modules"
                                     AutomationProperties.Name="More modules">
-                                <FontIcon Glyph="&#xE712;" FontSize="13" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
+                                <Grid>
+                                    <StackPanel x:Name="MoreTabsContentPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="MoreTabsModuleIcon" Glyph="&#xE787;" FontSize="14" Foreground="#94A3B8" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="MoreTabsActiveLabel" Text="" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                        <FontIcon x:Name="MoreTabsOverflowIcon" Glyph="&#xE712;" FontSize="13" Foreground="#94A3B8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    </StackPanel>
+                                    <Ellipse x:Name="MoreTabsActivityDot"
+                                             Width="6"
+                                             Height="6"
+                                             Fill="#F59E0B"
+                                             Stroke="#09090B"
+                                             StrokeThickness="1"
+                                             HorizontalAlignment="Right"
+                                             VerticalAlignment="Top"
+                                             Margin="0,3,3,0"
+                                             Visibility="Collapsed"
+                                             IsHitTestVisible="False"
+                                             AutomationProperties.AccessibilityView="Raw"/>
+                                </Grid>
                                 <Button.Flyout>
-                                    <MenuFlyout x:Name="MoreTabsFlyout" Closed="MoreTabsFlyout_Closed">
-                                        <MenuFlyoutItem Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
-                                        <MenuFlyoutItem Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
+                                    <MenuFlyout x:Name="MoreTabsFlyout" Opening="MoreTabsFlyout_Opening" Closed="MoreTabsFlyout_Closed">
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabCalendarItem" Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabTasksItem" Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabClipboardItem" Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabShelfItem" Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabPomodoroItem" Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
@@ -1694,16 +1716,18 @@
                                 </ComboBox>
                             </Grid>
 
-                            <!-- Primary Action Row: Dictate + Ask Lola + Keyboard Command Toggle -->
+                            <!-- Primary Action Row: Dictate + Ask Lola + Keyboard Command Toggle + Personalize Toggle -->
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="#33FFFFFF" BorderThickness="1" Foreground="#09090B" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Shift+Space"/>
                                 <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Ctrl+Shift+V"/>
                                 <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Type command" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
+                                <controls:AccessibleIconButton x:Name="VoicePersonalizeToggleBtn" Grid.Column="3" Click="VoicePersonalizeToggle_Click" AccessibleName="Personalize Lola" Glyph="&#xE77B;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                             </Grid>
 
                             <!-- Collapsible typed command box -->
@@ -1715,6 +1739,28 @@
                                 <TextBox x:Name="VoiceAssistantCommandBox" Grid.Column="0" AutomationProperties.Name="Lola command" AutomationProperties.HelpText="Type a command or question for Lola, then press Enter to run" PlaceholderText="Ask Lola anything..." KeyDown="VoiceAssistantCommandBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12"/>
                                 <controls:AccessibleIconButton Grid.Column="1" Click="VoiceRunAssistantCommand_Click" AccessibleName="Run Lola command" Glyph="&#xE724;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                             </Grid>
+
+                            <!-- Collapsible Personalize drawer (teach corrections/aliases + view macros & hotwords) -->
+                            <Border x:Name="VoicePersonalizeContainer" Visibility="Collapsed" Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="10,9">
+                                <StackPanel Spacing="7">
+                                    <Grid>
+                                        <TextBlock Text="Personalize" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="VoicePersonalizeMetaText" Text="2 macros · 0 rules" Foreground="#8E95A2" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <Grid ColumnSpacing="5">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="VoiceLearnFromBox" Grid.Column="0" AutomationProperties.Name="Phrase Lola hears" PlaceholderText="When I say..." KeyDown="VoiceLearnBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="30" Padding="8,4" FontSize="11.5"/>
+                                        <TextBox x:Name="VoiceLearnToBox" Grid.Column="1" AutomationProperties.Name="Command or replacement text" PlaceholderText="Run / type..." KeyDown="VoiceLearnBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="30" Padding="8,4" FontSize="11.5"/>
+                                        <controls:AccessibleIconButton Grid.Column="2" Click="VoiceLearnAdd_Click" AccessibleName="Save rule" Glyph="&#xE710;" GlyphSize="12" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="30" Height="30" Padding="0"/>
+                                    </Grid>
+                                    <StackPanel x:Name="VoiceLearnedItemsList" Spacing="4"/>
+                                    <TextBlock Text="Macros: &quot;study mode&quot; · &quot;recording mode&quot;" Foreground="#64748B" FontSize="10.5"/>
+                                </StackPanel>
+                            </Border>
 
                             <!-- Live Output / Feedback -->
                             <TextBlock x:Name="VoiceTranscriptText" Text="" Visibility="Collapsed" Foreground="#8E95A2" FontSize="11.5" TextWrapping="Wrap"/>

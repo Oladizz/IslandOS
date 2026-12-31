@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -63,6 +62,7 @@ namespace IslandOS.UI
 
         private readonly object _lock = new object();
         private CancellationTokenSource _pipeCts;
+        private NamedPipeServerStream _pipeServer;
         private bool _disposed;
 
         public RecorderStateSnapshot State { get; } = new RecorderStateSnapshot();
@@ -355,65 +355,142 @@ namespace IslandOS.UI
         // ====================================================================
         public static string GetUserCommandPipeName()
         {
-            string sid = WindowsIdentity.GetCurrent()?.User?.Value ?? Environment.UserName;
+            string sid = OperatingSystem.IsWindows()
+                ? (WindowsIdentity.GetCurrent()?.User?.Value ?? Environment.UserName)
+                : Environment.UserName;
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sid));
             return "IslandOS.RecorderCmd." + Convert.ToHexString(hash.AsSpan(0, 8));
         }
 
         public void StartCommandPipeServer(Func<string, Task<string>> onCommandReceived)
         {
-            if (_pipeCts != null || onCommandReceived == null) return;
-            _pipeCts = new CancellationTokenSource();
-            var ct = _pipeCts.Token;
-            string pipeName = GetUserCommandPipeName();
+            StartCommandPipeServer(onCommandReceived, GetUserCommandPipeName());
+        }
 
+        internal void StartCommandPipeServer(Func<string, Task<string>> onCommandReceived, string pipeName)
+        {
+            if (onCommandReceived == null || string.IsNullOrWhiteSpace(pipeName)) return;
+
+            CancellationTokenSource cts;
+            NamedPipeServerStream server;
+            lock (_lock)
+            {
+                if (_disposed || _pipeCts != null) return;
+
+                try
+                {
+                    // Enforce single first-instance ownership restricted to the current user.
+                    server = new NamedPipeServerStream(
+                        pipeName,
+                        PipeDirection.InOut,
+                        maxNumberOfServerInstances: 1,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly,
+                        inBufferSize: 4096,
+                        outBufferSize: 4096);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Pipe is already owned by another instance or user; do not spin in a retry loop.
+                    return;
+                }
+                catch (IOException)
+                {
+                    // Pipe already exists or cannot be created; fail cleanly without retrying indefinitely.
+                    return;
+                }
+
+                cts = new CancellationTokenSource();
+                _pipeCts = cts;
+                _pipeServer = server;
+            }
+
+            var ct = cts.Token;
             _ = Task.Run(async () =>
             {
-                while (!ct.IsCancellationRequested)
+                try
                 {
-                    NamedPipeServerStream server = null;
-                    try
+                    while (!ct.IsCancellationRequested)
                     {
-                        var pipeSecurity = BuildCurrentUserPipeSecurity();
-                        server = NamedPipeServerStreamAcl.Create(
-                            pipeName,
-                            PipeDirection.InOut,
-                            maxNumberOfServerInstances: 1,
-                            PipeTransmissionMode.Byte,
-                            PipeOptions.Asynchronous,
-                            inBufferSize: 4096,
-                            outBufferSize: 4096,
-                            pipeSecurity);
-
-                        await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-
-                        using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true);
-                        using var writer = new StreamWriter(server, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };
-
-                        string line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                        if (!string.IsNullOrWhiteSpace(line) && line.Length <= 512)
+                        try
                         {
-                            string reply = await onCommandReceived(line.Trim()).ConfigureAwait(false);
-                            await writer.WriteLineAsync(reply ?? "OK").ConfigureAwait(false);
+                            await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+
+                            using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true);
+                            using var writer = new StreamWriter(server, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };
+
+                            string line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                            if (!string.IsNullOrWhiteSpace(line) && line.Length <= 512)
+                            {
+                                string reply = await onCommandReceived(line.Trim()).ConfigureAwait(false);
+                                await writer.WriteLineAsync(reply ?? "OK").ConfigureAwait(false);
+
+                                // Wait briefly for the client to finish reading the reply and close its end
+                                // before calling Disconnect() (which discards unread pipe buffer bytes on Windows).
+                                using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                drainCts.CancelAfter(500);
+                                try
+                                {
+                                    _ = await reader.ReadLineAsync(drainCts.Token).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                                {
+                                }
+                                catch (IOException)
+                                {
+                                }
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            break;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            break;
+                        }
+                        catch (IOException)
+                        {
+                            if (ct.IsCancellationRequested) break;
+                        }
+                        catch
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { break; }
+                        }
+                        finally
+                        {
+                            if (server.IsConnected)
+                            {
+                                try { server.Disconnect(); } catch { }
+                            }
                         }
                     }
-                    catch (OperationCanceledException)
+                }
+                finally
+                {
+                    lock (_lock)
                     {
-                        break;
+                        if (ReferenceEquals(_pipeServer, server))
+                        {
+                            _pipeServer = null;
+                        }
                     }
-                    catch
-                    {
-                        try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { break; }
-                    }
-                    finally
-                    {
-                        try { server?.Dispose(); } catch { }
-                    }
+                    try { server.Dispose(); } catch { }
                 }
             }, ct);
         }
 
-        public static async Task<(bool Ok, string Response)> SendCliCommandAsync(string commandText, int timeoutMs = 2500)
+        public static Task<(bool Ok, string Response)> SendCliCommandAsync(string commandText, int timeoutMs = 2500)
+        {
+            return SendCliCommandAsync(commandText, GetUserCommandPipeName(), timeoutMs);
+        }
+
+        internal static async Task<(bool Ok, string Response)> SendCliCommandAsync(string commandText, string pipeName, int timeoutMs = 2500)
         {
             if (string.IsNullOrWhiteSpace(commandText))
             {
@@ -422,8 +499,12 @@ namespace IslandOS.UI
 
             try
             {
-                string pipeName = GetUserCommandPipeName();
-                using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                using var client = new NamedPipeClientStream(
+                    ".",
+                    pipeName,
+                    PipeDirection.InOut,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+                    TokenImpersonationLevel.Identification);
                 await client.ConnectAsync(timeoutMs).ConfigureAwait(false);
 
                 using var writer = new StreamWriter(client, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };
@@ -443,38 +524,29 @@ namespace IslandOS.UI
             }
         }
 
-        private static PipeSecurity BuildCurrentUserPipeSecurity()
-        {
-            var security = new PipeSecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-
-            var currentUser = WindowsIdentity.GetCurrent()?.User;
-            if (currentUser != null)
-            {
-                security.AddAccessRule(new PipeAccessRule(currentUser, PipeAccessRights.FullControl, AccessControlType.Allow));
-            }
-            security.AddAccessRule(new PipeAccessRule(
-                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                PipeAccessRights.FullControl,
-                AccessControlType.Allow));
-            security.AddAccessRule(new PipeAccessRule(
-                new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
-                PipeAccessRights.FullControl,
-                AccessControlType.Deny));
-
-            return security;
-        }
-
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
+            CancellationTokenSource pipeCts;
+            NamedPipeServerStream pipeServer;
+            bool shouldStopRecording;
 
-            try { _pipeCts?.Cancel(); } catch { }
-            try { _pipeCts?.Dispose(); } catch { }
-            _pipeCts = null;
+            lock (_lock)
+            {
+                if (_disposed) return;
+                _disposed = true;
 
-            if (State.IsRecording)
+                pipeCts = _pipeCts;
+                _pipeCts = null;
+                pipeServer = _pipeServer;
+                _pipeServer = null;
+                shouldStopRecording = State.IsRecording;
+            }
+
+            try { pipeCts?.Cancel(); } catch { }
+            try { pipeServer?.Dispose(); } catch { }
+            try { pipeCts?.Dispose(); } catch { }
+
+            if (shouldStopRecording)
             {
                 StopRecording();
             }
