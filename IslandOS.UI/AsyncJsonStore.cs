@@ -49,9 +49,13 @@ namespace IslandOS.UI
 
         /// <summary>
         /// Reads and deserializes a JSON file asynchronously on a background thread.
-        /// Returns default(T) if the file does not exist or cannot be parsed.
+        /// Returns default(T) if the file does not exist, exceeds maxBytes, or cannot be parsed.
         /// </summary>
-        public Task<T> ReadAsync<T>(string filePath, CancellationToken cancellationToken = default)
+        public Task<T> ReadAsync<T>(
+            string filePath,
+            CancellationToken cancellationToken = default,
+            JsonSerializerOptions serializerOptions = null,
+            long? maxBytes = null)
         {
             if (string.IsNullOrWhiteSpace(filePath))
             {
@@ -60,6 +64,7 @@ namespace IslandOS.UI
 
             string fullPath = Path.GetFullPath(filePath);
             var state = GetOrCreateState(fullPath);
+            var effectiveOptions = serializerOptions ?? _serializerOptions;
 
             return Task.Run(async () =>
             {
@@ -79,12 +84,12 @@ namespace IslandOS.UI
                         bufferSize: 4096,
                         useAsync: true);
 
-                    if (fs.Length == 0)
+                    if (fs.Length == 0 || (maxBytes.HasValue && fs.Length > maxBytes.Value))
                     {
                         return default(T);
                     }
 
-                    return await JsonSerializer.DeserializeAsync<T>(fs, _serializerOptions, cancellationToken)
+                    return await JsonSerializer.DeserializeAsync<T>(fs, effectiveOptions, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -106,7 +111,11 @@ namespace IslandOS.UI
         /// Schedules a coalesced, debounced atomic JSON write for an already-captured immutable snapshot.
         /// Rapid consecutive calls for the same path cancel earlier timers and persist only the latest snapshot.
         /// </summary>
-        public void ScheduleSave<T>(string filePath, T snapshot, TimeSpan? debounceDelay = null)
+        public void ScheduleSave<T>(
+            string filePath,
+            T snapshot,
+            TimeSpan? debounceDelay = null,
+            JsonSerializerOptions serializerOptions = null)
         {
             if (string.IsNullOrWhiteSpace(filePath) || Volatile.Read(ref _disposed) != 0)
             {
@@ -116,13 +125,14 @@ namespace IslandOS.UI
             string fullPath = Path.GetFullPath(filePath);
             var state = GetOrCreateState(fullPath);
             TimeSpan delay = debounceDelay ?? _defaultDebounceDelay;
+            var effectiveOptions = serializerOptions ?? _serializerOptions;
 
             CancellationTokenSource newCts;
             CancellationTokenSource oldCts;
             long version;
 
             Func<Stream, CancellationToken, Task> serializer = (stream, ct) =>
-                JsonSerializer.SerializeAsync(stream, snapshot, _serializerOptions, ct);
+                JsonSerializer.SerializeAsync(stream, snapshot, effectiveOptions, ct);
 
             lock (state.SyncRoot)
             {
