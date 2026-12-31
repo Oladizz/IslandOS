@@ -2033,10 +2033,11 @@ namespace IslandOS.UI
     public static class BluetoothMonitor
     {
         private const string IsConnectedProperty = "System.Devices.Aep.IsConnected";
-        // Classic Bluetooth + Bluetooth LE Association Endpoints
+        // Paired Classic Bluetooth + Bluetooth LE Association Endpoints
         private const string BluetoothAepFilter =
-            "System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR " +
-            "System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\"";
+            "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR " +
+            "System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND " +
+            "System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
 
         private static readonly object _syncRoot = new object();
         private static readonly Dictionary<string, (string Name, bool IsConnected)> _devices =

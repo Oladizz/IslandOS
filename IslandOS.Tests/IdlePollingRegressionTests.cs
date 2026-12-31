@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.RegularExpressions;
 using IslandOS.UI;
 using Xunit;
 
@@ -509,6 +511,46 @@ namespace IslandOS.Tests
             // 4. Bounded media_art pruning off UI thread
             Assert.Contains("ScheduleMediaArtPrune(", mainWindowCs);
             Assert.Contains("IdleMemoryHygiene.PruneMediaArtDirectory(", mainWindowCs);
+        }
+
+        [Fact]
+        public void BluetoothMonitor_AepFilter_RestrictsBothProtocolsToPairedDevices()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            string systemMonitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "SystemMonitors.cs"));
+
+            Match declarationMatch = Regex.Match(
+                systemMonitorsCs,
+                @"private\s+const\s+string\s+BluetoothAepFilter\s*=\s*(?<expr>[^;]+);",
+                RegexOptions.Singleline);
+            Assert.True(declarationMatch.Success, "Expected BluetoothAepFilter constant declaration in SystemMonitors.cs.");
+
+            string expr = declarationMatch.Groups["expr"].Value;
+            var literalMatches = Regex.Matches(expr, "\"((?:\\\\.|[^\"\\\\])*)\"");
+            Assert.True(literalMatches.Count > 0, "Expected one or more string literals in BluetoothAepFilter.");
+
+            var sb = new StringBuilder();
+            foreach (Match m in literalMatches)
+            {
+                sb.Append(Regex.Unescape(m.Groups[1].Value));
+            }
+            string aepFilter = sb.ToString();
+
+            const string classicBluetoothPredicate = "System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\"";
+            const string blePredicate = "System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\"";
+            const string isPairedPredicate = "System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
+
+            // Both Classic Bluetooth and BLE ProtocolId clauses must be wrapped in parentheses
+            // before AND IsPaired so AQS operator precedence (AND before OR) filters both protocols.
+            string expectedOrGroup = $"({classicBluetoothPredicate} OR {blePredicate})";
+            Assert.Contains(expectedOrGroup, aepFilter);
+            Assert.Contains(isPairedPredicate, aepFilter);
+            Assert.Equal($"{expectedOrGroup} AND {isPairedPredicate}", aepFilter);
+
+            // Ensure StartWatching still passes BluetoothAepFilter with AssociationEndpoint kind.
+            Assert.Contains("DeviceInformation.CreateWatcher(", systemMonitorsCs);
+            Assert.Contains("BluetoothAepFilter,", systemMonitorsCs);
+            Assert.Contains("DeviceInformationKind.AssociationEndpoint", systemMonitorsCs);
         }
     }
 }
