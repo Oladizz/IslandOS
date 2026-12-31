@@ -28,6 +28,7 @@ namespace IslandOS.UI
         private IRecorderCameraOverlay _pendingOverlay;
 
         public bool IsOpen => _activeOverlay != null && _activeOverlay.IsOpen;
+        public IRecorderCameraOverlay ActiveOverlay => _activeOverlay;
 
         public void InvalidateAndDispose()
         {
