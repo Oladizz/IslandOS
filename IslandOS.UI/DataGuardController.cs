@@ -35,6 +35,7 @@ namespace IslandOS.UI
         private static readonly TimeSpan PipeConnectTimeout = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan BlockedEventPollInterval = TimeSpan.FromSeconds(2);
         private const int MaxFileDescriptionCacheEntries = 512;
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _fileDescriptionCache =
             new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -44,10 +45,12 @@ namespace IslandOS.UI
         private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly DataGuardSyncCoalescer<DataGuardSyncSnapshot> _syncCoalescer;
         private readonly TimeSpan _stopTimeout;
+        private readonly DataGuardBlockedEventBuffer _blockedEventCooldown = new DataGuardBlockedEventBuffer();
 
         private DataGuardStatus _status = new DataGuardStatus();
         private Process _helperProcess;
         private NamedPipeClientStream _pipeClient;
+        private CancellationTokenSource _eventPollCts;
         private int _disposed;
 
         public DataGuardController()
@@ -62,6 +65,7 @@ namespace IslandOS.UI
         }
 
         public event Action<DataGuardStatus> StatusChanged;
+        public event Action<DataGuardBlockedEvent> BlockedAppDetected;
 
         public DataGuardStatus CurrentStatus
         {
@@ -650,6 +654,7 @@ namespace IslandOS.UI
             }
 
             _syncCoalescer.ClearPending();
+            StopBlockedEventPolling();
 
             try
             {
@@ -774,6 +779,14 @@ namespace IslandOS.UI
                     response.AllowedExecutableCount,
                     message,
                     "");
+                if (response.IsActive)
+                {
+                    StartBlockedEventPolling();
+                }
+                else
+                {
+                    StopBlockedEventPolling();
+                }
                 return true;
             }
             catch (Exception ex) when (
@@ -804,6 +817,9 @@ namespace IslandOS.UI
 
         private async Task StopLockedAsync()
         {
+            StopBlockedEventPolling();
+            _blockedEventCooldown.Clear();
+
             NamedPipeClientStream pipe;
             lock (_stateLock)
             {
@@ -987,6 +1003,7 @@ namespace IslandOS.UI
 
         private void CleanupConnectionLocked(bool killHelper)
         {
+            StopBlockedEventPolling();
             DisposePipeOnly();
 
             Process helper;
@@ -1015,6 +1032,190 @@ namespace IslandOS.UI
             finally
             {
                 helper.Dispose();
+            }
+        }
+
+        private void StartBlockedEventPolling()
+        {
+            CancellationTokenSource pollCts;
+            lock (_stateLock)
+            {
+                if (Volatile.Read(ref _disposed) != 0 || _eventPollCts != null)
+                {
+                    return;
+                }
+
+                pollCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                _eventPollCts = pollCts;
+            }
+
+            _ = Task.Run(() => RunBlockedEventPollLoopAsync(pollCts), CancellationToken.None);
+        }
+
+        private void StopBlockedEventPolling()
+        {
+            CancellationTokenSource pollCts;
+            lock (_stateLock)
+            {
+                pollCts = _eventPollCts;
+                _eventPollCts = null;
+            }
+
+            if (pollCts != null)
+            {
+                try
+                {
+                    pollCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                pollCts.Dispose();
+            }
+        }
+
+        private async Task RunBlockedEventPollLoopAsync(CancellationTokenSource pollCts)
+        {
+            CancellationToken ct = pollCts.Token;
+            try
+            {
+                while (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
+                {
+                    await Task.Delay(BlockedEventPollInterval, ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                    {
+                        break;
+                    }
+
+                    bool isEnabled;
+                    lock (_stateLock)
+                    {
+                        isEnabled = _status.IsEnabled;
+                    }
+
+                    if (!isEnabled || !IsHelperConnectedLocked())
+                    {
+                        break;
+                    }
+
+                    await PollBlockedEventsOnceAsync(ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    if (ReferenceEquals(_eventPollCts, pollCts))
+                    {
+                        _eventPollCts = null;
+                    }
+                }
+            }
+        }
+
+        private async Task PollBlockedEventsOnceAsync(CancellationToken ct)
+        {
+            bool gateAcquired = false;
+            try
+            {
+                await _gate.WaitAsync(ct).ConfigureAwait(false);
+                gateAcquired = true;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException || ex is ObjectDisposedException)
+            {
+                return;
+            }
+
+            List<DataGuardBlockedEvent> eventsToRaise = null;
+            try
+            {
+                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !IsHelperConnectedLocked())
+                {
+                    return;
+                }
+
+                NamedPipeClientStream pipe;
+                lock (_stateLock)
+                {
+                    pipe = _pipeClient;
+                    if (!_status.IsEnabled)
+                    {
+                        return;
+                    }
+                }
+
+                if (pipe == null || !pipe.IsConnected)
+                {
+                    return;
+                }
+
+                using CancellationTokenSource cmdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cmdCts.CancelAfter(CommandTimeout);
+
+                await DataGuardPipeProtocol
+                    .WriteMessageAsync(pipe, new DataGuardCommand { Command = "events" }, cmdCts.Token)
+                    .ConfigureAwait(false);
+
+                DataGuardResponse response = await DataGuardPipeProtocol
+                    .ReadMessageAsync<DataGuardResponse>(pipe, cmdCts.Token)
+                    .ConfigureAwait(false);
+
+                if (response.Ok && response.BlockedEvents != null && response.BlockedEvents.Count > 0)
+                {
+                    eventsToRaise = new List<DataGuardBlockedEvent>(response.BlockedEvents.Count);
+                    DateTime nowUtc = DateTime.UtcNow;
+                    for (int i = 0; i < response.BlockedEvents.Count; i++)
+                    {
+                        DataGuardBlockedEvent evt = response.BlockedEvents[i];
+                        if (evt == null || string.IsNullOrWhiteSpace(evt.ExecutablePath))
+                        {
+                            continue;
+                        }
+
+                        if (_blockedEventCooldown.TryRecord(evt.ExecutablePath, nowUtc, out DataGuardBlockedEvent coalesced))
+                        {
+                            if (!string.IsNullOrWhiteSpace(evt.DisplayName))
+                            {
+                                coalesced.DisplayName = evt.DisplayName;
+                            }
+                            if (evt.BlockedAtUtc != default)
+                            {
+                                coalesced.BlockedAtUtc = evt.BlockedAtUtc;
+                            }
+                            eventsToRaise.Add(coalesced);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (
+                ex is IOException ||
+                ex is EndOfStreamException ||
+                ex is OperationCanceledException ||
+                ex is ObjectDisposedException ||
+                ex is InvalidDataException)
+            {
+                // Ignore transient/disconnect errors; Sync/Disable handles lifecycle status.
+            }
+            finally
+            {
+                if (gateAcquired)
+                {
+                    _gate.Release();
+                }
+            }
+
+            if (eventsToRaise != null)
+            {
+                for (int i = 0; i < eventsToRaise.Count; i++)
+                {
+                    BlockedAppDetected?.Invoke(eventsToRaise[i]);
+                }
             }
         }
 

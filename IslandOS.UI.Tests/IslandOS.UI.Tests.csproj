@@ -13,10 +13,16 @@
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\Accessibility\AccessibilityAnnouncementPolicy.cs" Link="AccessibilityAnnouncementPolicy.cs" />
     <Compile Include="..\IslandOS.UI\AudioCommandQueue.cs" Link="AudioCommandQueue.cs" />
+    <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedContextRouter.cs" Link="CollapsedContextRouter.cs" />
+    <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
+    <Compile Include="..\IslandOS.UI\DataGuardBlockedEventBuffer.cs" Link="DataGuardBlockedEventBuffer.cs" />
+    <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
+    <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DeferredTabPanelCoordinator.cs" Link="DeferredTabPanelCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\ExecutablePathResolver.cs" Link="ExecutablePathResolver.cs" />
+    <Compile Include="..\IslandOS.UI\InternalAlertPolicy.cs" Link="InternalAlertPolicy.cs" />
     <Compile Include="..\IslandOS.UI\IslandContrastTokens.cs" Link="IslandContrastTokens.cs" />
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
@@ -25,6 +31,7 @@
     <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
     <Compile Include="..\IslandOS.UI\UiExceptionGuard.cs" Link="UiExceptionGuard.cs" />
+    <Compile Include="..\IslandOS.UI\UpcomingMeetingScheduler.cs" Link="UpcomingMeetingScheduler.cs" />
     <Compile Include="..\IslandOS.UI\WaveformVisibilitySelector.cs" Link="WaveformVisibilitySelector.cs" />
   </ItemGroup>
 

@@ -247,6 +247,26 @@ namespace IslandOS.UI
                                 shutdownCts.Token)
                             .ConfigureAwait(false);
                     }
+                    else if (string.Equals(request.Command, "events", StringComparison.Ordinal))
+                    {
+                        List<DataGuardBlockedEvent> blockedEvents = (engine != null && isActive)
+                            ? engine.DrainBlockedEvents(DataGuardPipeProtocol.MaxBlockedEventsPerResponse)
+                            : new List<DataGuardBlockedEvent>();
+
+                        await DataGuardPipeProtocol
+                            .WriteMessageAsync(
+                                serverStream,
+                                new DataGuardResponse
+                                {
+                                    Ok = true,
+                                    IsActive = isActive,
+                                    AppliedRuleCount = appliedRuleCount,
+                                    AllowedExecutableCount = allowedExecutableCount,
+                                    BlockedEvents = blockedEvents
+                                },
+                                shutdownCts.Token)
+                            .ConfigureAwait(false);
+                    }
                     else if (string.Equals(request.Command, "stop", StringComparison.Ordinal))
                     {
                         engine?.Dispose();
