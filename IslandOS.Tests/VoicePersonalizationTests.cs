@@ -7,19 +7,6 @@ namespace IslandOS.Tests
 {
     public sealed class VoicePersonalizationTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Fact]
         public void ApplyCorrections_ReplacesMultiWordAndSingleWordSafely()
@@ -143,12 +130,13 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowXaml_ContainsCollapsiblePersonalizeDrawer()
         {
-            string xaml = File.ReadAllText(Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml"));
-            Assert.Contains("x:Name=\"VoicePersonalizeToggleBtn\"", xaml);
-            Assert.Contains("x:Name=\"VoicePersonalizeContainer\" Visibility=\"Collapsed\"", xaml);
-            Assert.Contains("x:Name=\"VoiceLearnFromBox\"", xaml);
-            Assert.Contains("x:Name=\"VoiceLearnToBox\"", xaml);
-            Assert.Contains("x:Name=\"VoiceLearnedItemsList\"", xaml);
+            var doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
+            RepoTestHelper.RequireByXName(doc, "VoicePersonalizeToggleBtn");
+            var container = RepoTestHelper.RequireByXName(doc, "VoicePersonalizeContainer");
+            RepoTestHelper.AssertAttributeEquals(container, "Visibility", "Collapsed");
+            RepoTestHelper.RequireByXName(doc, "VoiceLearnFromBox");
+            RepoTestHelper.RequireByXName(doc, "VoiceLearnToBox");
+            RepoTestHelper.RequireByXName(doc, "VoiceLearnedItemsList");
         }
     }
 }

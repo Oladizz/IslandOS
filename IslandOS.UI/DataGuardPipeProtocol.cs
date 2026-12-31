@@ -15,6 +15,8 @@ namespace IslandOS.UI
     {
         public const int MaxMessageBytes = 65536;
         public const int MaxAllowedExecutables = 256;
+        public const int MaxBlockedEventsPerResponse = 32;
+        public const int MaxBlockedEvents = DataGuardBlockedEventBuffer.DefaultCapacity;
         public const string HelperFlag = "--data-guard-helper";
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
@@ -86,14 +88,16 @@ namespace IslandOS.UI
             }
 
             if (string.Equals(request.Command, "status", StringComparison.Ordinal) ||
-                string.Equals(request.Command, "stop", StringComparison.Ordinal))
+                string.Equals(request.Command, "stop", StringComparison.Ordinal) ||
+                string.Equals(request.Command, "events", StringComparison.Ordinal) ||
+                string.Equals(request.Command, "blocked", StringComparison.Ordinal))
             {
                 return DataGuardValidationResult.Valid();
             }
 
             if (!string.Equals(request.Command, "sync", StringComparison.Ordinal))
             {
-                return DataGuardValidationResult.Invalid("Command must be \"sync\", \"status\", or \"stop\".");
+                return DataGuardValidationResult.Invalid("Command must be \"sync\", \"status\", \"events\", \"blocked\", or \"stop\".");
             }
 
             if (request.AllowedExecutablePaths == null)
@@ -117,6 +121,30 @@ namespace IslandOS.UI
             }
 
             return DataGuardValidationResult.Valid();
+        }
+
+        public static void TrimBlockedEventsToFitMessageLimit(DataGuardResponse response)
+        {
+            if (response?.BlockedEvents == null || response.BlockedEvents.Count == 0)
+            {
+                return;
+            }
+
+            if (response.BlockedEvents.Count > MaxBlockedEvents)
+            {
+                response.BlockedEvents.RemoveRange(MaxBlockedEvents, response.BlockedEvents.Count - MaxBlockedEvents);
+            }
+
+            while (response.BlockedEvents.Count > 0)
+            {
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(response, JsonOptions);
+                if (payload.Length <= MaxMessageBytes)
+                {
+                    return;
+                }
+
+                response.BlockedEvents.RemoveAt(response.BlockedEvents.Count - 1);
+            }
         }
 
         private static async Task ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)

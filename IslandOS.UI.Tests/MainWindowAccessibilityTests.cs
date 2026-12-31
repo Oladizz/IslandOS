@@ -587,5 +587,91 @@ namespace IslandOS.UI.Tests
                 "Dynamic FontIcon/Image elements in MainWindow.xaml.cs missing AutomationHelper.SetDecorative: " +
                 string.Join("; ", offendingLines));
         }
+
+        [Fact]
+        public void AppXaml_SetsDarkTheme_GlobalFocusThemeDictionaries_AndImplicitFocusStyles()
+        {
+            var doc = LoadAppXaml();
+            Assert.Equal("Dark", doc.Root?.Attribute("RequestedTheme")?.Value);
+
+            var themeDicts = doc.Descendants()
+                .Where(e => e.Name.LocalName == "ResourceDictionary" && e.Attribute(XamlNs + "Key") != null)
+                .ToDictionary(e => e.Attribute(XamlNs + "Key")!.Value, e => e, StringComparer.Ordinal);
+
+            foreach (string themeKey in new[] { "Default", "Dark" })
+            {
+                Assert.True(themeDicts.ContainsKey(themeKey), $"App.xaml must define '{themeKey}' ThemeDictionary.");
+                var brushes = themeDicts[themeKey].Elements()
+                    .Where(e => e.Name.LocalName == "SolidColorBrush")
+                    .ToDictionary(e => e.Attribute(XamlNs + "Key")?.Value ?? string.Empty, e => e.Attribute("Color")?.Value ?? string.Empty);
+
+                Assert.Equal("#FFFFFFFF", brushes.GetValueOrDefault("SystemControlFocusVisualPrimaryBrush"));
+                Assert.Equal("#FF000000", brushes.GetValueOrDefault("SystemControlFocusVisualSecondaryBrush"));
+            }
+
+            Assert.True(themeDicts.ContainsKey("HighContrast"), "App.xaml must define 'HighContrast' ThemeDictionary to preserve Forced Colors.");
+            var hcBrushes = themeDicts["HighContrast"].Elements()
+                .Where(e => e.Name.LocalName == "SolidColorBrush")
+                .ToDictionary(e => e.Attribute(XamlNs + "Key")?.Value ?? string.Empty, e => e.Attribute("Color")?.Value ?? string.Empty);
+            Assert.Contains("SystemColorWindowTextColor", hcBrushes.GetValueOrDefault("SystemControlFocusVisualPrimaryBrush") ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains("SystemColorWindowColor", hcBrushes.GetValueOrDefault("SystemControlFocusVisualSecondaryBrush") ?? string.Empty, StringComparison.Ordinal);
+
+            var implicitStyles = doc.Descendants()
+                .Where(e => e.Name.LocalName == "Style" && e.Attribute(XamlNs + "Key") == null)
+                .ToDictionary(e => e.Attribute("TargetType")?.Value ?? string.Empty, e => e, StringComparer.Ordinal);
+
+            foreach (string targetType in new[] { "Button", "CheckBox", "ComboBox", "TextBox", "ToggleSwitch", "controls:AccessibleIconButton" })
+            {
+                Assert.True(implicitStyles.ContainsKey(targetType), $"App.xaml must define an implicit Style for '{targetType}'.");
+                var setters = implicitStyles[targetType].Elements()
+                    .Where(e => e.Name.LocalName == "Setter")
+                    .ToDictionary(e => e.Attribute("Property")?.Value ?? string.Empty, e => e.Attribute("Value")?.Value ?? string.Empty);
+
+                Assert.Equal("True", setters.GetValueOrDefault("UseSystemFocusVisuals"));
+                Assert.Equal("{ThemeResource SystemControlFocusVisualPrimaryBrush}", setters.GetValueOrDefault("FocusVisualPrimaryBrush"));
+                Assert.Equal("{ThemeResource SystemControlFocusVisualSecondaryBrush}", setters.GetValueOrDefault("FocusVisualSecondaryBrush"));
+            }
+        }
+
+        [Fact]
+        public void SettingsToggleCard_CardToggleSwitch_DefinesHighContrastFocusVisuals()
+        {
+            var cardDoc = LoadSettingsToggleCardXaml();
+            var toggle = FindByName(cardDoc, "CardToggleSwitch");
+            Assert.NotNull(toggle);
+
+            Assert.Equal("True", GetAttributeValue(toggle, "UseSystemFocusVisuals"));
+            Assert.Equal("{ThemeResource SystemControlFocusVisualPrimaryBrush}", GetAttributeValue(toggle, "FocusVisualPrimaryBrush"));
+            Assert.Equal("{ThemeResource SystemControlFocusVisualSecondaryBrush}", GetAttributeValue(toggle, "FocusVisualSecondaryBrush"));
+        }
+
+        [Fact]
+        public void DragUnlockBadge_DocumentsCtrlArrow_AndDisabledFocusControlsAllowFocusWhenDisabled()
+        {
+            var mainDoc = LoadMainWindowXaml();
+
+            var badge = FindByName(mainDoc, "DragUnlockBadge");
+            Assert.NotNull(badge);
+            Assert.Contains("Ctrl+Arrow", GetAttributeValue(badge, "AutomationProperties.Name"), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Ctrl+Arrow", GetAttributeValue(badge, "ToolTipService.ToolTip"), StringComparison.OrdinalIgnoreCase);
+
+            var testNcBtn = FindByName(mainDoc, "RecordTestNcBtn");
+            Assert.NotNull(testNcBtn);
+            Assert.Equal("True", GetAttributeValue(testNcBtn, "AllowFocusWhenDisabled"));
+
+            var dataGuardToggle = FindByName(mainDoc, "DataGuardMasterToggle");
+            Assert.NotNull(dataGuardToggle);
+            Assert.Equal("True", GetAttributeValue(dataGuardToggle, "AllowFocusWhenDisabled"));
+        }
+
+        [Fact]
+        public void CameraOverlayWindow_UsesNonActivatingShowAndNoActivateStyles()
+        {
+            string cameraCs = File.ReadAllText(LocateUiFile("CameraOverlayWindow.cs"));
+            Assert.Contains("WS_EX_NOACTIVATE", cameraCs, StringComparison.Ordinal);
+            Assert.Contains("MA_NOACTIVATE", cameraCs, StringComparison.Ordinal);
+            Assert.Contains("_appWindow.Show(false)", cameraCs, StringComparison.Ordinal);
+            Assert.DoesNotContain("_window.Activate()", cameraCs, StringComparison.Ordinal);
+        }
     }
 }

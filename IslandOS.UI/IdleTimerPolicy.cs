@@ -93,6 +93,11 @@ namespace IslandOS.UI
                     || voiceTriggerMode == VoiceTriggerMode.AutoListenOnFocus);
         }
 
+        public static bool ShouldMonitorCapsLock(bool showSystemHuds, bool isHidden, bool isExpanded)
+        {
+            return showSystemHuds && !isHidden && !isExpanded;
+        }
+
         /// <summary>
         /// Computes the delay until the next wall-clock minute boundary (with a 50ms cushion
         /// so DateTime.Now reliably reflects the new minute when the timer fires).

@@ -49,6 +49,10 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         private static extern UIntPtr islandos_recorder_get_last_error(byte[] buf, UIntPtr maxLen);
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
+        private static extern UIntPtr islandos_recorder_get_last_warning(byte[] buf, UIntPtr maxLen);
+
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern int islandos_recorder_test_mic(
@@ -64,6 +68,16 @@ namespace IslandOS.UI
         {
             byte[] buf = new byte[512];
             UIntPtr len = islandos_recorder_get_last_error(buf, (UIntPtr)buf.Length);
+            int count = (int)len;
+            if (count <= 0) return "";
+            if (count > buf.Length) count = buf.Length;
+            return System.Text.Encoding.UTF8.GetString(buf, 0, count);
+        }
+
+        public static string GetRecorderLastWarning()
+        {
+            byte[] buf = new byte[512];
+            UIntPtr len = islandos_recorder_get_last_warning(buf, (UIntPtr)buf.Length);
             int count = (int)len;
             if (count <= 0) return "";
             if (count > buf.Length) count = buf.Length;

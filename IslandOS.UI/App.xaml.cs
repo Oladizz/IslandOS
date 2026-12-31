@@ -21,6 +21,7 @@ namespace IslandOS.UI
             try
             {
                 AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+                AppDomain.CurrentDomain.ProcessExit += CurrentDomain_ProcessExit;
                 TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;
                 this.UnhandledException += App_UnhandledException;
                 this.InitializeComponent();
@@ -48,7 +49,7 @@ namespace IslandOS.UI
                     mainWindow.ShowWithoutActivation();
                 }
 
-                if (Program.IsSmokeTest)
+                if (AppLaunchPolicy.ShouldScheduleSmokeTestExit(Program.IsSmokeTest))
                 {
                     ScheduleSmokeTestExit();
                 }
@@ -64,7 +65,7 @@ namespace IslandOS.UI
         {
             var timer = new DispatcherTimer
             {
-                Interval = TimeSpan.FromSeconds(2)
+                Interval = AppLaunchPolicy.SmokeTestExitDelay
             };
             timer.Tick += (_, _) =>
             {
@@ -118,9 +119,16 @@ namespace IslandOS.UI
             RunBestEffortCrashCleanup();
         }
 
+        private static void CurrentDomain_ProcessExit(object sender, EventArgs e)
+        {
+            UiExceptionGuard.RunBestEffortCleanup(
+                () => s_mainWindow?.StopActiveRecordingForShutdown(TimeSpan.FromSeconds(3)));
+        }
+
         private static void RunBestEffortCrashCleanup()
         {
             UiExceptionGuard.RunBestEffortCleanup(
+                () => s_mainWindow?.StopActiveRecordingForShutdown(TimeSpan.FromSeconds(3)),
                 () => s_mainWindow?.RunBestEffortCrashCleanup(),
                 () => AudioVolumeController.StopMonitoring(),
                 () => BluetoothMonitor.StopWatching());

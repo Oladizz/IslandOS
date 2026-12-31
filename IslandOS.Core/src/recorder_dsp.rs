@@ -418,6 +418,110 @@ impl RecordingClock {
     }
 }
 
+/// Separates fatal recording errors from non-fatal audio/microphone warnings
+/// so optional audio device warnings never overwrite or clear fatal errors.
+#[derive(Debug, Default, Clone)]
+pub struct RecorderDiagnostics {
+    last_error: String,
+    last_warning: String,
+}
+
+impl RecorderDiagnostics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_error(&mut self, msg: impl Into<String>) {
+        self.last_error = msg.into();
+    }
+
+    pub fn clear_error(&mut self) {
+        self.last_error.clear();
+    }
+
+    pub fn error(&self) -> &str {
+        &self.last_error
+    }
+
+    pub fn set_warning(&mut self, msg: impl Into<String>) {
+        self.last_warning = msg.into();
+    }
+
+    pub fn clear_warning(&mut self) {
+        self.last_warning.clear();
+    }
+
+    pub fn warning(&self) -> &str {
+        &self.last_warning
+    }
+
+    pub fn clear_all(&mut self) {
+        self.last_error.clear();
+        self.last_warning.clear();
+    }
+}
+
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Sends a completion signal when dropped, ensuring a worker thread notifies
+/// waiters even if it exits early or unwinds.
+pub struct SignalOnDrop {
+    tx: Option<mpsc::SyncSender<()>>,
+}
+
+impl SignalOnDrop {
+    pub fn new(tx: mpsc::SyncSender<()>) -> Self {
+        Self { tx: Some(tx) }
+    }
+}
+
+impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+/// Waits up to `timeout` for a worker `JoinHandle` to finish, then joins it.
+/// Returns `true` if the worker finished and was joined within `timeout`, or
+/// `false` if the deadline expired (in which case the handle is detached so
+/// the caller does not block indefinitely).
+pub fn join_worker_with_timeout(
+    handle: JoinHandle<()>,
+    done_rx: Option<mpsc::Receiver<()>>,
+    timeout: Duration,
+) -> bool {
+    if let Some(rx) = done_rx {
+        match rx.recv_timeout(timeout) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = handle.join();
+                true
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Drop handle to detach the stalled thread without blocking.
+                drop(handle);
+                false
+            }
+        }
+    } else {
+        let deadline = Instant::now() + timeout;
+        while !handle.is_finished() {
+            let now = Instant::now();
+            if now >= deadline {
+                drop(handle);
+                return false;
+            }
+            let step = (deadline - now).min(Duration::from_millis(5));
+            thread::sleep(step);
+        }
+        let _ = handle.join();
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,6 +742,229 @@ mod tests {
         assert_eq!(
             select_capture_action(true, false, false),
             WindowCaptureAction::EmitBlankBlackFrame
+        );
+    }
+
+    #[test]
+    fn convert_and_resample_decodes_int24_mono_and_stereo() {
+        // Signed 24-bit little-endian samples:
+        // +0x400000 (+4_194_304 -> +0.5), -0x400000 (-4_194_304 -> -0.5),
+        // +0x7FFFFF (~+1.0), -0x800000 (-1.0), 0 (0.0)
+        let mut raw_mono = Vec::new();
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0x40]); // +0.5
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0xC0]); // -0.5
+        raw_mono.extend_from_slice(&[0xFF, 0xFF, 0x7F]); // ~+1.0
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0x80]); // -1.0
+        raw_mono.extend_from_slice(&[0x00, 0x00, 0x00]); // 0.0
+
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw_mono,
+            5,
+            1,
+            48_000,
+            MicSampleFormat::Int24,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 5);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] + 0.5).abs() < 1e-5);
+        assert!((out[2] - 1.0).abs() < 1e-5);
+        assert!((out[3] + 1.0).abs() < 1e-5);
+        assert_eq!(out[4], 0.0);
+
+        // Stereo Int24 downmix: L = +0.5, R = 0.0 -> mono = +0.25
+        let mut raw_stereo = Vec::new();
+        raw_stereo.extend_from_slice(&[0x00, 0x00, 0x40]); // L = +0.5
+        raw_stereo.extend_from_slice(&[0x00, 0x00, 0x00]); // R = 0.0
+        convert_and_resample_to_48k_mono(
+            &raw_stereo,
+            1,
+            2,
+            48_000,
+            MicSampleFormat::Int24,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn convert_and_resample_decodes_int32_mono_and_stereo() {
+        let mut raw_mono = Vec::new();
+        raw_mono.extend_from_slice(&1_073_741_824i32.to_le_bytes()); // +0.5
+        raw_mono.extend_from_slice(&(-1_073_741_824i32).to_le_bytes()); // -0.5
+        raw_mono.extend_from_slice(&i32::MAX.to_le_bytes()); // ~+1.0
+        raw_mono.extend_from_slice(&i32::MIN.to_le_bytes()); // -1.0
+        raw_mono.extend_from_slice(&0i32.to_le_bytes()); // 0.0
+
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw_mono,
+            5,
+            1,
+            48_000,
+            MicSampleFormat::Int32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 5);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] + 0.5).abs() < 1e-5);
+        assert!((out[2] - 1.0).abs() < 1e-5);
+        assert!((out[3] + 1.0).abs() < 1e-5);
+        assert_eq!(out[4], 0.0);
+
+        // Stereo Int32 downmix: L = +0.5, R = -0.5 -> mono = 0.0
+        let mut raw_stereo = Vec::new();
+        raw_stereo.extend_from_slice(&1_073_741_824i32.to_le_bytes());
+        raw_stereo.extend_from_slice(&(-1_073_741_824i32).to_le_bytes());
+        convert_and_resample_to_48k_mono(
+            &raw_stereo,
+            1,
+            2,
+            48_000,
+            MicSampleFormat::Int32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!(out[0].abs() < 1e-6);
+    }
+
+    #[test]
+    fn convert_and_resample_sanitizes_nan_inf_and_out_of_range_floats() {
+        let samples = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            2.5f32,
+            -3.5f32,
+            0.25f32,
+        ];
+        let mut raw = Vec::with_capacity(samples.len() * 4);
+        for s in samples {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        convert_and_resample_to_48k_mono(
+            &raw,
+            samples.len(),
+            1,
+            48_000,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+
+        assert_eq!(out, vec![0.0, 0.0, 0.0, 1.0, -1.0, 0.25]);
+        assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn audio_denoiser_clear_discards_pending_samples_and_resets_gate_state() {
+        let mut denoiser = AudioDenoiser::new();
+        let mut out = Vec::new();
+
+        // Feed a partial frame (< RNNOISE_FRAME_SIZE) so samples stay buffered in `pending`
+        let partial = vec![0.42f32; RNNOISE_FRAME_SIZE / 2];
+        denoiser.process_chunk(&partial, true, &mut out);
+        assert!(out.is_empty(), "Partial frame should remain buffered");
+
+        // Run silence frames (> VAD_HANGOVER_FRAMES) to drive gate_gain down toward noise floor
+        let silence = vec![0.0f32; RNNOISE_FRAME_SIZE * 35];
+        denoiser.process_chunk(&silence, true, &mut out);
+        assert!(denoiser.gate_gain < 1.0);
+
+        // Buffer another partial frame, then clear()
+        denoiser.process_chunk(&partial, true, &mut out);
+        denoiser.clear();
+
+        assert!(denoiser.pending.is_empty());
+        assert_eq!(denoiser.hangover_frames, 0);
+        assert_eq!(denoiser.gate_gain, 1.0);
+
+        // Bypass pass after clear() must only emit new input, not previously buffered samples
+        out.clear();
+        let fresh = vec![0.1, -0.2, 0.3];
+        denoiser.process_chunk(&fresh, false, &mut out);
+        assert_eq!(out, fresh);
+    }
+
+    #[test]
+    fn recorder_diagnostics_keeps_warnings_separate_from_fatal_errors() {
+        let mut diag = RecorderDiagnostics::new();
+        assert!(diag.error().is_empty());
+        assert!(diag.warning().is_empty());
+
+        diag.set_error("Video encode error: E_FAIL");
+        diag.set_warning("Mic warning: AUDCLNT_E_DEVICE_INVALIDATED");
+
+        assert_eq!(diag.error(), "Video encode error: E_FAIL");
+        assert_eq!(diag.warning(), "Mic warning: AUDCLNT_E_DEVICE_INVALIDATED");
+
+        diag.clear_warning();
+        assert_eq!(diag.error(), "Video encode error: E_FAIL");
+        assert!(diag.warning().is_empty());
+
+        diag.set_warning("System audio device invalidated; reconnecting...");
+        diag.clear_error();
+        assert!(diag.error().is_empty());
+        assert_eq!(
+            diag.warning(),
+            "System audio device invalidated; reconnecting..."
+        );
+
+        diag.set_error("Failed to finalize MP4 file");
+        diag.clear_all();
+        assert!(diag.error().is_empty());
+        assert!(diag.warning().is_empty());
+    }
+
+    #[test]
+    fn join_worker_with_timeout_joins_fast_worker_and_times_out_stalled_worker() {
+        // Fast worker completes well before deadline.
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let fast_handle = thread::spawn(move || {
+            let _guard = SignalOnDrop::new(done_tx);
+            thread::sleep(Duration::from_millis(10));
+        });
+        let fast_start = Instant::now();
+        assert!(join_worker_with_timeout(
+            fast_handle,
+            Some(done_rx),
+            Duration::from_secs(2)
+        ));
+        assert!(
+            fast_start.elapsed() < Duration::from_millis(500),
+            "Expected fast worker join to return promptly"
+        );
+
+        // Stalled worker exceeds timeout and returns false without blocking indefinitely.
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let (stalled_done_tx, stalled_done_rx) = mpsc::sync_channel::<()>(1);
+        let stalled_handle = thread::spawn(move || {
+            let _guard = SignalOnDrop::new(stalled_done_tx);
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        let stalled_start = Instant::now();
+        let joined = join_worker_with_timeout(
+            stalled_handle,
+            Some(stalled_done_rx),
+            Duration::from_millis(60),
+        );
+        let elapsed = stalled_start.elapsed();
+        let _ = release_tx.try_send(());
+        assert!(!joined, "Expected stalled worker join to time out");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "Expected stalled worker join to return near timeout, took {elapsed:?}"
         );
     }
 

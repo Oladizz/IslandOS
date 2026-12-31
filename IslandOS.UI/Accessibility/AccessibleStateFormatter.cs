@@ -38,35 +38,44 @@ namespace IslandOS.UI.Accessibility
                 ? "Set reminder time"
                 : $"Reminder time set for {pendingTaskTime.Trim()}";
 
-        public static string GetRecorderPauseAccessibleName(bool isPaused) =>
-            isPaused
-                ? "Resume recording (Ctrl+Shift+P)"
-                : "Pause recording (Ctrl+Shift+P)";
+        public static string FormatLabelWithShortcut(string baseLabel, string shortcutText)
+        {
+            if (string.IsNullOrWhiteSpace(shortcutText))
+            {
+                return baseLabel;
+            }
 
-        public static string GetRecorderMicAccessibleName(bool micEnabled) =>
-            micEnabled
-                ? "Microphone on (Ctrl+Shift+M)"
-                : "Microphone muted (Ctrl+Shift+M)";
+            return $"{baseLabel} ({shortcutText.Trim()})";
+        }
 
-        public static string GetRecorderNoiseCancellationAccessibleName(bool ncEnabled) =>
-            ncEnabled
-                ? "Noise cancellation on (Ctrl+Shift+N)"
-                : "Noise cancellation off (Ctrl+Shift+N)";
+        public static string GetVoiceTriggerHotkeyOnlyLabel(string shortcutText = "Ctrl+Shift+Space") =>
+            FormatLabelWithShortcut("Shortcut only", shortcutText);
+
+        public static string GetRecordStartTooltip(string shortcutText = "Ctrl+Shift+R") =>
+            FormatLabelWithShortcut("Start Recording", shortcutText);
+
+        public static string GetRecordStopTooltip(string shortcutText = "Ctrl+Shift+R") =>
+            FormatLabelWithShortcut("Stop Recording", shortcutText);
+
+        public static string GetRecorderPauseAccessibleName(bool isPaused, string shortcutText = "Ctrl+Shift+P") =>
+            FormatLabelWithShortcut(isPaused ? "Resume recording" : "Pause recording", shortcutText);
+
+        public static string GetRecorderMicAccessibleName(bool micEnabled, string shortcutText = "Ctrl+Shift+M") =>
+            FormatLabelWithShortcut(micEnabled ? "Microphone on" : "Microphone muted", shortcutText);
+
+        public static string GetRecorderNoiseCancellationAccessibleName(bool ncEnabled, string shortcutText = "Ctrl+Shift+N") =>
+            FormatLabelWithShortcut(ncEnabled ? "Noise cancellation on" : "Noise cancellation off", shortcutText);
 
         public static string GetRecorderCaptionsAccessibleName(bool captionsEnabled) =>
             captionsEnabled
                 ? "Video captions on (.srt)"
                 : "Video captions off (.srt)";
 
-        public static string GetRecorderSystemAudioAccessibleName(bool systemAudioEnabled) =>
-            systemAudioEnabled
-                ? "System audio on (Ctrl+Shift+A)"
-                : "System audio muted (Ctrl+Shift+A)";
+        public static string GetRecorderSystemAudioAccessibleName(bool systemAudioEnabled, string shortcutText = "Ctrl+Shift+A") =>
+            FormatLabelWithShortcut(systemAudioEnabled ? "System audio on" : "System audio muted", shortcutText);
 
-        public static string GetRecorderCameraAccessibleName(bool cameraEnabled) =>
-            cameraEnabled
-                ? "Front camera on (Ctrl+Shift+C)"
-                : "Front camera off (Ctrl+Shift+C)";
+        public static string GetRecorderCameraAccessibleName(bool cameraEnabled, string shortcutText = "Ctrl+Shift+C") =>
+            FormatLabelWithShortcut(cameraEnabled ? "Front camera on" : "Front camera off", shortcutText);
 
         public static string GetVoiceNoiseCancellationAccessibleName(bool ncEnabled) =>
             ncEnabled

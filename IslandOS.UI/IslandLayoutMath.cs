@@ -22,7 +22,8 @@ namespace IslandOS.UI
         bool ShowVoicePromptBadge,
         bool ShowUpdateBadge,
         bool ShowPomodoroBadge,
-        bool ShowTaskBadge)
+        bool ShowTaskBadge,
+        bool ShowMeetingBadge = false)
     {
         public static CollapsedStatusBadgesState None => default;
 
@@ -32,7 +33,8 @@ namespace IslandOS.UI
             + (ShowVoicePromptBadge ? 1 : 0)
             + (ShowUpdateBadge ? 1 : 0)
             + (ShowPomodoroBadge ? 1 : 0)
-            + (ShowTaskBadge ? 1 : 0);
+            + (ShowTaskBadge ? 1 : 0)
+            + (ShowMeetingBadge ? 1 : 0);
 
         public bool HasAnyVisible => VisibleCount > 0;
     }
@@ -144,11 +146,19 @@ namespace IslandOS.UI
         public const double UpdateBadgeWidthDip = 68;
         public const double PomodoroBadgeWidthDip = 52;
         public const double TaskBadgeWidthDip = 46;
+        public const double MeetingBadgeWidthDip = 58;
 
+        public const double ExpandedTabLogicalWidthDip = 516;
+        public const double DefaultPillCornerRadiusDip = 8;
         public const double ExpandedHeightPaddingDip = 4;
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
+
+        public static double GetExpandedTabLogicalWidth(string activeTab)
+        {
+            return ExpandedTabLogicalWidthDip;
+        }
 
         public const double BaseHoverMarginDip = 16.0;
         public const double BaseDragThresholdDip = 3.0;
@@ -514,6 +524,7 @@ namespace IslandOS.UI
             if (badges.ShowUpdateBadge) width += UpdateBadgeWidthDip;
             if (badges.ShowPomodoroBadge) width += PomodoroBadgeWidthDip;
             if (badges.ShowTaskBadge) width += TaskBadgeWidthDip;
+            if (badges.ShowMeetingBadge) width += MeetingBadgeWidthDip;
 
             width += (count - 1) * BadgeRailItemSpacingDip;
             return width;

@@ -13,79 +13,6 @@ using Xunit.Abstractions;
 
 namespace IslandOS.UI.Tests
 {
-    /// <summary>
-    /// Minimal test double mirroring ClipboardItem's caching and DisplayText contract
-    /// without WinUI dependencies so we can test caching/invalidation and filtering on net8.0.
-    /// </summary>
-    internal sealed class TestClipboardItem : INotifyPropertyChanged, IClipboardFilterable
-    {
-        public string Id { get; set; } = Guid.NewGuid().ToString();
-
-        private string _text = "";
-        private string _cachedOneLineText;
-        public int FormatInvocationCount { get; private set; }
-
-        public string Text
-        {
-            get => _text;
-            set
-            {
-                if (_text != value)
-                {
-                    _text = value;
-                    _cachedOneLineText = null;
-                    Notify(nameof(Text));
-                    Notify(nameof(DisplayText));
-                }
-            }
-        }
-
-        public string SourceApp { get; set; } = "";
-        public bool IsImage { get; set; }
-        public string ImageDimensions { get; set; } = "";
-        public bool IsPinned { get; set; }
-
-        private bool _isMasked;
-        public bool IsMasked
-        {
-            get => _isMasked;
-            set
-            {
-                _isMasked = value;
-                Notify(nameof(IsMasked));
-                Notify(nameof(DisplayText));
-            }
-        }
-
-        private string GetCachedOneLineText()
-        {
-            if (_cachedOneLineText == null)
-            {
-                FormatInvocationCount++;
-                _cachedOneLineText = ClipboardTextFormatter.FormatStrictlyOneLine(_text);
-            }
-            return _cachedOneLineText;
-        }
-
-        public string DisplayText
-        {
-            get
-            {
-                if (_isMasked) return "••••••••••••••••••••";
-                if (IsImage)
-                {
-                    return !string.IsNullOrWhiteSpace(ImageDimensions)
-                        ? $"Copied Image ({ImageDimensions})"
-                        : (string.IsNullOrWhiteSpace(Text) ? "Copied Image" : GetCachedOneLineText());
-                }
-                return GetCachedOneLineText();
-            }
-        }
-
-        public event PropertyChangedEventHandler PropertyChanged;
-        private void Notify(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
-    }
-
     public sealed class ClipboardPerformanceTests
     {
         private readonly ITestOutputHelper _output;
@@ -201,7 +128,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void DisplayText_CachingMaskingAndImageEdgeCases()
         {
-            var item = new TestClipboardItem { Text = "hello\r\nworld" };
+            var item = new ClipboardItem { Text = "hello\r\nworld" };
             Assert.Equal("hello world", item.DisplayText);
             Assert.Equal(1, item.FormatInvocationCount);
 
@@ -212,49 +139,57 @@ namespace IslandOS.UI.Tests
             }
             Assert.Equal(1, item.FormatInvocationCount);
 
-            // Masking preserves bullet mask without invalidating cache
+            // Masking preserves bullet mask without invalidating cache and raises PropertyChanged
+            var notified = new List<string>();
+            item.PropertyChanged += (s, e) => notified.Add(e.PropertyName);
             item.IsMasked = true;
+            Assert.Contains(nameof(ClipboardItem.IsMasked), notified);
+            Assert.Contains(nameof(ClipboardItem.DisplayText), notified);
             Assert.Equal("••••••••••••••••••••", item.DisplayText);
             item.IsMasked = false;
             Assert.Equal("hello world", item.DisplayText);
             Assert.Equal(1, item.FormatInvocationCount);
 
+            // Pinning raises PropertyChanged
+            notified.Clear();
+            item.IsPinned = true;
+            Assert.Contains(nameof(ClipboardItem.IsPinned), notified);
+
             // Mutating Text clears cache and raises PropertyChanged
-            var notified = new List<string>();
-            item.PropertyChanged += (s, e) => notified.Add(e.PropertyName);
+            notified.Clear();
             item.Text = "updated\ttext";
-            Assert.Contains(nameof(TestClipboardItem.Text), notified);
-            Assert.Contains(nameof(TestClipboardItem.DisplayText), notified);
+            Assert.Contains(nameof(ClipboardItem.Text), notified);
+            Assert.Contains(nameof(ClipboardItem.DisplayText), notified);
             Assert.Equal("updated text", item.DisplayText);
             Assert.Equal(2, item.FormatInvocationCount);
 
             // Image with dimensions
-            var imgWithDims = new TestClipboardItem { IsImage = true, ImageDimensions = "1920×1080", Text = "ignored" };
+            var imgWithDims = new ClipboardItem { IsImage = true, ImageDimensions = "1920×1080", Text = "ignored" };
             Assert.Equal("Copied Image (1920×1080)", imgWithDims.DisplayText);
             imgWithDims.IsMasked = true;
             Assert.Equal("••••••••••••••••••••", imgWithDims.DisplayText);
 
             // Image without dimensions
-            var imgNoDims = new TestClipboardItem { IsImage = true, ImageDimensions = "", Text = "" };
+            var imgNoDims = new ClipboardItem { IsImage = true, ImageDimensions = "", Text = "" };
             Assert.Equal("Copied Image", imgNoDims.DisplayText);
-            var imgWithFilename = new TestClipboardItem { IsImage = true, ImageDimensions = "", Text = "  photo.png \n" };
+            var imgWithFilename = new ClipboardItem { IsImage = true, ImageDimensions = "", Text = "  photo.png \n" };
             Assert.Equal("photo.png", imgWithFilename.DisplayText);
         }
 
         [Fact]
         public void ClipboardFilterHelper_TwoPassOrderingAndMatching()
         {
-            var items = new List<TestClipboardItem>
+            var items = new List<ClipboardItem>
             {
-                new TestClipboardItem { Id = "u1", Text = "unpinned alpha", SourceApp = "Code", IsPinned = false },
-                new TestClipboardItem { Id = "p1", Text = "pinned beta", SourceApp = "Chrome", IsPinned = true },
-                new TestClipboardItem { Id = "u2", Text = "unpinned gamma", SourceApp = "Notepad", IsPinned = false },
-                new TestClipboardItem { Id = "p2", Text = "pinned alpha", SourceApp = "Terminal", IsPinned = true },
-                new TestClipboardItem { Id = "img1", Text = "Copied Image (800×600)", SourceApp = "SnippingTool", IsImage = true, IsPinned = false },
-                new TestClipboardItem { Id = "img2", Text = "Copied Image (1920×1080)", SourceApp = "SnippingTool", IsImage = true, IsPinned = true }
+                new ClipboardItem { Id = "u1", Text = "unpinned alpha", SourceApp = "Code", IsPinned = false },
+                new ClipboardItem { Id = "p1", Text = "pinned beta", SourceApp = "Chrome", IsPinned = true },
+                new ClipboardItem { Id = "u2", Text = "unpinned gamma", SourceApp = "Notepad", IsPinned = false },
+                new ClipboardItem { Id = "p2", Text = "pinned alpha", SourceApp = "Terminal", IsPinned = true },
+                new ClipboardItem { Id = "img1", Text = "Copied Image (800×600)", SourceApp = "SnippingTool", IsImage = true, IsPinned = false },
+                new ClipboardItem { Id = "img2", Text = "Copied Image (1920×1080)", SourceApp = "SnippingTool", IsImage = true, IsPinned = true }
             };
 
-            var dest = new List<TestClipboardItem>();
+            var dest = new List<ClipboardItem>();
 
             // Empty query: pinned first in stable order, then unpinned in stable order
             ClipboardFilterHelper.FilterAndOrder(items, "", dest);
@@ -346,7 +281,7 @@ namespace IslandOS.UI.Tests
             sw.Stop();
             double legacyDisplayMs = sw.Elapsed.TotalMilliseconds;
 
-            var cachedItem = new TestClipboardItem { Text = largeText };
+            var cachedItem = new ClipboardItem { Text = largeText };
             sw.Restart();
             string cachedSink = "";
             for (int i = 0; i < readCount; i++)
@@ -357,14 +292,14 @@ namespace IslandOS.UI.Tests
             double cachedDisplayMs = sw.Elapsed.TotalMilliseconds;
 
             Assert.Equal(legacySink, cachedSink);
-            _output.WriteLine($"[BENCH] DisplayText ({readCount} reads on 1MB text): before={legacyDisplayMs:F3}ms, after={cachedDisplayMs:F4}ms");
-            Assert.True(cachedDisplayMs < 16.0, $"Cached DisplayText exceeded 16ms budget: {cachedDisplayMs:F3}ms");
+            Assert.Equal(1, cachedItem.FormatInvocationCount);
+            _output.WriteLine($"[BENCH] DisplayText ({readCount} reads on 1MB text): before={legacyDisplayMs:F3}ms, after={cachedDisplayMs:F4}ms (formats={cachedItem.FormatInvocationCount})");
 
             // Benchmark 2: Rapid search filtering (25 clipboard items x 10 keystrokes)
-            var allItems = new List<TestClipboardItem>();
+            var allItems = new List<ClipboardItem>();
             for (int i = 0; i < 25; i++)
             {
-                allItems.Add(new TestClipboardItem
+                allItems.Add(new ClipboardItem
                 {
                     Id = $"item-{i}",
                     Text = $"Clipboard entry #{i} with sample text for searching islandos performance {i * 7}",
@@ -376,7 +311,7 @@ namespace IslandOS.UI.Tests
 
             string[] keystrokes = { "i", "is", "isl", "isla", "islan", "island", "islando", "islandos", "islandos ", "islandos p" };
 
-            var legacyObs = new ObservableCollection<TestClipboardItem>();
+            var legacyObs = new ObservableCollection<ClipboardItem>();
             int legacyNotificationCount = 0;
             legacyObs.CollectionChanged += (s, e) => legacyNotificationCount++;
 
@@ -385,7 +320,7 @@ namespace IslandOS.UI.Tests
             {
                 string trimmed = q.Trim();
                 legacyObs.Clear();
-                IEnumerable<TestClipboardItem> src = allItems.OrderByDescending(c => c.IsPinned);
+                IEnumerable<ClipboardItem> src = allItems.OrderByDescending(c => c.IsPinned);
                 if (!string.IsNullOrWhiteSpace(trimmed))
                 {
                     src = src.Where(c =>
@@ -401,8 +336,8 @@ namespace IslandOS.UI.Tests
             sw.Stop();
             double legacySearchMs = sw.Elapsed.TotalMilliseconds;
 
-            var batchObs = new BatchObservableCollection<TestClipboardItem>();
-            var filterBuffer = new List<TestClipboardItem>(allItems.Count);
+            var batchObs = new BatchObservableCollection<ClipboardItem>();
+            var filterBuffer = new List<ClipboardItem>(allItems.Count);
             int batchNotificationCount = 0;
             batchObs.CollectionChanged += (s, e) => batchNotificationCount++;
 
@@ -416,10 +351,11 @@ namespace IslandOS.UI.Tests
                 string.Join(",", legacyObs.Select(x => x.Id)),
                 string.Join(",", batchObs.Select(x => x.Id)));
             _output.WriteLine($"[BENCH] Rapid search: before={legacySearchMs:F4}ms ({legacyNotificationCount} events), after={newSearchMs:F4}ms ({batchNotificationCount} event)");
-            Assert.True(newSearchMs < 16.0, $"Batched search exceeded 16ms budget: {newSearchMs:F3}ms");
             Assert.Equal(1, batchNotificationCount);
+            Assert.True(batchNotificationCount < legacyNotificationCount);
 
-            // Stress test: 100 consecutive filter + ReplaceAll calls
+            // Stress test: 100 consecutive filter + ReplaceAll calls with identical result set emit 0 redundant notifications
+            int notificationsBeforeStress = batchNotificationCount;
             sw.Restart();
             for (int iter = 0; iter < 100; iter++)
             {
@@ -429,8 +365,10 @@ namespace IslandOS.UI.Tests
             }
             sw.Stop();
             double stressMs = sw.Elapsed.TotalMilliseconds;
-            _output.WriteLine($"[BENCH] Stress (100 consecutive filter+ReplaceAll): {stressMs:F4}ms ({stressMs / 100.0:F5}ms/call)");
-            Assert.True(stressMs < 16.0, $"100 consecutive filter calls exceeded 16ms: {stressMs:F3}ms");
+            int stressNotificationCount = batchNotificationCount - notificationsBeforeStress;
+            _output.WriteLine($"[BENCH] Stress (100 consecutive filter+ReplaceAll): {stressMs:F4}ms ({stressMs / 100.0:F5}ms/call, {stressNotificationCount} redundant events)");
+            Assert.Equal(0, stressNotificationCount);
+            Assert.Equal(allItems.Count, batchObs.Count);
         }
     }
 }

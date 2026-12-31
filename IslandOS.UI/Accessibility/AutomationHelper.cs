@@ -141,19 +141,19 @@ namespace IslandOS.UI.Accessibility
             button.AccessibleName = AccessibleStateFormatter.GetTaskTimeToggleAccessibleName(pendingTaskTime);
         }
 
-        public static void UpdateRecorderPauseButton(DependencyObject button, bool isPaused)
+        public static void UpdateRecorderPauseButton(DependencyObject button, bool isPaused, string shortcutText = "Ctrl+Shift+P")
         {
-            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderPauseAccessibleName(isPaused), syncToolTip: true);
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderPauseAccessibleName(isPaused, shortcutText), syncToolTip: true);
         }
 
-        public static void UpdateRecorderMicButton(DependencyObject button, bool micEnabled)
+        public static void UpdateRecorderMicButton(DependencyObject button, bool micEnabled, string shortcutText = "Ctrl+Shift+M")
         {
-            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderMicAccessibleName(micEnabled), syncToolTip: true);
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderMicAccessibleName(micEnabled, shortcutText), syncToolTip: true);
         }
 
-        public static void UpdateRecorderNoiseCancellationButton(DependencyObject button, bool ncEnabled)
+        public static void UpdateRecorderNoiseCancellationButton(DependencyObject button, bool ncEnabled, string shortcutText = "Ctrl+Shift+N")
         {
-            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderNoiseCancellationAccessibleName(ncEnabled), syncToolTip: true);
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderNoiseCancellationAccessibleName(ncEnabled, shortcutText), syncToolTip: true);
         }
 
         public static void UpdateRecorderCaptionsButton(DependencyObject button, bool captionsEnabled)
@@ -161,14 +161,14 @@ namespace IslandOS.UI.Accessibility
             SetAccessibleName(button, AccessibleStateFormatter.GetRecorderCaptionsAccessibleName(captionsEnabled), syncToolTip: true);
         }
 
-        public static void UpdateRecorderSystemAudioButton(DependencyObject button, bool systemAudioEnabled)
+        public static void UpdateRecorderSystemAudioButton(DependencyObject button, bool systemAudioEnabled, string shortcutText = "Ctrl+Shift+A")
         {
-            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderSystemAudioAccessibleName(systemAudioEnabled), syncToolTip: true);
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderSystemAudioAccessibleName(systemAudioEnabled, shortcutText), syncToolTip: true);
         }
 
-        public static void UpdateRecorderCameraButton(DependencyObject button, bool cameraEnabled)
+        public static void UpdateRecorderCameraButton(DependencyObject button, bool cameraEnabled, string shortcutText = "Ctrl+Shift+C")
         {
-            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderCameraAccessibleName(cameraEnabled), syncToolTip: true);
+            SetAccessibleName(button, AccessibleStateFormatter.GetRecorderCameraAccessibleName(cameraEnabled, shortcutText), syncToolTip: true);
         }
 
         public static void UpdateVoiceNoiseCancellationButton(DependencyObject button, bool ncEnabled)

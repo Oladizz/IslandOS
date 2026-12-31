@@ -12,6 +12,12 @@ namespace IslandOS.UI
         TextInput = 4
     }
 
+    public enum IslandFocusKind
+    {
+        Programmatic = 0,
+        Keyboard = 1
+    }
+
     /// <summary>
     /// Coordinates focus lifecycle, activation source tracking, WS_EX_NOACTIVATE toggling,
     /// and previous external HWND restoration across the IslandOS shell.
@@ -40,6 +46,7 @@ namespace IslandOS.UI
         public IntPtr PreviousForegroundHwnd { get; private set; } = IntPtr.Zero;
         public bool IsInputFocusPromoted { get; private set; }
         public bool IsNonActivatingMode => !IsInputFocusPromoted;
+        public bool IsKeyboardInitiated { get; private set; }
 
         public IslandFocusCoordinator()
             : this(
@@ -108,7 +115,61 @@ namespace IslandOS.UI
         {
             CapturePreviousForegroundWindow(islandHwnd);
             ActivationSource = source;
+            IsKeyboardInitiated = source == IslandActivationSource.KeyboardHotkey;
         }
+
+        /// <summary>
+        /// Marks the active interaction as keyboard-initiated so subsequent focus transitions
+        /// render visible WinUI 3 keyboard focus indicators.
+        /// </summary>
+        public void RecordKeyboardInteraction()
+        {
+            IsKeyboardInitiated = true;
+        }
+
+        /// <summary>
+        /// Marks the active interaction as pointer-initiated so passive mouse flows do not
+        /// render spurious keyboard focus indicators.
+        /// </summary>
+        public void RecordPointerInteraction()
+        {
+            IsKeyboardInitiated = false;
+        }
+
+        /// <summary>
+        /// Returns whether a focus transition should use keyboard or programmatic focus state.
+        /// Never returns Keyboard for passive pointer hover unless explicitly overridden.
+        /// </summary>
+        public IslandFocusKind ResolveFocusKind(bool? isKeyboardOverride = null)
+        {
+            if (isKeyboardOverride.HasValue)
+            {
+                return isKeyboardOverride.Value
+                    ? IslandFocusKind.Keyboard
+                    : IslandFocusKind.Programmatic;
+            }
+
+            if (ActivationSource == IslandActivationSource.PointerHover)
+            {
+                return IslandFocusKind.Programmatic;
+            }
+
+            return IsKeyboardInitiated
+                ? IslandFocusKind.Keyboard
+                : IslandFocusKind.Programmatic;
+        }
+
+#if WINDOWS
+        /// <summary>
+        /// Resolves the WinUI 3 FocusState matching the active interaction source.
+        /// </summary>
+        public Microsoft.UI.Xaml.FocusState ResolveFocusState(bool? isKeyboardOverride = null)
+        {
+            return ResolveFocusKind(isKeyboardOverride) == IslandFocusKind.Keyboard
+                ? Microsoft.UI.Xaml.FocusState.Keyboard
+                : Microsoft.UI.Xaml.FocusState.Programmatic;
+        }
+#endif
 
         /// <summary>
         /// Returns true when the island should explicitly take foreground activation on expand.
@@ -165,6 +226,11 @@ namespace IslandOS.UI
             if (ActivationSource != IslandActivationSource.KeyboardHotkey || source == IslandActivationSource.KeyboardHotkey)
             {
                 ActivationSource = source;
+            }
+
+            if (source == IslandActivationSource.KeyboardHotkey)
+            {
+                IsKeyboardInitiated = true;
             }
 
             IsInputFocusPromoted = true;
@@ -283,6 +349,7 @@ namespace IslandOS.UI
             ActivationSource = IslandActivationSource.None;
             PreviousForegroundHwnd = IntPtr.Zero;
             IsInputFocusPromoted = false;
+            IsKeyboardInitiated = false;
             SetNoActivateStyle(islandHwnd, enableNoActivate: true);
 
             if (!restorePreviousFocus || target == IntPtr.Zero || target == islandHwnd)
@@ -294,7 +361,12 @@ namespace IslandOS.UI
             {
                 if (_isWindow(target))
                 {
-                    return _setForegroundWindow(target);
+                    if (_setForegroundWindow(target))
+                    {
+                        return true;
+                    }
+
+                    return _getForegroundWindow() == target;
                 }
             }
             catch

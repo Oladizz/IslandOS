@@ -40,9 +40,10 @@ namespace IslandOS.UI
         public WifiSessionSnapshot SampleNow(bool isWifiConnected, string ssid)
         {
             var (rx, tx) = ReadWifiInterfaceTotals();
+            bool isMetered = isWifiConnected && QueryIsMeteredWifi(ssid);
             lock (_lock)
             {
-                return _stateMachine.OnSample(isWifiConnected, ssid, rx, tx, DateTime.UtcNow);
+                return _stateMachine.OnSample(isWifiConnected, ssid, rx, tx, DateTime.UtcNow, isMetered);
             }
         }
 
@@ -204,6 +205,7 @@ namespace IslandOS.UI
                     entries.Add(new WifiSessionAppUsage
                     {
                         AppName = WifiSessionFormatter.CleanAttributionAppName(item.AttributionName, item.AttributionId),
+                        AttributionId = item.AttributionId ?? "",
                         BytesReceived = rec,
                         BytesSent = snt
                     });
@@ -211,6 +213,29 @@ namespace IslandOS.UI
             }
 
             return WifiSessionFormatter.RankAndMergeApps(entries, maxCount: 6);
+        }
+
+        private static bool QueryIsMeteredWifi(string targetSsid)
+        {
+            try
+            {
+                ConnectionProfile profile = FindMatchingWlanProfile(targetSsid);
+                ConnectionCost cost = profile?.GetConnectionCost();
+                if (cost == null)
+                {
+                    return false;
+                }
+
+                return WifiSessionFormatter.IsMeteredConnectionCost(
+                    (int)cost.NetworkCostType,
+                    cost.Roaming,
+                    cost.OverDataLimit,
+                    cost.ApproachingDataLimit);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static ConnectionProfile FindMatchingWlanProfile(string targetSsid)
