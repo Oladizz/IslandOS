@@ -28,6 +28,29 @@ namespace IslandOS.UI
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
 
+        public const double SpringDimensionSettleThresholdDip = 0.25;
+        public const double SpringRadiusSettleThresholdDip = 0.2;
+        public const double SpringVelocitySettleThresholdDipPerSecond = 2.5;
+
+        public static bool IsSpringSettled(
+            double currentWidth,
+            double targetWidth,
+            double velocityWidth,
+            double currentHeight,
+            double targetHeight,
+            double velocityHeight,
+            double currentRadius,
+            double targetRadius,
+            double velocityRadius)
+        {
+            return Math.Abs(targetWidth - currentWidth) < SpringDimensionSettleThresholdDip
+                && Math.Abs(velocityWidth) < SpringVelocitySettleThresholdDipPerSecond
+                && Math.Abs(targetHeight - currentHeight) < SpringDimensionSettleThresholdDip
+                && Math.Abs(velocityHeight) < SpringVelocitySettleThresholdDipPerSecond
+                && Math.Abs(targetRadius - currentRadius) < SpringRadiusSettleThresholdDip
+                && Math.Abs(velocityRadius) < SpringVelocitySettleThresholdDipPerSecond;
+        }
+
         public static bool ShouldUseCompactHwnd(bool isExpanded, bool isNotificationShowing, bool isAnimating)
         {
             return !isExpanded && !isNotificationShowing && !isAnimating;
