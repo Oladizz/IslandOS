@@ -113,11 +113,6 @@ namespace IslandOS.Tests
         {
             const int sessionSeconds = 300; // 5 minutes
             int fullSystemMetricsPolls = 0;
-            int audioComPolls = 0;
-            int brightnessLcdPolls = 0;
-            int bluetoothPolls = 0;
-            int batteryPolls = 0;
-            int wifiPolls = 0;
             int ramOnlyProbes = 0;
             int minuteClockWakeups = 0;
             int maintenanceWakeups = 0;
@@ -151,13 +146,9 @@ namespace IslandOS.Tests
             }
 
             Assert.Equal(0, fullSystemMetricsPolls);
-            Assert.Equal(0, audioComPolls);
-            Assert.Equal(0, brightnessLcdPolls);
-            Assert.Equal(0, bluetoothPolls);
-            Assert.Equal(0, batteryPolls);
-            Assert.Equal(0, wifiPolls);
             Assert.Equal(30, ramOnlyProbes);
             Assert.Equal(5, minuteClockWakeups);
+            Assert.Equal(30, maintenanceWakeups);
 
             double backgroundWakeupsPerMinute = (minuteClockWakeups + maintenanceWakeups) / 5.0;
             Assert.True(backgroundWakeupsPerMinute < 12.0,
