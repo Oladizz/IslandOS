@@ -94,16 +94,16 @@ namespace IslandOS.UI.Tests
         }
 
         [Fact]
-        public void ScreenRecorderController_DisposesWindowsIdentityAndReusesPipeSecurity()
+        public void ScreenRecorderController_DisposesWindowsIdentity()
         {
             string source = File.ReadAllText(Path.Combine(LocateUiDirectory(), "ScreenRecorderController.cs"));
             var matches = Regex.Matches(source, @"WindowsIdentity\.GetCurrent\s*\(");
-            Assert.Equal(2, matches.Count);
+            Assert.NotEmpty(matches);
 
             var usingMatches = Regex.Matches(source, @"using\s+(?:var|WindowsIdentity)\s+\w+\s*=\s*WindowsIdentity\.GetCurrent\s*\(");
-            Assert.Equal(2, usingMatches.Count);
+            Assert.Equal(matches.Count, usingMatches.Count);
 
-            Assert.Contains("pipeSecurity ??= BuildCurrentUserPipeSecurity();", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("NamedPipeServerStreamAcl.Create", source, StringComparison.Ordinal);
         }
 
         [Fact]
