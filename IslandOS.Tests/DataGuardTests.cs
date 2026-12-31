@@ -605,6 +605,479 @@ namespace IslandOS.Tests
             Assert.False(islandEntry.IsAllowed);
             Assert.Equal("IslandOS", DataGuardAppResolver.GetFriendlyAppName(islandExe));
         }
+
+        private sealed class FakeWfpBackend : IDataGuardWfpBackend
+        {
+            private const string FakeSvchostPath = @"C:\Windows\System32\svchost.exe";
+
+            private ulong _nextFilterId = 1;
+            private readonly HashSet<ulong> _committedFilters = new HashSet<ulong>();
+            private HashSet<ulong> _stagedFilters;
+            private bool _inTransaction;
+
+            public int TransactionsBegun { get; private set; }
+            public int TransactionsCommitted { get; private set; }
+            public int TransactionsAborted { get; private set; }
+            public int FilterDeletes { get; private set; }
+            public int FilterAdds { get; private set; }
+            public int AppIdLookups { get; private set; }
+            public int CommittedFilterCount => _committedFilters.Count;
+
+            public bool FailDnsAppIdLookup { get; set; }
+            public HashSet<string> FailingAppIdPaths { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public bool ThrowOnCommit { get; set; }
+            public int? ThrowAfterAddCount { get; set; }
+
+            public void ResetCounters()
+            {
+                TransactionsBegun = 0;
+                TransactionsCommitted = 0;
+                TransactionsAborted = 0;
+                FilterDeletes = 0;
+                FilterAdds = 0;
+                AppIdLookups = 0;
+            }
+
+            public void BeginTransaction()
+            {
+                Assert.False(_inTransaction, "Nested transactions are not allowed.");
+                _inTransaction = true;
+                _stagedFilters = new HashSet<ulong>(_committedFilters);
+                TransactionsBegun++;
+            }
+
+            public void CommitTransaction()
+            {
+                Assert.True(_inTransaction, "Commit called outside a transaction.");
+                if (ThrowOnCommit)
+                {
+                    throw new InvalidOperationException("Simulated FwpmTransactionCommit0 failure.");
+                }
+
+                _committedFilters.Clear();
+                _committedFilters.UnionWith(_stagedFilters);
+                _stagedFilters = null;
+                _inTransaction = false;
+                TransactionsCommitted++;
+            }
+
+            public void AbortTransaction()
+            {
+                Assert.True(_inTransaction, "Abort called outside a transaction.");
+                _stagedFilters = null;
+                _inTransaction = false;
+                TransactionsAborted++;
+            }
+
+            public void DeleteFilter(ulong filterId)
+            {
+                Assert.True(_inTransaction, "DeleteFilter called outside a transaction.");
+                FilterDeletes++;
+                _stagedFilters.Remove(filterId);
+            }
+
+            public void AddEssentialBaseFilters(List<ulong> filterIds)
+            {
+                AddSimulatedFilters(12, filterIds);
+            }
+
+            public bool TryAddEssentialDnsFilters(List<ulong> filterIds, out string skippedPath)
+            {
+                AppIdLookups++;
+                if (FailDnsAppIdLookup)
+                {
+                    skippedPath = FakeSvchostPath;
+                    return false;
+                }
+
+                AddSimulatedFilters(4, filterIds);
+                skippedPath = null;
+                return true;
+            }
+
+            public bool TryAddAllowedAppFilters(string executablePath, List<ulong> filterIds)
+            {
+                AppIdLookups++;
+                if (FailingAppIdPaths.Contains(executablePath))
+                {
+                    return false;
+                }
+
+                AddSimulatedFilters(4, filterIds);
+                return true;
+            }
+
+            public void AddCatchAllBlockFilters(List<ulong> filterIds)
+            {
+                AddSimulatedFilters(4, filterIds);
+            }
+
+            private void AddSimulatedFilters(int count, List<ulong> filterIds)
+            {
+                Assert.True(_inTransaction, "AddFilter called outside a transaction.");
+                for (int i = 0; i < count; i++)
+                {
+                    if (ThrowAfterAddCount.HasValue && FilterAdds >= ThrowAfterAddCount.Value)
+                    {
+                        throw new InvalidOperationException("Simulated FwpmFilterAdd0 failure.");
+                    }
+
+                    ulong id = _nextFilterId++;
+                    _stagedFilters.Add(id);
+                    filterIds.Add(id);
+                    FilterAdds++;
+                }
+            }
+        }
+
+        [Fact]
+        public void WfpFilterState_SingleToggleAtMaxCap_ReducesOperationsFromFullRebuildToO1()
+        {
+            List<string> maxPaths = Enumerable.Range(0, DataGuardPipeProtocol.MaxAllowedExecutables)
+                .Select(i => $@"D:\Apps\App{i}\app_{i}.exe")
+                .ToList();
+
+            var state = new DataGuardWfpFilterState();
+            var backend = new FakeWfpBackend();
+
+            // Initial sync with 256 allowed executables + essentials + catch-all:
+            // 16 essentials + (256 * 4) app filters + 4 catch-all = 1,044 filters; 257 AppId lookups.
+            (int initialRules, List<string> initialSkipped) = state.ApplyDiff(backend, maxPaths, allowEssentials: true);
+            Assert.Equal(1044, initialRules);
+            Assert.Empty(initialSkipped);
+            Assert.Equal(1044, backend.CommittedFilterCount);
+            Assert.Equal(1, backend.TransactionsBegun);
+            Assert.Equal(1, backend.TransactionsCommitted);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(1044, backend.FilterAdds);
+            Assert.Equal(257, backend.AppIdLookups);
+
+            // Baseline full-rebuild cost at 256 executables:
+            // 1,044 deletes + 1,044 adds = 2,088 filter operations and 257 AppId lookups.
+            const int legacyFullRebuildFilterOps = 1044 + 1044;
+            const int legacyFullRebuildAppIdLookups = 257;
+            Assert.Equal(2088, legacyFullRebuildFilterOps);
+
+            // Toggle 1 app OFF (256 -> 255): only 4 filter deletes, 0 adds, 0 AppId lookups.
+            backend.ResetCounters();
+            List<string> withoutLast = maxPaths.Take(DataGuardPipeProtocol.MaxAllowedExecutables - 1).ToList();
+            (int afterRemoveRules, List<string> removeSkipped) = state.ApplyDiff(backend, withoutLast, allowEssentials: true);
+
+            Assert.Equal(1040, afterRemoveRules);
+            Assert.Empty(removeSkipped);
+            Assert.Equal(1040, backend.CommittedFilterCount);
+            Assert.Equal(1, backend.TransactionsBegun);
+            Assert.Equal(1, backend.TransactionsCommitted);
+            Assert.Equal(4, backend.FilterDeletes);
+            Assert.Equal(0, backend.FilterAdds);
+            Assert.Equal(4, backend.FilterDeletes + backend.FilterAdds);
+            Assert.Equal(0, backend.AppIdLookups);
+            Assert.True(backend.FilterDeletes + backend.FilterAdds < legacyFullRebuildFilterOps);
+
+            // Toggle 1 app ON (255 -> 256): 0 deletes, 4 adds, 1 AppId lookup.
+            backend.ResetCounters();
+            (int afterAddRules, List<string> addSkipped) = state.ApplyDiff(backend, maxPaths, allowEssentials: true);
+
+            Assert.Equal(1044, afterAddRules);
+            Assert.Empty(addSkipped);
+            Assert.Equal(1044, backend.CommittedFilterCount);
+            Assert.Equal(1, backend.TransactionsBegun);
+            Assert.Equal(1, backend.TransactionsCommitted);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(4, backend.FilterAdds);
+            Assert.Equal(4, backend.FilterDeletes + backend.FilterAdds);
+            Assert.Equal(1, backend.AppIdLookups);
+            Assert.True(backend.FilterDeletes + backend.FilterAdds <= 4);
+            Assert.True(backend.AppIdLookups <= 1);
+            Assert.True(backend.AppIdLookups < legacyFullRebuildAppIdLookups);
+        }
+
+        [Fact]
+        public void WfpFilterState_ZeroOpRepeatSync_SkipsBfeTransactionCompletely()
+        {
+            var state = new DataGuardWfpFilterState();
+            var backend = new FakeWfpBackend();
+
+            string[] initial =
+            {
+                @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                @"D:\Apps\Tool\tool.exe"
+            };
+
+            (int rules1, _) = state.ApplyDiff(backend, initial, allowEssentials: true);
+            Assert.Equal(16 + 8 + 4, rules1);
+
+            // Exact repeat with different casing/slashes should normalize identically and open 0 transactions.
+            backend.ResetCounters();
+            string[] equivalent =
+            {
+                @"c:/program files/google/chrome/application/CHROME.EXE",
+                @"D:\Apps\Tool\TOOL.EXE"
+            };
+
+            (int rules2, List<string> skipped2) = state.ApplyDiff(backend, equivalent, allowEssentials: true);
+            Assert.Equal(rules1, rules2);
+            Assert.Empty(skipped2);
+            Assert.Equal(0, backend.TransactionsBegun);
+            Assert.Equal(0, backend.TransactionsCommitted);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(0, backend.FilterAdds);
+            Assert.Equal(0, backend.AppIdLookups);
+        }
+
+        [Fact]
+        public void WfpFilterState_EssentialsToggleAndDnsRetry_OnlyTouchesEssentialFilters()
+        {
+            var state = new DataGuardWfpFilterState();
+            var backend = new FakeWfpBackend { FailDnsAppIdLookup = true };
+
+            string[] apps = { @"C:\Apps\Alpha\alpha.exe" };
+
+            // First sync: DNS lookup fails, so 12 base essentials + 4 app + 4 catch-all = 20 filters.
+            (int rules1, List<string> skipped1) = state.ApplyDiff(backend, apps, allowEssentials: true);
+            Assert.Equal(20, rules1);
+            Assert.Single(skipped1);
+            Assert.Contains("svchost.exe", skipped1[0], StringComparison.OrdinalIgnoreCase);
+            Assert.True(state.HasEssentialBaseFilters);
+            Assert.False(state.HasEssentialDnsFilters);
+
+            // Second sync: DNS becomes available -> retries ONLY DNS (4 adds, 1 AppId lookup, 0 deletes).
+            backend.ResetCounters();
+            backend.FailDnsAppIdLookup = false;
+            (int rules2, List<string> skipped2) = state.ApplyDiff(backend, apps, allowEssentials: true);
+            Assert.Equal(24, rules2);
+            Assert.Empty(skipped2);
+            Assert.True(state.HasEssentialDnsFilters);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(4, backend.FilterAdds);
+            Assert.Equal(1, backend.AppIdLookups);
+
+            // Toggle essentials OFF: deletes 16 essential filters only; app and catch-all remain untouched.
+            backend.ResetCounters();
+            (int rules3, _) = state.ApplyDiff(backend, apps, allowEssentials: false);
+            Assert.Equal(8, rules3);
+            Assert.Equal(16, backend.FilterDeletes);
+            Assert.Equal(0, backend.FilterAdds);
+            Assert.Equal(0, backend.AppIdLookups);
+            Assert.True(state.HasCatchAllFilters);
+            Assert.Equal(1, state.ActiveAllowedAppCount);
+
+            // Toggle essentials back ON: adds 16 essential filters (1 svchost AppId lookup), 0 deletes.
+            backend.ResetCounters();
+            (int rules4, _) = state.ApplyDiff(backend, apps, allowEssentials: true);
+            Assert.Equal(24, rules4);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(16, backend.FilterAdds);
+            Assert.Equal(1, backend.AppIdLookups);
+        }
+
+        [Fact]
+        public void WfpFilterState_SkippedExecutable_IsNotCachedAndRetriesOnNextSync()
+        {
+            const string appA = @"C:\Apps\Alpha\alpha.exe";
+            const string missingApp = @"D:\Apps\Missing\missing.exe";
+
+            var state = new DataGuardWfpFilterState();
+            var backend = new FakeWfpBackend();
+            backend.FailingAppIdPaths.Add(missingApp);
+
+            (int rules1, List<string> skipped1) = state.ApplyDiff(backend, new[] { appA, missingApp }, allowEssentials: true);
+            Assert.Equal(16 + 4 + 4, rules1);
+            Assert.Single(skipped1);
+            Assert.Equal(missingApp, skipped1[0]);
+            Assert.Equal(1, state.ActiveAllowedAppCount);
+
+            // Missing file appears later: next sync retries ONLY missingApp (4 adds, 1 AppId lookup).
+            backend.ResetCounters();
+            backend.FailingAppIdPaths.Remove(missingApp);
+            (int rules2, List<string> skipped2) = state.ApplyDiff(backend, new[] { appA, missingApp }, allowEssentials: true);
+            Assert.Equal(16 + 8 + 4, rules2);
+            Assert.Empty(skipped2);
+            Assert.Equal(2, state.ActiveAllowedAppCount);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(4, backend.FilterAdds);
+            Assert.Equal(1, backend.AppIdLookups);
+        }
+
+        [Fact]
+        public void WfpFilterState_TransactionFailure_AbortsAndPreservesPriorStateForNextSync()
+        {
+            const string appA = @"C:\Apps\Alpha\alpha.exe";
+            const string appB = @"C:\Apps\Beta\beta.exe";
+
+            var state = new DataGuardWfpFilterState();
+            var backend = new FakeWfpBackend();
+
+            (int initialRules, _) = state.ApplyDiff(backend, new[] { appA }, allowEssentials: true);
+            Assert.Equal(24, initialRules);
+
+            // Simulate commit failure when swapping appA -> appB.
+            backend.ResetCounters();
+            backend.ThrowOnCommit = true;
+            Assert.Throws<InvalidOperationException>(() =>
+                state.ApplyDiff(backend, new[] { appB }, allowEssentials: true));
+
+            Assert.Equal(1, backend.TransactionsBegun);
+            Assert.Equal(0, backend.TransactionsCommitted);
+            Assert.Equal(1, backend.TransactionsAborted);
+            // Tracked state and committed backend state must remain unchanged (appA still active).
+            Assert.Equal(24, state.ActiveFilterCount);
+            Assert.Equal(24, backend.CommittedFilterCount);
+            Assert.Equal(1, state.ActiveAllowedAppCount);
+
+            // Next sync reconciles cleanly from appA -> appB (4 deletes for appA + 4 adds for appB).
+            backend.ResetCounters();
+            backend.ThrowOnCommit = false;
+            (int reconciledRules, List<string> skipped) = state.ApplyDiff(backend, new[] { appB }, allowEssentials: true);
+            Assert.Equal(24, reconciledRules);
+            Assert.Empty(skipped);
+            Assert.Equal(4, backend.FilterDeletes);
+            Assert.Equal(4, backend.FilterAdds);
+            Assert.Equal(1, backend.AppIdLookups);
+            Assert.Equal(24, backend.CommittedFilterCount);
+
+            // Simulate mid-transaction FwpmFilterAdd0 failure when adding appA alongside appB.
+            backend.ResetCounters();
+            backend.ThrowAfterAddCount = 2;
+            Assert.Throws<InvalidOperationException>(() =>
+                state.ApplyDiff(backend, new[] { appB, appA }, allowEssentials: true));
+
+            Assert.Equal(1, backend.TransactionsBegun);
+            Assert.Equal(0, backend.TransactionsCommitted);
+            Assert.Equal(1, backend.TransactionsAborted);
+            Assert.Equal(24, state.ActiveFilterCount);
+            Assert.Equal(24, backend.CommittedFilterCount);
+            Assert.Equal(1, state.ActiveAllowedAppCount);
+
+            // Subsequent sync succeeds and adds only appA (0 deletes, 4 adds, 1 AppId lookup).
+            backend.ResetCounters();
+            backend.ThrowAfterAddCount = null;
+            (int finalRules, List<string> finalSkipped) = state.ApplyDiff(backend, new[] { appB, appA }, allowEssentials: true);
+            Assert.Equal(28, finalRules);
+            Assert.Empty(finalSkipped);
+            Assert.Equal(0, backend.FilterDeletes);
+            Assert.Equal(4, backend.FilterAdds);
+            Assert.Equal(1, backend.AppIdLookups);
+            Assert.Equal(28, backend.CommittedFilterCount);
+        }
+
+        [Fact]
+        public async Task SyncCoalescer_RapidBurst_SkipsIntermediateSnapshotsAndAppliesLatest()
+        {
+            var coalescer = new DataGuardSyncCoalescer<int>();
+            using var gate = new SemaphoreSlim(1, 1);
+
+            var firstStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var executed = new List<int>();
+
+            Task<bool> ExecuteAsync(int value)
+            {
+                lock (executed)
+                {
+                    executed.Add(value);
+                }
+
+                if (value == 1)
+                {
+                    firstStarted.TrySetResult(true);
+                    return WaitAndContinueAsync();
+                }
+
+                return Task.FromResult(true);
+            }
+
+            async Task<bool> WaitAndContinueAsync()
+            {
+                await releaseFirst.Task.ConfigureAwait(false);
+                return true;
+            }
+
+            Task t1 = coalescer.EnqueueAndDrainAsync(1, ExecuteAsync, gate);
+            await firstStarted.Task;
+
+            // Fire rapid clicks 2..10 while sync 1 is in-flight; intermediates 2..9 must be coalesced away.
+            var burstTasks = new List<Task> { t1 };
+            for (int i = 2; i <= 10; i++)
+            {
+                burstTasks.Add(coalescer.EnqueueAndDrainAsync(i, ExecuteAsync, gate));
+            }
+
+            releaseFirst.SetResult(true);
+            await Task.WhenAll(burstTasks);
+
+            Assert.Equal(new[] { 1, 10 }, executed);
+            Assert.False(coalescer.HasPending);
+        }
+
+        [Fact]
+        public async Task SyncCoalescer_ClearPending_DropsQueuedSnapshotBeforeExecution()
+        {
+            var coalescer = new DataGuardSyncCoalescer<int>();
+            using var gate = new SemaphoreSlim(1, 1);
+
+            var firstStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var executed = new List<int>();
+
+            async Task<bool> ExecuteAsync(int value)
+            {
+                lock (executed)
+                {
+                    executed.Add(value);
+                }
+
+                if (value == 1)
+                {
+                    firstStarted.TrySetResult(true);
+                    await releaseFirst.Task.ConfigureAwait(false);
+                }
+
+                return true;
+            }
+
+            Task t1 = coalescer.EnqueueAndDrainAsync(1, ExecuteAsync, gate);
+            await firstStarted.Task;
+
+            Task t2 = coalescer.EnqueueAndDrainAsync(2, ExecuteAsync, gate);
+            Assert.True(coalescer.HasPending);
+
+            // Simulates DisableAsync / Dispose clearing pending updates before the active sync finishes.
+            coalescer.ClearPending();
+            Assert.False(coalescer.HasPending);
+
+            releaseFirst.SetResult(true);
+            await Task.WhenAll(t1, t2);
+
+            Assert.Equal(new[] { 1 }, executed);
+        }
+
+        [Fact]
+        public void CreateSyncSnapshot_CapturesStateBeforeSubsequentEntryMutations()
+        {
+            var entry = new DataGuardAppEntry
+            {
+                DisplayName = "Chrome",
+                ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                IsAllowed = true,
+                ResolvedExecutablePaths = new List<string>
+                {
+                    @"C:\Program Files\Google\Chrome\Application\chrome.exe"
+                }
+            };
+            var entries = new List<DataGuardAppEntry> { entry };
+
+            DataGuardSyncSnapshot snapshot = DataGuardController.CreateSyncSnapshot(entries, allowEssentials: true);
+
+            // Mutate in-place as MainWindow.xaml.cs does on subsequent clicks.
+            entry.IsAllowed = false;
+            entries.Clear();
+
+            Assert.Equal(1, snapshot.AllowedAppCount);
+            Assert.Single(snapshot.AllowedExecutablePaths);
+            Assert.Equal(@"C:\Program Files\Google\Chrome\Application\chrome.exe", snapshot.AllowedExecutablePaths[0]);
+            Assert.True(snapshot.AllowEssentials);
+        }
     }
 }
 

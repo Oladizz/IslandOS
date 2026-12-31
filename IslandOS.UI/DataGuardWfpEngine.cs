@@ -75,7 +75,7 @@ namespace IslandOS.UI
         };
 
         private readonly object _sync = new object();
-        private readonly List<ulong> _activeFilterIds = new List<ulong>();
+        private readonly DataGuardWfpFilterState _filterState = new DataGuardWfpFilterState();
         private IntPtr _engineHandle;
         private bool _disposed;
 
@@ -98,7 +98,7 @@ namespace IslandOS.UI
         }
 
         /// <summary>
-        /// Atomically replaces all Data Guard WFP filters inside a BFE transaction.
+        /// Atomically applies only changed Data Guard WFP filters inside a BFE transaction.
         /// </summary>
         public (int AppliedRuleCount, List<string> SkippedPaths) ApplyRules(
             IReadOnlyList<string> allowedExecutablePaths,
@@ -111,93 +111,14 @@ namespace IslandOS.UI
                     throw new ObjectDisposedException(nameof(DataGuardWfpEngine));
                 }
 
-                List<string> skippedPaths = new List<string>();
-                List<ulong> newFilterIds = new List<ulong>();
-                IntPtr providerKeyPtr = IntPtr.Zero;
-                bool inTransaction = false;
-
+                NativeWfpBackend backend = new NativeWfpBackend(this);
                 try
                 {
-                    providerKeyPtr = AllocGuid(ProviderKey);
-
-                    uint status = FwpmTransactionBegin0(_engineHandle, 0);
-                    ThrowIfWfpError(status, "FwpmTransactionBegin0");
-                    inTransaction = true;
-
-                    // Remove previous filters inside the same transaction so updates are atomic.
-                    for (int i = 0; i < _activeFilterIds.Count; i++)
-                    {
-                        uint deleteStatus = FwpmFilterDeleteById0(_engineHandle, _activeFilterIds[i]);
-                        if (deleteStatus != ERROR_SUCCESS && deleteStatus != FWP_E_FILTER_NOT_FOUND)
-                        {
-                            ThrowIfWfpError(deleteStatus, "FwpmFilterDeleteById0");
-                        }
-                    }
-
-                    if (allowEssentials)
-                    {
-                        AddEssentialFilters(providerKeyPtr, newFilterIds, skippedPaths);
-                    }
-
-                    if (allowedExecutablePaths != null)
-                    {
-                        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        for (int i = 0; i < allowedExecutablePaths.Count; i++)
-                        {
-                            string exePath = allowedExecutablePaths[i];
-                            if (!DataGuardAppResolver.IsValidWindowsExecutablePath(exePath, out _))
-                            {
-                                if (!string.IsNullOrWhiteSpace(exePath))
-                                {
-                                    skippedPaths.Add(exePath);
-                                }
-
-                                continue;
-                            }
-
-                            string normalizedKey = DataGuardAppResolver.NormalizePathKey(exePath);
-                            if (!seen.Add(normalizedKey))
-                            {
-                                continue;
-                            }
-
-                            AddAllowedAppFilters(providerKeyPtr, exePath, newFilterIds, skippedPaths);
-                        }
-                    }
-
-                    AddCatchAllBlockFilters(providerKeyPtr, newFilterIds);
-
-                    status = FwpmTransactionCommit0(_engineHandle);
-                    ThrowIfWfpError(status, "FwpmTransactionCommit0");
-                    inTransaction = false;
-
-                    _activeFilterIds.Clear();
-                    _activeFilterIds.AddRange(newFilterIds);
-
-                    return (newFilterIds.Count, skippedPaths);
-                }
-                catch
-                {
-                    if (inTransaction)
-                    {
-                        try
-                        {
-                            _ = FwpmTransactionAbort0(_engineHandle);
-                        }
-                        catch
-                        {
-                            // Best-effort abort; BFE also aborts on session close.
-                        }
-                    }
-
-                    throw;
+                    return _filterState.ApplyDiff(backend, allowedExecutablePaths, allowEssentials);
                 }
                 finally
                 {
-                    if (providerKeyPtr != IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(providerKeyPtr);
-                    }
+                    backend.Dispose();
                 }
             }
         }
@@ -212,7 +133,7 @@ namespace IslandOS.UI
                 }
 
                 _disposed = true;
-                _activeFilterIds.Clear();
+                _filterState.Clear();
 
                 if (_engineHandle != IntPtr.Zero)
                 {
@@ -325,7 +246,7 @@ namespace IslandOS.UI
             }
         }
 
-        private void AddEssentialFilters(IntPtr providerKeyPtr, List<ulong> filterIds, List<string> skippedPaths)
+        private void AddEssentialBaseFilters(IntPtr providerKeyPtr, List<ulong> filterIds)
         {
             // 1. Loopback PERMIT on Connect V4/V6 and RecvAccept V4/V6.
             FWPM_FILTER_CONDITION0[] loopbackConditions =
@@ -409,65 +330,7 @@ namespace IslandOS.UI
                 dhcpV6Inbound,
                 filterIds);
 
-            // 4. DNS PERMIT for svchost.exe ONLY on remote port 53 (UDP/TCP) Connect V4/V6.
-            // Ports 80/443/7680 are intentionally NOT allowed so Windows Update, BITS,
-            // and Delivery Optimization remain blocked.
-            string svchostPath = GetSvchostPath();
-            IntPtr svchostAppId = IntPtr.Zero;
-            try
-            {
-                uint status = FwpmGetAppIdFromFileName0(svchostPath, out svchostAppId);
-                if (status != ERROR_SUCCESS || svchostAppId == IntPtr.Zero)
-                {
-                    skippedPaths.Add(svchostPath);
-                }
-                else
-                {
-                    FWPM_FILTER_CONDITION0[] dnsUdp =
-                    {
-                        MakeAppIdCondition(svchostAppId),
-                        MakeProtocolCondition(IPPROTO_UDP),
-                        MakeRemotePortCondition(53)
-                    };
-                    FWPM_FILTER_CONDITION0[] dnsTcp =
-                    {
-                        MakeAppIdCondition(svchostAppId),
-                        MakeProtocolCondition(IPPROTO_TCP),
-                        MakeRemotePortCondition(53)
-                    };
-
-                    for (int i = 0; i < ConnectLayers.Length; i++)
-                    {
-                        AddFilter(
-                            ConnectLayers[i],
-                            providerKeyPtr,
-                            "IslandOS Data Guard: Allow DNS (UDP 53)",
-                            "Permits system DNS resolution over UDP port 53 only.",
-                            FWP_ACTION_PERMIT,
-                            WeightEssentials,
-                            dnsUdp,
-                            filterIds);
-                        AddFilter(
-                            ConnectLayers[i],
-                            providerKeyPtr,
-                            "IslandOS Data Guard: Allow DNS (TCP 53)",
-                            "Permits system DNS resolution over TCP port 53 only.",
-                            FWP_ACTION_PERMIT,
-                            WeightEssentials,
-                            dnsTcp,
-                            filterIds);
-                    }
-                }
-            }
-            finally
-            {
-                if (svchostAppId != IntPtr.Zero)
-                {
-                    FwpmFreeMemory0(ref svchostAppId);
-                }
-            }
-
-            // 5. ICMPv4 (proto 1) and ICMPv6 (proto 58) for NDP/RA/SLAAC and Path MTU discovery.
+            // 4. ICMPv4 (proto 1) and ICMPv6 (proto 58) for NDP/RA/SLAAC and Path MTU discovery.
             FWPM_FILTER_CONDITION0[] icmpV4 = { MakeProtocolCondition(IPPROTO_ICMP) };
             AddFilter(
                 FWPM_LAYER_ALE_AUTH_CONNECT_V4,
@@ -509,11 +372,76 @@ namespace IslandOS.UI
                 filterIds);
         }
 
-        private void AddAllowedAppFilters(
+        private bool TryAddEssentialDnsFilters(
+            IntPtr providerKeyPtr,
+            List<ulong> filterIds,
+            out string skippedPath)
+        {
+            // DNS PERMIT for svchost.exe ONLY on remote port 53 (UDP/TCP) Connect V4/V6.
+            // Ports 80/443/7680 are intentionally NOT allowed so Windows Update, BITS,
+            // and Delivery Optimization remain blocked.
+            string svchostPath = GetSvchostPath();
+            IntPtr svchostAppId = IntPtr.Zero;
+            try
+            {
+                uint status = FwpmGetAppIdFromFileName0(svchostPath, out svchostAppId);
+                if (status != ERROR_SUCCESS || svchostAppId == IntPtr.Zero)
+                {
+                    skippedPath = svchostPath;
+                    return false;
+                }
+
+                FWPM_FILTER_CONDITION0[] dnsUdp =
+                {
+                    MakeAppIdCondition(svchostAppId),
+                    MakeProtocolCondition(IPPROTO_UDP),
+                    MakeRemotePortCondition(53)
+                };
+                FWPM_FILTER_CONDITION0[] dnsTcp =
+                {
+                    MakeAppIdCondition(svchostAppId),
+                    MakeProtocolCondition(IPPROTO_TCP),
+                    MakeRemotePortCondition(53)
+                };
+
+                for (int i = 0; i < ConnectLayers.Length; i++)
+                {
+                    AddFilter(
+                        ConnectLayers[i],
+                        providerKeyPtr,
+                        "IslandOS Data Guard: Allow DNS (UDP 53)",
+                        "Permits system DNS resolution over UDP port 53 only.",
+                        FWP_ACTION_PERMIT,
+                        WeightEssentials,
+                        dnsUdp,
+                        filterIds);
+                    AddFilter(
+                        ConnectLayers[i],
+                        providerKeyPtr,
+                        "IslandOS Data Guard: Allow DNS (TCP 53)",
+                        "Permits system DNS resolution over TCP port 53 only.",
+                        FWP_ACTION_PERMIT,
+                        WeightEssentials,
+                        dnsTcp,
+                        filterIds);
+                }
+
+                skippedPath = null;
+                return true;
+            }
+            finally
+            {
+                if (svchostAppId != IntPtr.Zero)
+                {
+                    FwpmFreeMemory0(ref svchostAppId);
+                }
+            }
+        }
+
+        private bool TryAddAllowedAppFilters(
             IntPtr providerKeyPtr,
             string executablePath,
-            List<ulong> filterIds,
-            List<string> skippedPaths)
+            List<ulong> filterIds)
         {
             IntPtr appIdPtr = IntPtr.Zero;
             try
@@ -521,8 +449,7 @@ namespace IslandOS.UI
                 uint status = FwpmGetAppIdFromFileName0(executablePath, out appIdPtr);
                 if (status != ERROR_SUCCESS || appIdPtr == IntPtr.Zero)
                 {
-                    skippedPaths.Add(executablePath);
-                    return;
+                    return false;
                 }
 
                 FWPM_FILTER_CONDITION0[] appConditions = { MakeAppIdCondition(appIdPtr) };
@@ -541,6 +468,8 @@ namespace IslandOS.UI
                         appConditions,
                         filterIds);
                 }
+
+                return true;
             }
             finally
             {
@@ -548,6 +477,83 @@ namespace IslandOS.UI
                 {
                     FwpmFreeMemory0(ref appIdPtr);
                 }
+            }
+        }
+
+        private void DeleteFilterById(ulong filterId)
+        {
+            uint deleteStatus = FwpmFilterDeleteById0(_engineHandle, filterId);
+            if (deleteStatus != ERROR_SUCCESS && deleteStatus != FWP_E_FILTER_NOT_FOUND)
+            {
+                ThrowIfWfpError(deleteStatus, "FwpmFilterDeleteById0");
+            }
+        }
+
+        private sealed class NativeWfpBackend : IDataGuardWfpBackend, IDisposable
+        {
+            private readonly DataGuardWfpEngine _engine;
+            private IntPtr _providerKeyPtr;
+
+            public NativeWfpBackend(DataGuardWfpEngine engine)
+            {
+                _engine = engine;
+            }
+
+            private IntPtr EnsureProviderKeyPtr()
+            {
+                if (_providerKeyPtr == IntPtr.Zero)
+                {
+                    _providerKeyPtr = AllocGuid(ProviderKey);
+                }
+
+                return _providerKeyPtr;
+            }
+
+            public void BeginTransaction()
+            {
+                uint status = FwpmTransactionBegin0(_engine._engineHandle, 0);
+                ThrowIfWfpError(status, "FwpmTransactionBegin0");
+            }
+
+            public void CommitTransaction()
+            {
+                uint status = FwpmTransactionCommit0(_engine._engineHandle);
+                ThrowIfWfpError(status, "FwpmTransactionCommit0");
+            }
+
+            public void AbortTransaction()
+            {
+                _ = FwpmTransactionAbort0(_engine._engineHandle);
+            }
+
+            public void DeleteFilter(ulong filterId)
+            {
+                _engine.DeleteFilterById(filterId);
+            }
+
+            public void AddEssentialBaseFilters(List<ulong> filterIds)
+            {
+                _engine.AddEssentialBaseFilters(EnsureProviderKeyPtr(), filterIds);
+            }
+
+            public bool TryAddEssentialDnsFilters(List<ulong> filterIds, out string skippedPath)
+            {
+                return _engine.TryAddEssentialDnsFilters(EnsureProviderKeyPtr(), filterIds, out skippedPath);
+            }
+
+            public bool TryAddAllowedAppFilters(string executablePath, List<ulong> filterIds)
+            {
+                return _engine.TryAddAllowedAppFilters(EnsureProviderKeyPtr(), executablePath, filterIds);
+            }
+
+            public void AddCatchAllBlockFilters(List<ulong> filterIds)
+            {
+                _engine.AddCatchAllBlockFilters(EnsureProviderKeyPtr(), filterIds);
+            }
+
+            public void Dispose()
+            {
+                FreeHGlobal(ref _providerKeyPtr);
             }
         }
 
@@ -1017,5 +1023,286 @@ namespace IslandOS.UI
         [DllImport("fwpuclnt.dll", ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern void FwpmFreeMemory0(ref IntPtr p);
+    }
+
+    internal interface IDataGuardWfpBackend
+    {
+        void BeginTransaction();
+        void CommitTransaction();
+        void AbortTransaction();
+        void DeleteFilter(ulong filterId);
+        void AddEssentialBaseFilters(List<ulong> filterIds);
+        bool TryAddEssentialDnsFilters(List<ulong> filterIds, out string skippedPath);
+        bool TryAddAllowedAppFilters(string executablePath, List<ulong> filterIds);
+        void AddCatchAllBlockFilters(List<ulong> filterIds);
+    }
+
+    internal sealed class DataGuardWfpDiffPlan
+    {
+        public bool AddCatchAll { get; init; }
+        public bool AddEssentialBase { get; init; }
+        public bool AddEssentialDns { get; init; }
+        public bool RemoveEssentials { get; init; }
+        public List<string> RemovedAppKeys { get; init; } = new List<string>();
+        public List<(string Key, string ExecutablePath)> AddedApps { get; init; } = new List<(string Key, string ExecutablePath)>();
+        public List<string> InvalidSkippedPaths { get; init; } = new List<string>();
+
+        public bool HasChanges =>
+            AddCatchAll ||
+            AddEssentialBase ||
+            AddEssentialDns ||
+            RemoveEssentials ||
+            RemovedAppKeys.Count > 0 ||
+            AddedApps.Count > 0;
+    }
+
+    internal sealed class DataGuardWfpFilterState
+    {
+        private readonly List<ulong> _catchAllFilterIds = new List<ulong>();
+        private readonly List<ulong> _essentialBaseFilterIds = new List<ulong>();
+        private readonly List<ulong> _essentialDnsFilterIds = new List<ulong>();
+        private readonly Dictionary<string, List<ulong>> _allowedAppFilterIds =
+            new Dictionary<string, List<ulong>>(StringComparer.OrdinalIgnoreCase);
+
+        public int ActiveFilterCount
+        {
+            get
+            {
+                int total = _catchAllFilterIds.Count + _essentialBaseFilterIds.Count + _essentialDnsFilterIds.Count;
+                foreach (List<ulong> ids in _allowedAppFilterIds.Values)
+                {
+                    total += ids.Count;
+                }
+
+                return total;
+            }
+        }
+
+        public bool HasCatchAllFilters => _catchAllFilterIds.Count > 0;
+        public bool HasEssentialBaseFilters => _essentialBaseFilterIds.Count > 0;
+        public bool HasEssentialDnsFilters => _essentialDnsFilterIds.Count > 0;
+        public int ActiveAllowedAppCount => _allowedAppFilterIds.Count;
+
+        public void Clear()
+        {
+            _catchAllFilterIds.Clear();
+            _essentialBaseFilterIds.Clear();
+            _essentialDnsFilterIds.Clear();
+            _allowedAppFilterIds.Clear();
+        }
+
+        public DataGuardWfpDiffPlan PlanDiff(
+            IReadOnlyList<string> allowedExecutablePaths,
+            bool allowEssentials)
+        {
+            List<string> invalidSkippedPaths = new List<string>();
+            Dictionary<string, string> desiredApps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<string> desiredOrder = new List<string>();
+
+            if (allowedExecutablePaths != null)
+            {
+                for (int i = 0; i < allowedExecutablePaths.Count; i++)
+                {
+                    string exePath = allowedExecutablePaths[i];
+                    if (!DataGuardAppResolver.IsValidWindowsExecutablePath(exePath, out _))
+                    {
+                        if (!string.IsNullOrWhiteSpace(exePath))
+                        {
+                            invalidSkippedPaths.Add(exePath);
+                        }
+
+                        continue;
+                    }
+
+                    string normalizedKey = DataGuardAppResolver.NormalizePathKey(exePath);
+                    if (desiredApps.TryAdd(normalizedKey, exePath))
+                    {
+                        desiredOrder.Add(normalizedKey);
+                    }
+                }
+            }
+
+            List<string> removedAppKeys = new List<string>();
+            foreach (string existingKey in _allowedAppFilterIds.Keys)
+            {
+                if (!desiredApps.ContainsKey(existingKey))
+                {
+                    removedAppKeys.Add(existingKey);
+                }
+            }
+
+            List<(string Key, string ExecutablePath)> addedApps = new List<(string Key, string ExecutablePath)>();
+            for (int i = 0; i < desiredOrder.Count; i++)
+            {
+                string key = desiredOrder[i];
+                if (!_allowedAppFilterIds.ContainsKey(key))
+                {
+                    addedApps.Add((key, desiredApps[key]));
+                }
+            }
+
+            bool addCatchAll = _catchAllFilterIds.Count == 0;
+            bool addEssentialBase = allowEssentials && _essentialBaseFilterIds.Count == 0;
+            bool addEssentialDns = allowEssentials && _essentialDnsFilterIds.Count == 0;
+            bool removeEssentials = !allowEssentials && (_essentialBaseFilterIds.Count > 0 || _essentialDnsFilterIds.Count > 0);
+
+            return new DataGuardWfpDiffPlan
+            {
+                AddCatchAll = addCatchAll,
+                AddEssentialBase = addEssentialBase,
+                AddEssentialDns = addEssentialDns,
+                RemoveEssentials = removeEssentials,
+                RemovedAppKeys = removedAppKeys,
+                AddedApps = addedApps,
+                InvalidSkippedPaths = invalidSkippedPaths
+            };
+        }
+
+        public (int AppliedRuleCount, List<string> SkippedPaths) ApplyDiff(
+            IDataGuardWfpBackend backend,
+            IReadOnlyList<string> allowedExecutablePaths,
+            bool allowEssentials)
+        {
+            ArgumentNullException.ThrowIfNull(backend);
+
+            DataGuardWfpDiffPlan plan = PlanDiff(allowedExecutablePaths, allowEssentials);
+            if (!plan.HasChanges)
+            {
+                return (ActiveFilterCount, new List<string>(plan.InvalidSkippedPaths));
+            }
+
+            List<string> skippedPaths = new List<string>();
+            List<ulong> addedEssentialBaseIds = plan.AddEssentialBase ? new List<ulong>(12) : null;
+            List<ulong> addedEssentialDnsIds = plan.AddEssentialDns ? new List<ulong>(4) : null;
+            List<ulong> addedCatchAllIds = plan.AddCatchAll ? new List<ulong>(4) : null;
+            Dictionary<string, List<ulong>> addedAppFilterIds = plan.AddedApps.Count > 0
+                ? new Dictionary<string, List<ulong>>(plan.AddedApps.Count, StringComparer.OrdinalIgnoreCase)
+                : null;
+
+            bool inTransaction = false;
+            try
+            {
+                backend.BeginTransaction();
+                inTransaction = true;
+
+                if (plan.RemoveEssentials)
+                {
+                    for (int i = 0; i < _essentialBaseFilterIds.Count; i++)
+                    {
+                        backend.DeleteFilter(_essentialBaseFilterIds[i]);
+                    }
+
+                    for (int i = 0; i < _essentialDnsFilterIds.Count; i++)
+                    {
+                        backend.DeleteFilter(_essentialDnsFilterIds[i]);
+                    }
+                }
+
+                for (int i = 0; i < plan.RemovedAppKeys.Count; i++)
+                {
+                    List<ulong> idsToDelete = _allowedAppFilterIds[plan.RemovedAppKeys[i]];
+                    for (int j = 0; j < idsToDelete.Count; j++)
+                    {
+                        backend.DeleteFilter(idsToDelete[j]);
+                    }
+                }
+
+                if (plan.AddEssentialBase)
+                {
+                    backend.AddEssentialBaseFilters(addedEssentialBaseIds);
+                }
+
+                if (plan.AddEssentialDns)
+                {
+                    if (!backend.TryAddEssentialDnsFilters(addedEssentialDnsIds, out string skippedDnsPath))
+                    {
+                        if (!string.IsNullOrWhiteSpace(skippedDnsPath))
+                        {
+                            skippedPaths.Add(skippedDnsPath);
+                        }
+                    }
+                }
+
+                if (plan.InvalidSkippedPaths.Count > 0)
+                {
+                    skippedPaths.AddRange(plan.InvalidSkippedPaths);
+                }
+
+                for (int i = 0; i < plan.AddedApps.Count; i++)
+                {
+                    (string key, string exePath) = plan.AddedApps[i];
+                    List<ulong> appIds = new List<ulong>(4);
+                    if (backend.TryAddAllowedAppFilters(exePath, appIds))
+                    {
+                        addedAppFilterIds[key] = appIds;
+                    }
+                    else
+                    {
+                        skippedPaths.Add(exePath);
+                    }
+                }
+
+                if (plan.AddCatchAll)
+                {
+                    backend.AddCatchAllBlockFilters(addedCatchAllIds);
+                }
+
+                backend.CommitTransaction();
+                inTransaction = false;
+
+                // Commit succeeded: update tracked state atomically.
+                if (plan.RemoveEssentials)
+                {
+                    _essentialBaseFilterIds.Clear();
+                    _essentialDnsFilterIds.Clear();
+                }
+
+                if (addedEssentialBaseIds != null && addedEssentialBaseIds.Count > 0)
+                {
+                    _essentialBaseFilterIds.AddRange(addedEssentialBaseIds);
+                }
+
+                if (addedEssentialDnsIds != null && addedEssentialDnsIds.Count > 0)
+                {
+                    _essentialDnsFilterIds.AddRange(addedEssentialDnsIds);
+                }
+
+                for (int i = 0; i < plan.RemovedAppKeys.Count; i++)
+                {
+                    _allowedAppFilterIds.Remove(plan.RemovedAppKeys[i]);
+                }
+
+                if (addedAppFilterIds != null)
+                {
+                    foreach (KeyValuePair<string, List<ulong>> entry in addedAppFilterIds)
+                    {
+                        _allowedAppFilterIds[entry.Key] = entry.Value;
+                    }
+                }
+
+                if (addedCatchAllIds != null && addedCatchAllIds.Count > 0)
+                {
+                    _catchAllFilterIds.AddRange(addedCatchAllIds);
+                }
+
+                return (ActiveFilterCount, skippedPaths);
+            }
+            catch
+            {
+                if (inTransaction)
+                {
+                    try
+                    {
+                        backend.AbortTransaction();
+                    }
+                    catch
+                    {
+                        // Best-effort abort; BFE also aborts on session close.
+                    }
+                }
+
+                throw;
+            }
+        }
     }
 }
