@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 
 namespace IslandOS.UI
@@ -12,6 +13,7 @@ namespace IslandOS.UI
             LogDirectoryName,
             "launch.log");
 
+        private static volatile MainWindow s_mainWindow;
         private Window m_window;
 
         public App()
@@ -19,6 +21,7 @@ namespace IslandOS.UI
             try
             {
                 AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+                TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;
                 this.UnhandledException += App_UnhandledException;
                 this.InitializeComponent();
             }
@@ -35,7 +38,9 @@ namespace IslandOS.UI
             {
                 if (m_window == null)
                 {
-                    m_window = new MainWindow();
+                    var mainWindow = new MainWindow();
+                    m_window = mainWindow;
+                    s_mainWindow = mainWindow;
                 }
 
                 m_window.Activate();
@@ -50,13 +55,36 @@ namespace IslandOS.UI
         private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
         {
             WriteCrashLog("App.UnhandledException", e.Exception);
-            e.Handled = true;
+            if (UiExceptionGuard.IsRecoverableUiException(e.Exception))
+            {
+                e.Handled = true;
+            }
+            else
+            {
+                e.Handled = false;
+                RunBestEffortCrashCleanup();
+            }
+        }
+
+        private static void TaskScheduler_UnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            WriteCrashLog("TaskScheduler.UnobservedTaskException", e.Exception);
+            e.SetObserved();
         }
 
         private static void CurrentDomain_UnhandledException(object sender, System.UnhandledExceptionEventArgs e)
         {
             Exception ex = e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown exception");
             WriteCrashLog("AppDomain.CurrentDomain.UnhandledException", ex);
+            RunBestEffortCrashCleanup();
+        }
+
+        private static void RunBestEffortCrashCleanup()
+        {
+            UiExceptionGuard.RunBestEffortCleanup(
+                () => s_mainWindow?.RunBestEffortCrashCleanup(),
+                () => AudioVolumeController.StopMonitoring(),
+                () => BluetoothMonitor.StopWatching());
         }
 
         internal static void WriteCrashLog(string stage, Exception ex)

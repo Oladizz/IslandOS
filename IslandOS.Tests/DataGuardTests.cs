@@ -1528,7 +1528,7 @@ namespace IslandOS.Tests
 
             Match exitClickMatch = Regex.Match(
                 mainWindowCs,
-                @"private async void ExitApp_Click\([^\)]*\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
+                @"private (?:async )?void ExitApp_Click\([^\)]*\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
                 RegexOptions.Multiline);
             Assert.True(exitClickMatch.Success, "Could not locate ExitApp_Click in MainWindow.xaml.cs.");
 
