@@ -1287,6 +1287,208 @@ namespace IslandOS.Tests
             Assert.True(cleanupIndex > asyncShutdownIndex, "ExitApp_Click must await async Data Guard shutdown before CleanupHardwareMonitors().");
             Assert.Contains("DisableAsync()", mainWindowCs);
         }
+
+        [Fact]
+        public void EssentialWfpPolicy_EveryNonLoopbackFilterHasAppIdOrNarrowIcmpScope()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> allFilters = DataGuardWfpEssentialPolicy.GetAllEssentialFilters();
+            Assert.NotEmpty(allFilters);
+
+            foreach (DataGuardWfpFilterDescriptor filter in allFilters)
+            {
+                Assert.Equal(DataGuardWfpEngine.WeightEssentials, filter.Weight);
+                Assert.NotEmpty(filter.Conditions);
+
+                bool isLoopback = filter.Conditions.Any(c =>
+                    c.Kind == DataGuardWfpConditionKind.FlagsAllSet &&
+                    c.Uint32Value == DataGuardWfpEngine.LoopbackConditionFlag);
+                if (isLoopback)
+                {
+                    continue;
+                }
+
+                bool hasAppId = filter.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.AppIdSvchost);
+                Assert.Equal(filter.RequiresSvchostAppId, hasAppId);
+
+                if (hasAppId)
+                {
+                    continue;
+                }
+
+                // Any non-loopback filter without an AppId must be a narrowly scoped ICMP control filter.
+                DataGuardWfpConditionDescriptor proto = Assert.Single(
+                    filter.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IpProtocol));
+                Assert.True(
+                    proto.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP ||
+                    proto.ByteValue == DataGuardWfpEngine.IPPROTO_ICMPV6,
+                    $"Non-loopback filter '{filter.Name}' without AppId must only match ICMP/ICMPv6.");
+
+                List<ushort> icmpTypes = filter.Conditions
+                    .Where(c => c.Kind == DataGuardWfpConditionKind.IcmpType)
+                    .Select(c => c.Uint16Value)
+                    .ToList();
+                Assert.NotEmpty(icmpTypes);
+
+                // Echo Request/Reply must never be permitted globally by essential filters.
+                if (proto.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP)
+                {
+                    Assert.DoesNotContain((ushort)8, icmpTypes);
+                    Assert.DoesNotContain((ushort)0, icmpTypes);
+                    // ICMPv4 must be inbound PMTUD (type 3, code 4) only.
+                    Assert.Equal(DataGuardWfpLayer.AleAuthRecvAcceptV4, filter.Layer);
+                    Assert.Equal(new ushort[] { 3 }, icmpTypes);
+                    DataGuardWfpConditionDescriptor code = Assert.Single(
+                        filter.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IcmpCode));
+                    Assert.Equal((ushort)4, code.Uint16Value);
+                }
+                else
+                {
+                    Assert.DoesNotContain((ushort)128, icmpTypes);
+                    Assert.DoesNotContain((ushort)129, icmpTypes);
+
+                    bool isPmtud = icmpTypes.Count == 1 && icmpTypes[0] == 2;
+                    if (isPmtud)
+                    {
+                        Assert.Equal(DataGuardWfpLayer.AleAuthRecvAcceptV6, filter.Layer);
+                        DataGuardWfpConditionDescriptor code = Assert.Single(
+                            filter.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IcmpCode));
+                        Assert.Equal((ushort)0, code.Uint16Value);
+                    }
+                    else
+                    {
+                        // NDP/RA/SLAAC (types 133-136) must be restricted to non-routable link-local IPv6 prefixes.
+                        Assert.All(icmpTypes, t => Assert.InRange(t, (ushort)133, (ushort)136));
+                        List<DataGuardWfpConditionDescriptor> prefixes = filter.Conditions
+                            .Where(c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix)
+                            .ToList();
+                        Assert.NotEmpty(prefixes);
+                        Assert.All(prefixes, p => Assert.True(
+                            (p.Ipv6PrefixAddress == "fe80::" && p.Ipv6PrefixLength == 10) ||
+                            (p.Ipv6PrefixAddress == "ff02::" && p.Ipv6PrefixLength == 16),
+                            $"Unexpected IPv6 remote prefix {p.Ipv6PrefixAddress}/{p.Ipv6PrefixLength} on '{filter.Name}'."));
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_DhcpFiltersAreScopedToSvchostWithPortsAndIpv6LocalScope()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> svchostFilters = DataGuardWfpEssentialPolicy.GetEssentialSvchostFilters();
+            IReadOnlyList<DataGuardWfpFilterDescriptor> baseFilters = DataGuardWfpEssentialPolicy.GetEssentialBaseFilters();
+
+            // Base filters must never contain unscoped DHCP rules.
+            Assert.DoesNotContain(baseFilters, f => f.Name.Contains("DHCP", StringComparison.OrdinalIgnoreCase));
+
+            List<DataGuardWfpFilterDescriptor> dhcpFilters = svchostFilters
+                .Where(f => f.Name.Contains("DHCP", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Assert.Equal(4, dhcpFilters.Count);
+            Assert.All(dhcpFilters, f =>
+            {
+                Assert.True(f.RequiresSvchostAppId);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.AppIdSvchost);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_UDP);
+            });
+
+            // DHCPv4 Outbound: local 68 -> remote 67, no remote IP restriction so unicast gateway renewals pass.
+            DataGuardWfpFilterDescriptor dhcpV4Out = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthConnectV4);
+            Assert.Contains(dhcpV4Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 68);
+            Assert.Contains(dhcpV4Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 67);
+            Assert.DoesNotContain(dhcpV4Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix);
+
+            // DHCPv4 Inbound: local 68, remote 67.
+            DataGuardWfpFilterDescriptor dhcpV4In = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV4);
+            Assert.Contains(dhcpV4In.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 68);
+            Assert.Contains(dhcpV4In.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 67);
+
+            // DHCPv6 Outbound: local 546 -> remote 547, restricted to multicast (ff00::/8) or link-local (fe80::/10).
+            DataGuardWfpFilterDescriptor dhcpV6Out = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthConnectV6);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 546);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 547);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix && c.Ipv6PrefixAddress == "ff00::" && c.Ipv6PrefixLength == 8);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix && c.Ipv6PrefixAddress == "fe80::" && c.Ipv6PrefixLength == 10);
+
+            // DHCPv6 Inbound: local 546, remote 547.
+            DataGuardWfpFilterDescriptor dhcpV6In = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV6);
+            Assert.Contains(dhcpV6In.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 546);
+            Assert.Contains(dhcpV6In.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 547);
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_IcmpRulesCoverPmtudAndIpv6NdpAndBlockArbitraryOutboundIcmp()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> baseFilters = DataGuardWfpEssentialPolicy.GetEssentialBaseFilters();
+
+            // No outbound ICMPv4 essential permit filter (blocks unprivileged IcmpSendEcho to external IPs).
+            Assert.DoesNotContain(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthConnectV4 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP));
+
+            // Inbound ICMPv4 PMTUD (type 3, code 4) present.
+            DataGuardWfpFilterDescriptor icmpV4Pmtud = Assert.Single(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV4 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP));
+            Assert.Contains(icmpV4Pmtud.Conditions, c => c.Kind == DataGuardWfpConditionKind.IcmpType && c.Uint16Value == 3);
+            Assert.Contains(icmpV4Pmtud.Conditions, c => c.Kind == DataGuardWfpConditionKind.IcmpCode && c.Uint16Value == 4);
+
+            // ICMPv6 NDP/RA/SLAAC (133..136) present on both Connect V6 and RecvAccept V6 with link-local scope.
+            DataGuardWfpFilterDescriptor ndpOut = Assert.Single(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthConnectV6 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_ICMPV6));
+            Assert.Equal(new ushort[] { 133, 134, 135, 136 }, ndpOut.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IcmpType).Select(c => c.Uint16Value).ToArray());
+
+            // ICMPv6 PMTUD (Packet Too Big, type 2, code 0) present on RecvAccept V6.
+            DataGuardWfpFilterDescriptor icmpV6Pmtud = Assert.Single(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV6 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IcmpType && c.Uint16Value == 2));
+            Assert.Contains(icmpV6Pmtud.Conditions, c => c.Kind == DataGuardWfpConditionKind.IcmpCode && c.Uint16Value == 0);
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_PreservesLoopbackAndSvchostDnsFilters()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> allFilters = DataGuardWfpEssentialPolicy.GetAllEssentialFilters();
+
+            List<DataGuardWfpFilterDescriptor> loopback = allFilters
+                .Where(f => f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.FlagsAllSet && c.Uint32Value == DataGuardWfpEngine.LoopbackConditionFlag))
+                .ToList();
+            Assert.Equal(4, loopback.Count);
+
+            List<DataGuardWfpFilterDescriptor> dns = allFilters
+                .Where(f => f.Name.Contains("DNS", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Assert.Equal(4, dns.Count);
+            Assert.All(dns, f =>
+            {
+                Assert.True(f.RequiresSvchostAppId);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.AppIdSvchost);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 53);
+            });
+        }
+
+        [Fact]
+        public void BuildIpv6AddrAndMaskBytes_EncodesNetworkOrderPrefixAndRejectsInvalidInputs()
+        {
+            byte[] linkLocal = DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("fe80::", 10);
+            Assert.Equal(17, linkLocal.Length);
+            Assert.Equal(0xFE, linkLocal[0]);
+            Assert.Equal(0x80, linkLocal[1]);
+            for (int i = 2; i < 16; i++)
+            {
+                Assert.Equal(0x00, linkLocal[i]);
+            }
+            Assert.Equal(10, linkLocal[16]);
+
+            byte[] multicast = DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("ff00::", 8);
+            Assert.Equal(17, multicast.Length);
+            Assert.Equal(0xFF, multicast[0]);
+            Assert.Equal(0x00, multicast[1]);
+            Assert.Equal(8, multicast[16]);
+
+            Assert.Throws<ArgumentException>(() => DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("127.0.0.1", 8));
+            Assert.Throws<ArgumentOutOfRangeException>(() => DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("fe80::", 129));
+        }
     }
 }
 
