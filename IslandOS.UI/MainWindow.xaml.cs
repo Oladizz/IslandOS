@@ -334,6 +334,7 @@ namespace IslandOS.UI
         private List<CapturableWindowInfo> _capturableWindows = new();
         private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
         private bool _isRecordingActive = false;
+        private bool _isStoppingRecording = false;
         private bool _recDotPulseOn = true;
 
         // Auto-Updater State
@@ -3510,6 +3511,7 @@ namespace IslandOS.UI
                 _isExiting = true;
                 if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
                 await ShutdownDataGuardBeforeExitAsync();
+                await CleanupHardwareMonitorsAsync();
                 CleanupHardwareMonitors();
                 await FlushAndDisposeShutdownResourcesAsync();
                 Application.Current.Exit();
@@ -5342,6 +5344,7 @@ namespace IslandOS.UI
             try
             {
                 CleanupHardwareMonitors();
+                _dataGuardController?.Dispose();
             }
             catch
             {
@@ -5351,8 +5354,42 @@ namespace IslandOS.UI
 
         private void CleanupHardwareMonitors()
         {
-            if (_hardwareMonitorsDisposed) return;
+            var (dataGuard, recorder) = CleanupHardwareMonitorsUiOnly();
+            if (dataGuard == null && recorder == null) return;
+
+            _ = Task.Run(async () =>
+            {
+                if (dataGuard != null)
+                {
+                    try { await dataGuard.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
+                if (recorder != null)
+                {
+                    try { await recorder.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
+            });
+        }
+
+        private async Task CleanupHardwareMonitorsAsync()
+        {
+            var (dataGuard, recorder) = CleanupHardwareMonitorsUiOnly();
+            if (dataGuard != null)
+            {
+                try { await dataGuard.DisposeAsync(); } catch { }
+            }
+            if (recorder != null)
+            {
+                try { await recorder.DisposeAsync(); } catch { }
+            }
+        }
+
+        private (DataGuardController DataGuard, ScreenRecorderController Recorder) CleanupHardwareMonitorsUiOnly()
+        {
+            if (_hardwareMonitorsDisposed) return (null, null);
             _hardwareMonitorsDisposed = true;
+
+            DataGuardController dataGuardToDispose = null;
+            ScreenRecorderController recorderToDispose = null;
 
             try { _systemMetricsTimer?.Stop(); } catch { }
             try { _mediaTimelineTimer?.Stop(); } catch { }
@@ -5446,7 +5483,7 @@ namespace IslandOS.UI
                 if (_dataGuardController != null)
                 {
                     _dataGuardController.StatusChanged -= OnDataGuardStatusChanged;
-                    _dataGuardController.Dispose();
+                    dataGuardToDispose = _dataGuardController;
                     _dataGuardController = null;
                 }
             }
@@ -5459,10 +5496,11 @@ namespace IslandOS.UI
                 _cameraOverlay = null;
                 if (_recorderController != null)
                 {
-                    _recorderController.Dispose();
+                    recorderToDispose = _recorderController;
                     _recorderController = null;
                 }
                 _isRecordingActive = false;
+                _isStoppingRecording = false;
                 if (_hwnd != IntPtr.Zero)
                 {
                     ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
@@ -5499,6 +5537,8 @@ namespace IslandOS.UI
                 }
                 catch { }
             }
+
+            return (dataGuardToDispose, recorderToDispose);
         }
 
         // ====================================================================
@@ -8966,7 +9006,7 @@ namespace IslandOS.UI
             switch (hotkeyId)
             {
                 case 2: // Ctrl+Shift+R
-                    if (_isRecordingActive) StopScreenRecording();
+                    if (_isRecordingActive) RunUiAction(nameof(HandleRecorderHotkey), () => StopScreenRecordingAsync());
                     else StartScreenRecording();
                     break;
                 case 3: // Ctrl+Shift+P
@@ -9059,18 +9099,38 @@ namespace IslandOS.UI
 
         private void StopScreenRecording(string unexpectedNativeError = null)
         {
-            if (_recorderController == null || !_isRecordingActive) return;
+            RunUiAction(nameof(StopScreenRecording), () => StopScreenRecordingAsync(unexpectedNativeError));
+        }
 
+        private async Task StopScreenRecordingAsync(string unexpectedNativeError = null)
+        {
+            var controller = _recorderController;
+            if (controller == null || !_isRecordingActive || _isStoppingRecording) return;
+
+            _isStoppingRecording = true;
             _recorderTimer?.Stop();
-            var (ok, outputPath, error) = _recorderController.StopRecording();
-            _isRecordingActive = false;
+
+            (bool ok, string outputPath, string error) stopResult;
+            try
+            {
+                stopResult = await controller.StopRecordingAsync();
+            }
+            finally
+            {
+                _isRecordingActive = false;
+                _isStoppingRecording = false;
+            }
+
+            if (_hardwareMonitorsDisposed) return;
+
+            var (ok, outputPath, error) = stopResult;
 
             // Close front camera bubble if it was open for the recording
             if (_cameraOverlay != null)
             {
                 _cameraOverlay.Dispose();
                 _cameraOverlay = null;
-                _recorderController.State.CameraEnabled = false;
+                controller.State.CameraEnabled = false;
             }
 
             ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
@@ -9559,14 +9619,14 @@ namespace IslandOS.UI
                     break;
 
                 case RecorderCommandAction.Stop:
-                    StopScreenRecording();
-                    feedback = _recorderController.State.StatusMessage;
+                    await StopScreenRecordingAsync();
+                    feedback = _recorderController?.State.StatusMessage ?? "Recording stopped.";
                     break;
 
                 case RecorderCommandAction.ToggleStartStop:
-                    if (_isRecordingActive) StopScreenRecording();
+                    if (_isRecordingActive) await StopScreenRecordingAsync();
                     else StartScreenRecording();
-                    feedback = _isRecordingActive ? "Recording started." : _recorderController.State.StatusMessage;
+                    feedback = _isRecordingActive ? "Recording started." : (_recorderController?.State.StatusMessage ?? "Recording stopped.");
                     break;
 
                 case RecorderCommandAction.Pause:
@@ -9712,7 +9772,10 @@ namespace IslandOS.UI
         }
 
         private void RecordStart_Click(object sender, RoutedEventArgs e) => StartScreenRecording();
-        private void RecPillStop_Click(object sender, RoutedEventArgs e) => StopScreenRecording();
+        private void RecPillStop_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(RecPillStop_Click), () => StopScreenRecordingAsync());
+        }
         private void RecPillPause_Click(object sender, RoutedEventArgs e) => ToggleRecorderPause();
         private void RecPillMic_Click(object sender, RoutedEventArgs e) => ToggleRecorderMic();
         private void RecPillNc_Click(object sender, RoutedEventArgs e) => ToggleRecorderNoiseCancellation();
@@ -10772,7 +10835,7 @@ namespace IslandOS.UI
                     _isExiting = true;
                     if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
                     await ShutdownDataGuardBeforeExitAsync();
-                    CleanupHardwareMonitors();
+                    await CleanupHardwareMonitorsAsync();
                     await FlushAndDisposeShutdownResourcesAsync();
                     Application.Current.Exit();
                 }

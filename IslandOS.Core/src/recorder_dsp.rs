@@ -418,6 +418,67 @@ impl RecordingClock {
     }
 }
 
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Sends a completion signal when dropped, ensuring a worker thread notifies
+/// waiters even if it exits early or unwinds.
+pub struct SignalOnDrop {
+    tx: Option<mpsc::SyncSender<()>>,
+}
+
+impl SignalOnDrop {
+    pub fn new(tx: mpsc::SyncSender<()>) -> Self {
+        Self { tx: Some(tx) }
+    }
+}
+
+impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+/// Waits up to `timeout` for a worker `JoinHandle` to finish, then joins it.
+/// Returns `true` if the worker finished and was joined within `timeout`, or
+/// `false` if the deadline expired (in which case the handle is detached so
+/// the caller does not block indefinitely).
+pub fn join_worker_with_timeout(
+    handle: JoinHandle<()>,
+    done_rx: Option<mpsc::Receiver<()>>,
+    timeout: Duration,
+) -> bool {
+    if let Some(rx) = done_rx {
+        match rx.recv_timeout(timeout) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = handle.join();
+                true
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Drop handle to detach the stalled thread without blocking.
+                drop(handle);
+                false
+            }
+        }
+    } else {
+        let deadline = Instant::now() + timeout;
+        while !handle.is_finished() {
+            let now = Instant::now();
+            if now >= deadline {
+                drop(handle);
+                return false;
+            }
+            let step = (deadline - now).min(Duration::from_millis(5));
+            thread::sleep(step);
+        }
+        let _ = handle.join();
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,6 +699,47 @@ mod tests {
         assert_eq!(
             select_capture_action(true, false, false),
             WindowCaptureAction::EmitBlankBlackFrame
+        );
+    }
+
+    #[test]
+    fn join_worker_with_timeout_joins_fast_worker_and_times_out_stalled_worker() {
+        // Fast worker completes well before deadline.
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let fast_handle = thread::spawn(move || {
+            let _guard = SignalOnDrop::new(done_tx);
+            thread::sleep(Duration::from_millis(10));
+        });
+        let fast_start = Instant::now();
+        assert!(join_worker_with_timeout(
+            fast_handle,
+            Some(done_rx),
+            Duration::from_secs(2)
+        ));
+        assert!(
+            fast_start.elapsed() < Duration::from_millis(500),
+            "Expected fast worker join to return promptly"
+        );
+
+        // Stalled worker exceeds timeout and returns false without blocking indefinitely.
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let (stalled_done_tx, stalled_done_rx) = mpsc::sync_channel::<()>(1);
+        let stalled_handle = thread::spawn(move || {
+            let _guard = SignalOnDrop::new(stalled_done_tx);
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        let stalled_start = Instant::now();
+        let joined = join_worker_with_timeout(
+            stalled_handle,
+            Some(stalled_done_rx),
+            Duration::from_millis(60),
+        );
+        let elapsed = stalled_start.elapsed();
+        let _ = release_tx.try_send(());
+        assert!(!joined, "Expected stalled worker join to time out");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "Expected stalled worker join to return near timeout, took {elapsed:?}"
         );
     }
 

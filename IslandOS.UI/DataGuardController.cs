@@ -17,7 +17,7 @@ namespace IslandOS.UI
     /// running apps, launches the elevated helper via UAC on demand, and syncs
     /// allowlist updates over the private named pipe.
     /// </summary>
-    public sealed class DataGuardController : IDisposable
+    public sealed class DataGuardController : IDisposable, IAsyncDisposable
     {
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
         private const uint PIPE_CLIENT_READ_WRITE_SYNC_ACCESS = 0x0012019Bu; // PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize (no CreateNewInstance 0x4)
@@ -43,6 +43,7 @@ namespace IslandOS.UI
         private readonly object _stateLock = new object();
         private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly DataGuardSyncCoalescer<DataGuardSyncSnapshot> _syncCoalescer;
+        private readonly TimeSpan _stopTimeout;
 
         private DataGuardStatus _status = new DataGuardStatus();
         private Process _helperProcess;
@@ -50,7 +51,13 @@ namespace IslandOS.UI
         private int _disposed;
 
         public DataGuardController()
+            : this(StopTimeout)
         {
+        }
+
+        internal DataGuardController(TimeSpan stopTimeout)
+        {
+            _stopTimeout = stopTimeout > TimeSpan.Zero ? stopTimeout : StopTimeout;
             _syncCoalescer = new DataGuardSyncCoalescer<DataGuardSyncSnapshot>(_stateLock);
         }
 
@@ -570,6 +577,71 @@ namespace IslandOS.UI
             }
         }
 
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            _syncCoalescer.ClearPending();
+
+            bool gateAcquired = false;
+            try
+            {
+                gateAcquired = await _gate.WaitAsync(_stopTimeout).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            if (gateAcquired)
+            {
+                try
+                {
+                    _syncCoalescer.ClearPending();
+                    await StopLockedAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    CleanupConnectionNonBlocking();
+                }
+                finally
+                {
+                    try
+                    {
+                        _disposeCts.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+
+                    try
+                    {
+                        _gate.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+
+                    _gate.Dispose();
+                    _disposeCts.Dispose();
+                }
+            }
+            else
+            {
+                try
+                {
+                    _disposeCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+
+                CleanupConnectionNonBlocking();
+            }
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -743,7 +815,7 @@ namespace IslandOS.UI
                 try
                 {
                     using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
-                    cts.CancelAfter(StopTimeout);
+                    cts.CancelAfter(_stopTimeout);
                     await DataGuardPipeProtocol
                         .WriteMessageAsync(pipe, new DataGuardCommand { Command = "stop" }, cts.Token)
                         .ConfigureAwait(false);
@@ -773,7 +845,7 @@ namespace IslandOS.UI
                     if (!helper.HasExited)
                     {
                         using CancellationTokenSource waitCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
-                        waitCts.CancelAfter(StopTimeout);
+                        waitCts.CancelAfter(_stopTimeout);
                         try
                         {
                             await helper.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
@@ -791,7 +863,8 @@ namespace IslandOS.UI
                                 try
                                 {
                                     helper.Kill(entireProcessTree: false);
-                                    helper.WaitForExit(1000);
+                                    using CancellationTokenSource killWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                                    await helper.WaitForExitAsync(killWaitCts.Token).ConfigureAwait(false);
                                 }
                                 catch
                                 {

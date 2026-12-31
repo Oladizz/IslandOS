@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
@@ -323,6 +325,132 @@ namespace IslandOS.Tests
             var afterDispose = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
             Assert.True(afterDispose.Ok, $"Expected replacement server to bind after Dispose, got: {afterDispose.Response}");
             Assert.Equal("NEW:status", afterDispose.Response);
+        }
+
+        [Fact]
+        public async Task StopRecordingAsync_RunsOffCallerThread_DoesNotHoldLockAndDeduplicatesConcurrentCalls()
+        {
+            using var enteredNative = new ManualResetEventSlim(false);
+            using var releaseNative = new ManualResetEventSlim(false);
+            int nativeCalls = 0;
+
+            await using var controller = new ScreenRecorderController(
+                nativeStop: () =>
+                {
+                    Interlocked.Increment(ref nativeCalls);
+                    enteredNative.Set();
+                    releaseNative.Wait(TimeSpan.FromSeconds(5));
+                    return 0;
+                },
+                nativeGetLastError: () => "",
+                stopTimeout: TimeSpan.FromSeconds(2));
+
+            controller.State.IsRecording = true;
+            controller.State.LastOutputPath = "/tmp/IslandOS-Recording-test.mp4";
+
+            Task<(bool Ok, string OutputPath, string Error)> firstStop = controller.StopRecordingAsync();
+            Assert.True(enteredNative.Wait(TimeSpan.FromSeconds(2)), "Expected native stop to start on background thread.");
+
+            // Lock must NOT be held across the native stop call.
+            _ = controller.GetCurrentAudioMode();
+
+            // Repeated stop call while in flight must reuse the in-flight task rather than invoking native stop twice.
+            Task<(bool Ok, string OutputPath, string Error)> secondStop = controller.StopRecordingAsync();
+
+            releaseNative.Set();
+            var r1 = await firstStop;
+            var r2 = await secondStop;
+
+            Assert.Equal(1, Volatile.Read(ref nativeCalls));
+            Assert.True(r1.Ok);
+            Assert.True(r2.Ok);
+            Assert.Equal("/tmp/IslandOS-Recording-test.mp4", r1.OutputPath);
+            Assert.Equal(r1, r2);
+            Assert.False(controller.State.IsRecording);
+            Assert.False(controller.State.IsPaused);
+        }
+
+        [Fact]
+        public async Task StopRecordingAsync_WhenNativeStopStalls_TimesOutWithinBoundAndClearsState()
+        {
+            using var releaseNative = new ManualResetEventSlim(false);
+
+            await using var controller = new ScreenRecorderController(
+                nativeStop: () =>
+                {
+                    releaseNative.Wait(TimeSpan.FromSeconds(5));
+                    throw new InvalidOperationException("Late background failure after timeout");
+                },
+                nativeGetLastError: () => "",
+                stopTimeout: TimeSpan.FromMilliseconds(80));
+
+            controller.State.IsRecording = true;
+            controller.State.IsPaused = true;
+            controller.State.LastOutputPath = "/tmp/stalled.mp4";
+
+            Stopwatch sw = Stopwatch.StartNew();
+            var result = await controller.StopRecordingAsync();
+            sw.Stop();
+
+            Assert.False(result.Ok);
+            Assert.Contains("Timed out", result.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.False(controller.State.IsRecording);
+            Assert.False(controller.State.IsPaused);
+            Assert.True(
+                sw.ElapsedMilliseconds < 1500,
+                $"Expected StopRecordingAsync to time out promptly, took {sw.ElapsedMilliseconds} ms.");
+
+            // Late completion/fault of the background worker must not crash or restore recording state.
+            releaseNative.Set();
+            await Task.Delay(50);
+            Assert.False(controller.State.IsRecording);
+        }
+
+        [Fact]
+        public async Task DisposeAsync_AndDispose_AreIdempotentAndNonBlockingWhenStalled()
+        {
+            // DisposeAsync awaits active recording stop and is idempotent.
+            int asyncNativeCalls = 0;
+            var asyncController = new ScreenRecorderController(
+                nativeStop: () =>
+                {
+                    Interlocked.Increment(ref asyncNativeCalls);
+                    Thread.Sleep(20);
+                    return 0;
+                },
+                nativeGetLastError: () => "",
+                stopTimeout: TimeSpan.FromSeconds(2));
+            asyncController.State.IsRecording = true;
+            asyncController.State.LastOutputPath = "/tmp/dispose-async.mp4";
+
+            await asyncController.DisposeAsync();
+            await asyncController.DisposeAsync();
+            asyncController.Dispose();
+
+            Assert.Equal(1, Volatile.Read(ref asyncNativeCalls));
+            Assert.False(asyncController.State.IsRecording);
+
+            // Synchronous Dispose returns immediately without blocking on a stalled native stop.
+            using var releaseStalled = new ManualResetEventSlim(false);
+            var syncController = new ScreenRecorderController(
+                nativeStop: () =>
+                {
+                    releaseStalled.Wait(TimeSpan.FromSeconds(5));
+                    return 0;
+                },
+                nativeGetLastError: () => "",
+                stopTimeout: TimeSpan.FromMilliseconds(100));
+            syncController.State.IsRecording = true;
+
+            Stopwatch sw = Stopwatch.StartNew();
+            syncController.Dispose();
+            syncController.Dispose();
+            sw.Stop();
+
+            releaseStalled.Set();
+            Assert.True(
+                sw.ElapsedMilliseconds < 100,
+                $"Expected synchronous Dispose to return immediately, blocked for {sw.ElapsedMilliseconds} ms.");
         }
     }
 }

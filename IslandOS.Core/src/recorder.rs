@@ -47,9 +47,9 @@ use crate::ffi::{
     slice_from_raw_parts_checked,
 };
 use crate::recorder_dsp::{
-    convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
-    select_capture_action, AudioDenoiser, MicSampleFormat, RecordingClock, WindowCaptureAction,
-    RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
+    convert_and_resample_to_48k_mono, even_dimension, join_worker_with_timeout,
+    mix_audio_to_stereo_i16, pack_u64_attr, select_capture_action, AudioDenoiser, MicSampleFormat,
+    RecordingClock, SignalOnDrop, WindowCaptureAction, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
@@ -57,6 +57,8 @@ const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 2;
 const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2; // 1 second cap
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT_ERROR_CODE: i32 = -8;
 const WASAPI_RECONNECT_INITIAL_MS: u64 = 100;
 const WASAPI_RECONNECT_MAX_MS: u64 = 2_000;
 
@@ -76,6 +78,7 @@ struct RecorderShared {
 struct ActiveRecorder {
     shared: Arc<RecorderShared>,
     worker: Option<JoinHandle<()>>,
+    done_rx: Option<mpsc::Receiver<()>>,
 }
 
 lazy_static::lazy_static! {
@@ -1163,7 +1166,7 @@ pub extern "C" fn islandos_recorder_start(
         if let Some(mut stale) = guard.take() {
             stale.shared.stop_requested.store(true, Ordering::Release);
             if let Some(handle) = stale.worker.take() {
-                let _ = handle.join();
+                let _ = join_worker_with_timeout(handle, stale.done_rx.take(), STOP_JOIN_TIMEOUT);
             }
         }
 
@@ -1184,8 +1187,10 @@ pub extern "C" fn islandos_recorder_start(
         });
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
         let worker_shared = Arc::clone(&shared);
         let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
             let flag_shared = Arc::clone(&worker_shared);
             catch_unwind_ffi((), Some(set_last_error_str), || {
                 if let Err(err) = run_recording_session(
@@ -1206,24 +1211,25 @@ pub extern "C" fn islandos_recorder_start(
                 *guard = Some(ActiveRecorder {
                     shared,
                     worker: Some(worker),
+                    done_rx: Some(done_rx),
                 });
                 0
             }
             Ok(Err(err)) => {
                 shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
+                let _ = join_worker_with_timeout(worker, Some(done_rx), STOP_JOIN_TIMEOUT);
                 set_last_error(err);
                 -5
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
+                let _ = join_worker_with_timeout(worker, Some(done_rx), STOP_JOIN_TIMEOUT);
                 set_last_error("Recorder startup timed out.");
                 -6
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
+                let _ = join_worker_with_timeout(worker, Some(done_rx), STOP_JOIN_TIMEOUT);
                 let is_empty = lock_or_recover(&LAST_ERROR).is_empty();
                 if is_empty {
                     set_last_error("Recorder worker exited unexpectedly during startup.");
@@ -1248,23 +1254,32 @@ pub extern "C" fn islandos_recorder_set_captions(enabled: i32) -> i32 {
     })
 }
 
+fn stop_active_recorder_with_timeout(timeout: Duration) -> i32 {
+    let active = {
+        let mut guard = lock_or_recover(&ACTIVE_RECORDER);
+        guard.take()
+    };
+
+    if let Some(mut rec) = active {
+        rec.shared.stop_requested.store(true, Ordering::Release);
+        if let Some(handle) = rec.worker.take() {
+            if !join_worker_with_timeout(handle, rec.done_rx.take(), timeout) {
+                rec.shared.is_recording.store(false, Ordering::Release);
+                set_last_error("Timed out waiting for screen recorder to finalize.");
+                return STOP_TIMEOUT_ERROR_CODE;
+            }
+        }
+        rec.shared.is_recording.store(false, Ordering::Release);
+        return 0;
+    }
+
+    0
+}
+
 #[no_mangle]
 pub extern "C" fn islandos_recorder_stop() -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let active = {
-            let mut guard = lock_or_recover(&ACTIVE_RECORDER);
-            guard.take()
-        };
-
-        if let Some(mut rec) = active {
-            rec.shared.stop_requested.store(true, Ordering::Release);
-            if let Some(handle) = rec.worker.take() {
-                let _ = handle.join();
-            }
-            return 0;
-        }
-
-        0
+        stop_active_recorder_with_timeout(STOP_JOIN_TIMEOUT)
     })
 }
 
@@ -1507,4 +1522,105 @@ pub extern "C" fn islandos_recorder_get_last_test_peak() -> f32 {
     catch_unwind_ffi(0.0, Some(set_last_error_str), || {
         (MIC_TEST_PEAK_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    lazy_static::lazy_static! {
+        static ref RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
+    }
+
+    fn make_test_shared() -> Arc<RecorderShared> {
+        Arc::new(RecorderShared {
+            stop_requested: AtomicBool::new(false),
+            is_recording: AtomicBool::new(true),
+            is_paused: AtomicBool::new(false),
+            mic_enabled: AtomicBool::new(false),
+            system_audio_enabled: AtomicBool::new(false),
+            noise_cancellation_enabled: AtomicBool::new(false),
+            captions_enabled: AtomicBool::new(false),
+            elapsed_ms: AtomicU64::new(0),
+            sys_audio_queue: Mutex::new(VecDeque::new()),
+            mic_audio_queue: Mutex::new(VecDeque::new()),
+        })
+    }
+
+    #[test]
+    fn stop_active_recorder_returns_timeout_error_when_worker_stalls() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_last_error();
+
+        let shared = make_test_shared();
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
+            // Simulate a stalled audio thread join or Media Foundation Finalize().
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            worker_shared.is_recording.store(false, Ordering::Release);
+        });
+
+        {
+            let mut active = lock_or_recover(&ACTIVE_RECORDER);
+            *active = Some(ActiveRecorder {
+                shared: Arc::clone(&shared),
+                worker: Some(worker),
+                done_rx: Some(done_rx),
+            });
+        }
+
+        let start = Instant::now();
+        let rc = stop_active_recorder_with_timeout(Duration::from_millis(80));
+        let elapsed = start.elapsed();
+        let _ = release_tx.try_send(());
+
+        assert_eq!(rc, STOP_TIMEOUT_ERROR_CODE);
+        assert!(shared.stop_requested.load(Ordering::Acquire));
+        assert!(!shared.is_recording.load(Ordering::Acquire));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "Expected stop to return near timeout bound, took {elapsed:?}"
+        );
+        let last_err = lock_or_recover(&LAST_ERROR).clone();
+        assert!(
+            last_err.to_lowercase().contains("timed out"),
+            "Expected timeout error message, got: {last_err}"
+        );
+    }
+
+    #[test]
+    fn islandos_recorder_stop_succeeds_promptly_when_worker_exits() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_last_error();
+
+        let shared = make_test_shared();
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
+            while !worker_shared.stop_requested.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            worker_shared.is_recording.store(false, Ordering::Release);
+        });
+
+        {
+            let mut active = lock_or_recover(&ACTIVE_RECORDER);
+            *active = Some(ActiveRecorder {
+                shared: Arc::clone(&shared),
+                worker: Some(worker),
+                done_rx: Some(done_rx),
+            });
+        }
+
+        let start = Instant::now();
+        let rc = islandos_recorder_stop();
+        assert_eq!(rc, 0);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(!shared.is_recording.load(Ordering::Acquire));
+        assert!(lock_or_recover(&LAST_ERROR).is_empty());
+    }
 }

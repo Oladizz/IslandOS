@@ -1949,6 +1949,70 @@ namespace IslandOS.Tests
                 cachedWatch.ElapsedTicks < uncachedWatch.ElapsedTicks,
                 $"Expected cached BuildAppList ({cachedWatch.Elapsed.TotalMilliseconds:F2} ms, {cachedEnumerations} scans) to be faster than uncached expansion ({uncachedWatch.Elapsed.TotalMilliseconds:F2} ms, {uncachedEnumerations} scans).");
         }
+
+        [Fact]
+        public async Task DisposeAsync_WhenGateContended_CompletesWithinTimeoutAndIsIdempotent()
+        {
+            var controller = new DataGuardController(TimeSpan.FromMilliseconds(80));
+            FieldInfo gateField = typeof(DataGuardController).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(gateField);
+            var gate = Assert.IsType<SemaphoreSlim>(gateField.GetValue(controller));
+
+            await gate.WaitAsync();
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                await controller.DisposeAsync();
+                sw.Stop();
+
+                Assert.True(
+                    sw.ElapsedMilliseconds < 1500,
+                    $"Expected DisposeAsync to complete within timeout bound, took {sw.ElapsedMilliseconds} ms.");
+
+                // Repeated DisposeAsync / Dispose calls must be idempotent no-ops.
+                await controller.DisposeAsync();
+                controller.Dispose();
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        [Fact]
+        public async Task DisposeAsync_WhenIdle_CompletesPromptlyAndIsIdempotentWithDispose()
+        {
+            var controller = new DataGuardController();
+
+            Stopwatch sw = Stopwatch.StartNew();
+            await controller.DisposeAsync();
+            await controller.DisposeAsync();
+            controller.Dispose();
+            sw.Stop();
+
+            Assert.True(
+                sw.ElapsedMilliseconds < 500,
+                $"Expected idle DisposeAsync to complete promptly, took {sw.ElapsedMilliseconds} ms.");
+        }
+
+        [Fact]
+        public void DataGuardController_ImplementsIAsyncDisposableAndUsesAsyncWaitForExitInStopLockedAsync()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
+
+            Assert.True(typeof(IAsyncDisposable).IsAssignableFrom(typeof(DataGuardController)));
+            Assert.Contains("public async ValueTask DisposeAsync()", controllerCs);
+
+            Match stopLockedMatch = Regex.Match(
+                controllerCs,
+                @"private async Task StopLockedAsync\(\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
+                RegexOptions.Multiline);
+            Assert.True(stopLockedMatch.Success, "Could not locate DataGuardController.StopLockedAsync().");
+            string stopLockedBody = stopLockedMatch.Groups["body"].Value;
+            Assert.DoesNotContain("helper.WaitForExit(", stopLockedBody);
+            Assert.Contains("WaitForExitAsync(", stopLockedBody);
+        }
     }
 }
 
