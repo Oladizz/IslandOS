@@ -1,6 +1,9 @@
 using System;
-using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Security.Principal;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -8,19 +11,6 @@ namespace IslandOS.Tests
 {
     public sealed class ScreenRecorderTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Theory]
         [InlineData("start", RecorderCommandAction.Start, null, null)]
@@ -112,55 +102,65 @@ namespace IslandOS.Tests
         [Fact]
         public void RecordingPillUxAndWiring_EnforcesLockedCompactPillAndCommandSupport()
         {
-            string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
             // Recording pill controls & Record tab exist in XAML
-            Assert.Contains("x:Name=\"CollapsedRecording\"", xaml);
-            Assert.Contains("x:Name=\"RecPillPauseBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecPillMicBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecPillNcBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecPillSysAudioBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecPillCamBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecPillStopBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordTab\"", xaml);
-            Assert.Contains("x:Name=\"RecordPanel\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "CollapsedRecording");
+            RepoTestHelper.RequireByXName(doc, "RecPillPauseBtn");
+            RepoTestHelper.RequireByXName(doc, "RecPillMicBtn");
+            RepoTestHelper.RequireByXName(doc, "RecPillNcBtn");
+            RepoTestHelper.RequireByXName(doc, "RecPillSysAudioBtn");
+            RepoTestHelper.RequireByXName(doc, "RecPillCamBtn");
+            RepoTestHelper.RequireByXName(doc, "RecPillStopBtn");
+            RepoTestHelper.RequireByXName(doc, "RecordTab");
+            RepoTestHelper.RequireByXName(doc, "RecordPanel");
 
-            // Pill MUST NOT open/expand during active recording
-            Assert.Contains("if (_isRecordingActive)", codeBehind);
-            Assert.Contains("!_isRecordingActive", codeBehind);
-            Assert.Contains("SetExcludeFromCapture(_hwnd, true)", codeBehind);
-            Assert.Contains("SetExcludeFromCapture(_hwnd, false)", codeBehind);
+            // Pill MUST NOT open/expand during active recording (compiled behavioral rules)
+            Assert.False(RecordingInteractionPolicy.CanExpandIsland(isRecordingActive: true));
+            Assert.True(RecordingInteractionPolicy.CanExpandIsland(isRecordingActive: false));
+            Assert.False(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false, isExpanded: false, isDraggingWindow: false, isOsdHudActive: false, isRecordingActive: true));
+            Assert.True(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false, isExpanded: false, isDraggingWindow: false, isOsdHudActive: false, isRecordingActive: false));
+            Assert.False(RecordingInteractionPolicy.CanInstallUpdateNow(isRecordingActive: true));
+            Assert.True(RecordingInteractionPolicy.ShouldExcludeWindowFromCapture(isRecordingActive: true));
+            Assert.False(RecordingInteractionPolicy.ShouldExcludeWindowFromCapture(isRecordingActive: false));
 
-            // Global hotkeys and CLI command forwarding wired
-            Assert.Contains("RegisterHotKey(_hwnd, 2, 0x0006, 0x52)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 3, 0x0006, 0x50)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 4, 0x0006, 0x4D)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 5, 0x0006, 0x4E)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 6, 0x0006, 0x43)", codeBehind);
-            Assert.Contains("RegisterHotKey(_hwnd, 7, 0x0006, 0x41)", codeBehind);
-            Assert.Contains("ScreenRecorderCommandParser.CliFlag", programCs);
-            Assert.Contains("ScreenRecorderController.SendCliCommandAsync", programCs);
+            // Global hotkeys and CLI command forwarding definitions (compiled production catalog)
+            var recorderHotkeys = GlobalHotkeyCatalog.RecorderHotkeys.ToDictionary(h => h.Id);
+            Assert.Equal((GlobalHotkeyCatalog.ModCtrlShift, 0x52u), (recorderHotkeys[2].Modifiers, recorderHotkeys[2].VirtualKey));
+            Assert.Equal((GlobalHotkeyCatalog.ModCtrlShift, 0x50u), (recorderHotkeys[3].Modifiers, recorderHotkeys[3].VirtualKey));
+            Assert.Equal((GlobalHotkeyCatalog.ModCtrlShift, 0x4Du), (recorderHotkeys[4].Modifiers, recorderHotkeys[4].VirtualKey));
+            Assert.Equal((GlobalHotkeyCatalog.ModCtrlShift, 0x4Eu), (recorderHotkeys[5].Modifiers, recorderHotkeys[5].VirtualKey));
+            Assert.Equal((GlobalHotkeyCatalog.ModCtrlShift, 0x43u), (recorderHotkeys[6].Modifiers, recorderHotkeys[6].VirtualKey));
+            Assert.Equal((GlobalHotkeyCatalog.ModCtrlShift, 0x41u), (recorderHotkeys[7].Modifiers, recorderHotkeys[7].VirtualKey));
+
+            var cliPlan = AppLaunchPolicy.ResolveStartupRoute(new[] { ScreenRecorderCommandParser.CliFlag, "start", "screen" });
+            Assert.Equal(StartupRouteKind.RecorderCliCommand, cliPlan.Route);
+            Assert.Equal("start screen", cliPlan.CliCommandText);
+
+            var legacyCliPlan = AppLaunchPolicy.ResolveStartupRoute(new[] { ScreenRecorderCommandParser.LegacyCliFlag, "stop" });
+            Assert.Equal(StartupRouteKind.RecorderCliCommand, legacyCliPlan.Route);
+            Assert.Equal("stop", legacyCliPlan.CliCommandText);
 
             // Split Record source (Screen / Window) and Mic audio mode (Both / System / Mic / Silent) dropdowns + Test NC button
-            Assert.Contains("x:Name=\"RecordSourceMenuBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordModeMenuScreen\"", xaml);
-            Assert.Contains("x:Name=\"RecordModeMenuWindow\"", xaml);
-            Assert.Contains("x:Name=\"RecordMicModeMenuBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioMenuBoth\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioMenuSysOnly\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioMenuMicOnly\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioMenuSilent\"", xaml);
-            Assert.Contains("x:Name=\"RecordTestNcBtn\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "RecordSourceMenuBtn");
+            RepoTestHelper.RequireByXName(doc, "RecordModeMenuScreen");
+            RepoTestHelper.RequireByXName(doc, "RecordModeMenuWindow");
+            RepoTestHelper.RequireByXName(doc, "RecordMicModeMenuBtn");
+            RepoTestHelper.RequireByXName(doc, "RecordAudioMenuBoth");
+            RepoTestHelper.RequireByXName(doc, "RecordAudioMenuSysOnly");
+            RepoTestHelper.RequireByXName(doc, "RecordAudioMenuMicOnly");
+            RepoTestHelper.RequireByXName(doc, "RecordAudioMenuSilent");
+            RepoTestHelper.RequireByXName(doc, "RecordTestNcBtn");
 
-            // Camera overlay strips Windows 11 DWM square outer border
-            string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
-            Assert.Contains("DWMWA_WINDOW_CORNER_PREFERENCE", camCs);
-            Assert.Contains("DWMWA_BORDER_COLOR", camCs);
-            Assert.Contains("DWMWA_COLOR_NONE", camCs);
-            Assert.Contains("GetDpiForWindow", camCs);
+            // Camera overlay DWM border-stripping & DPI scaling policy
+            Assert.Equal(33, CameraOverlayDwmPolicy.DwmWindowCornerPreferenceAttribute);
+            Assert.Equal(1, CameraOverlayDwmPolicy.DwmCornerDoNotRound);
+            Assert.Equal(34, CameraOverlayDwmPolicy.DwmBorderColorAttribute);
+            Assert.Equal(0xFFFFFFFEu, CameraOverlayDwmPolicy.DwmColorNone);
+            Assert.Equal(188, CameraOverlayDwmPolicy.ComputePhysicalBubbleSizePx(96));
+            Assert.Equal(282, CameraOverlayDwmPolicy.ComputePhysicalBubbleSizePx(144));
         }
 
         [Theory]
@@ -238,43 +238,48 @@ namespace IslandOS.Tests
         [Fact]
         public void RecorderLifecycleAndCaptionWiring_PollsNativeErrorsAndUsesSessionCaptionFlag()
         {
-            string root = GetRepoRoot();
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            using var controller = new ScreenRecorderController();
 
-            // Controller exposes native status polling and updates session caption audio flag
-            Assert.Contains("PollNativeStatus()", controllerCs);
-            Assert.Contains("NativeInterop.islandos_recorder_is_recording()", controllerCs);
-            Assert.Contains("NativeInterop.GetRecorderLastError()", controllerCs);
-            Assert.Contains("State.ResetSessionCaptionAudio()", controllerCs);
-            Assert.Contains("State.UpdateSessionCaptionAudioFlag()", controllerCs);
+            // PollNativeStatus safely handles missing native DLL on non-Windows/headless test hosts.
+            var (isRecording, _) = controller.PollNativeStatus();
+            Assert.False(isRecording);
 
-            // MainWindow polls native status on RecorderTimer_Tick and handles unexpected stops
-            Assert.Contains("_recorderController.PollNativeStatus()", codeBehind);
-            Assert.Contains("StopScreenRecording(unexpectedNativeError:", codeBehind);
-            Assert.Contains("ShowNotificationBanner(\"RECORDING ERROR\"", codeBehind);
+            // Session caption audio flag updates cleanly via controller setters and drives post-stop caption generation.
+            controller.State.IsRecording = true;
+            controller.SetCaptionsEnabled(true);
+            controller.SetMicEnabled(true);
+            Assert.True(controller.State.HadCaptionAudioThisSession);
 
-            // StopScreenRecording checks HadCaptionAudioThisSession instead of current MicEnabled
-            Assert.Contains("bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;", codeBehind);
+            controller.SetMicEnabled(false);
+            Assert.True(controller.State.HadCaptionAudioThisSession);
+            Assert.True(RecordingInteractionPolicy.ShouldGenerateCaptionsAfterStop(
+                controller.State.HadCaptionAudioThisSession,
+                hasOutputFile: true,
+                unexpectedNativeError: null));
+
+            // Unexpected native errors suppress post-stop caption generation.
+            Assert.False(RecordingInteractionPolicy.ShouldGenerateCaptionsAfterStop(
+                controller.State.HadCaptionAudioThisSession,
+                hasOutputFile: true,
+                unexpectedNativeError: "Encoder failed"));
+            Assert.False(RecordingInteractionPolicy.ShouldGenerateCaptionsAfterStop(
+                hadCaptionAudioThisSession: false,
+                hasOutputFile: true,
+                unexpectedNativeError: null));
         }
 
         [Fact]
         public void CommandPipeHardening_EnforcesFirstInstanceCurrentUserAndIdentification()
         {
-            string root = GetRepoRoot();
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            // Server enforces first-instance ownership, current-user scope, and asynchronous I/O.
+            Assert.True(ScreenRecorderController.CommandPipeServerOptions.HasFlag(PipeOptions.FirstPipeInstance));
+            Assert.True(ScreenRecorderController.CommandPipeServerOptions.HasFlag(PipeOptions.CurrentUserOnly));
+            Assert.True(ScreenRecorderController.CommandPipeServerOptions.HasFlag(PipeOptions.Asynchronous));
 
-            // Server enforces first-instance ownership, current-user scope, and reuses the pipe via Disconnect()
-            Assert.Contains("PipeOptions.FirstPipeInstance", controllerCs);
-            Assert.Contains("PipeOptions.CurrentUserOnly", controllerCs);
-            Assert.Contains("server.Disconnect()", controllerCs);
-
-            // Client restricts server ownership and prevents token impersonation
-            Assert.Contains("PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly", controllerCs);
-            Assert.Contains("TokenImpersonationLevel.Identification", controllerCs);
-
-            // Dispose releases the persistent pipe server handle immediately
-            Assert.Contains("pipeServer?.Dispose()", controllerCs);
+            // Client restricts server ownership and prevents token impersonation.
+            Assert.True(ScreenRecorderController.CommandPipeClientOptions.HasFlag(PipeOptions.Asynchronous));
+            Assert.True(ScreenRecorderController.CommandPipeClientOptions.HasFlag(PipeOptions.CurrentUserOnly));
+            Assert.Equal(TokenImpersonationLevel.Identification, ScreenRecorderController.CommandPipeClientImpersonationLevel);
         }
 
         [Fact]

@@ -1,5 +1,6 @@
 using System;
-using System.IO;
+using System.Linq;
+using System.Xml.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -7,19 +8,6 @@ namespace IslandOS.Tests
 {
     public sealed class WifiSessionTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Fact]
         public void SessionLifecycle_TracksCurrentAndFreezesLastOnDisconnect()
@@ -119,14 +107,15 @@ namespace IslandOS.Tests
         [Fact]
         public void DataGuardTwoStateCheck_DeleteRecordingIcon_AndWifiSessionUi_AreWired()
         {
-            string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
             // Data Guard uses pure two-state CheckedOpacity / UncheckedOpacity (no 3-state CheckBox)
-            Assert.Contains("Opacity=\"{Binding CheckedOpacity}\"", xaml);
-            Assert.Contains("Opacity=\"{Binding UncheckedOpacity}\"", xaml);
-            Assert.DoesNotContain("IsChecked=\"{Binding IsAllowed", xaml);
+            Assert.Contains(doc.Descendants(), e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Opacity"), "{Binding CheckedOpacity}", StringComparison.Ordinal));
+            Assert.Contains(doc.Descendants(), e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Opacity"), "{Binding UncheckedOpacity}", StringComparison.Ordinal));
+            Assert.DoesNotContain(doc.Descendants(), e =>
+                (RepoTestHelper.GetAttributeValue(e, "IsChecked") ?? "").Contains("{Binding IsAllowed", StringComparison.Ordinal));
 
             var entry = new DataGuardAppEntry { DisplayName = "Chrome", IsAllowed = false };
             Assert.Equal(0.0, entry.CheckedOpacity);
@@ -135,16 +124,16 @@ namespace IslandOS.Tests
             Assert.Equal(1.0, entry.CheckedOpacity);
             Assert.Equal(0.0, entry.UncheckedOpacity);
 
-            // Last recorded item has Delete icon button & handler
-            Assert.Contains("x:Name=\"RecordDeleteLastVideoBtn\"", xaml);
-            Assert.Contains("RecordDeleteLastVideo_Click", codeBehind);
+            // Last recorded item has Delete icon button & Click handler wired in XAML
+            XElement deleteBtn = RepoTestHelper.RequireByXName(doc, "RecordDeleteLastVideoBtn");
+            RepoTestHelper.AssertAttributeEquals(deleteBtn, "Click", "RecordDeleteLastVideo_Click");
 
             // Compact Wi-Fi session data usage UI wired
-            Assert.Contains("x:Name=\"DataGuardWifiUsageView\"", xaml);
-            Assert.Contains("x:Name=\"WifiSessionAppsListView\"", xaml);
-            Assert.Contains("x:Name=\"SysWifiSessionSummaryText\"", xaml);
-            Assert.Contains("SystemNetworkCard_Click", codeBehind);
-            Assert.Contains("SampleAndRenderWifiSession", codeBehind);
+            RepoTestHelper.RequireByXName(doc, "DataGuardWifiUsageView");
+            RepoTestHelper.RequireByXName(doc, "WifiSessionAppsListView");
+            RepoTestHelper.RequireByXName(doc, "SysWifiSessionSummaryText");
+            Assert.Contains(doc.Descendants(), e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Click"), "SystemNetworkCard_Click", StringComparison.Ordinal));
         }
     }
 }

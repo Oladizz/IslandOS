@@ -470,11 +470,13 @@ namespace IslandOS.UI
         public static event Action<bool> MicMuteChanged;
         public static event Action<string> DefaultOutputDeviceChanged;
 
+        private static readonly MonitorLifecycleState _lifecycle = new MonitorLifecycleState();
+
         public static void StartMonitoring()
         {
             lock (_syncRoot)
             {
-                if (_isMonitoring) return;
+                if (!_lifecycle.TryStart()) return;
                 _isMonitoring = true;
 
                 try
@@ -500,6 +502,7 @@ namespace IslandOS.UI
         {
             lock (_syncRoot)
             {
+                _lifecycle.TryStop();
                 _isMonitoring = false;
                 ReleaseRenderEndpointLocked();
                 ReleaseCaptureEndpointLocked();
@@ -1519,11 +1522,13 @@ namespace IslandOS.UI
         /// </summary>
         public static event Action<IReadOnlyList<string>, string, string> ConnectedDevicesChanged;
 
+        private static readonly MonitorLifecycleState _lifecycle = new MonitorLifecycleState();
+
         public static void StartWatching()
         {
             lock (_syncRoot)
             {
-                if (_watcher != null) return;
+                if (_watcher != null || !_lifecycle.TryStart()) return;
                 _devices.Clear();
                 _enumerationCompleted = false;
 
@@ -1544,6 +1549,7 @@ namespace IslandOS.UI
                 catch
                 {
                     _watcher = null;
+                    _lifecycle.ResetForFailure();
                 }
             }
         }
@@ -1553,6 +1559,7 @@ namespace IslandOS.UI
             DeviceWatcher watcher;
             lock (_syncRoot)
             {
+                _lifecycle.TryStop();
                 watcher = _watcher;
                 _watcher = null;
                 _enumerationCompleted = false;

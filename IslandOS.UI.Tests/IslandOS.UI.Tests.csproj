@@ -14,6 +14,7 @@
     <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedContextRouter.cs" Link="CollapsedContextRouter.cs" />
     <Compile Include="..\IslandOS.UI\DeferredTabPanelCoordinator.cs" Link="DeferredTabPanelCoordinator.cs" />
+    <Compile Include="..\IslandOS.UI\HardwareMonitorLifecycle.cs" Link="HardwareMonitorLifecycle.cs" />
     <Compile Include="..\IslandOS.UI\IslandContrastTokens.cs" Link="IslandContrastTokens.cs" />
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />

@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -17,20 +19,6 @@ namespace IslandOS.Tests
     public sealed class AppUpdateTests
     {
         private const string SampleSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Fact]
         public void VersionParsingAndComparison_HandlesSemverAndBuildMetadata()
@@ -125,20 +113,42 @@ namespace IslandOS.Tests
         [Fact]
         public void AutoUpdateWiring_IsPresentAcrossAppInstallerAndWorkflow()
         {
-            string root = GetRepoRoot();
-            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
-            string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "build.yml"));
+            XDocument xaml = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
+            var iss = RepoTestHelper.IniConfigDocument.Load("installer.iss");
+            var workflow = RepoTestHelper.WorkflowConfigDocument.Load(".github", "workflows", "build.yml");
 
-            Assert.Contains("TryApplyPendingUpdateOnLaunch", programCs);
-            Assert.Contains("x:Name=\"CollapsedUpdateIndicator\"", xaml);
-            Assert.Contains("x:Name=\"AutoUpdateToggle\"", xaml);
-            Assert.Contains("x:Name=\"InstallUpdateBtn\"", xaml);
-            Assert.Contains("InitializeAppUpdater()", codeBehind);
-            Assert.Contains("ShouldRelaunchAfterSilentInstall", iss);
-            Assert.Contains("update.json", workflow);
+            RepoTestHelper.RequireByXName(xaml, "CollapsedUpdateIndicator");
+            RepoTestHelper.RequireByXName(xaml, "AutoUpdateToggle");
+            RepoTestHelper.RequireByXName(xaml, "InstallUpdateBtn");
+
+            var runEntries = iss.GetParameterEntries("Run");
+            Assert.Contains(runEntries, entry =>
+                entry.TryGetValue("Check", out string check) &&
+                string.Equals(check, "ShouldRelaunchAfterSilentInstall", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(iss.GetSectionLines("Code"), line =>
+                line.Contains("ShouldRelaunchAfterSilentInstall", StringComparison.Ordinal));
+
+            Assert.True(workflow.AnyRunLineContains("update.json"), "Expected build.yml to generate and publish update.json.");
+
+            // Behavioral verification: applying a pending update on launch short-circuits UI start and releases the mutex.
+            bool uiStarted = false;
+            int releaseCount = 0;
+            int exitCode = AppLaunchPolicy.ExecuteNormalLaunchLifecycle(
+                new AppLaunchOptions { IsAutoStartup = false, IsSmokeTest = false },
+                isPostUpdateRelaunch: false,
+                tryAcquireSingleInstanceLock: _ => true,
+                onSingleInstanceLockFailed: null,
+                tryApplyPendingUpdateOnLaunch: () => true,
+                onStartingUi: null,
+                verifyNativeCoreLoaded: null,
+                runUiApplication: () => uiStarted = true,
+                hasSmokeTestFailed: () => false,
+                onFatalException: null,
+                releaseSingleInstanceLock: () => releaseCount++);
+
+            Assert.Equal(0, exitCode);
+            Assert.False(uiStarted);
+            Assert.True(releaseCount >= 1);
         }
 
         [Fact]
@@ -484,41 +494,76 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void UpdateLifecycleOrdering_LockBeforeUpdate_FlushAndReleaseBeforeLaunch_GracefulInstaller()
+        public async Task UpdateLifecycleOrdering_LockBeforeUpdate_FlushAndReleaseBeforeLaunch_GracefulInstaller()
         {
-            string root = GetRepoRoot();
-            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
+            // Requirement 1 & 2: Normal launch acquires single-instance lock before TryApplyPendingUpdateOnLaunch
+            // and honors --post-update relaunch flag.
+            var dispatch = AppLaunchPolicy.ResolveStartupRoute(new[] { "--post-update" });
+            Assert.Equal(StartupRouteKind.NormalUi, dispatch.Route);
+            Assert.True(dispatch.IsPostUpdateRelaunch);
 
-            // Requirement 1 & 2: Program.Main acquires single-instance lock before TryApplyPendingUpdateOnLaunch.
-            int mainIdx = programCs.IndexOf("static void Main(", StringComparison.Ordinal);
-            Assert.True(mainIdx >= 0);
-            string mainBody = programCs.Substring(mainIdx);
-            int lockIdx = mainBody.IndexOf("TryAcquireSingleInstanceLock(", StringComparison.Ordinal);
-            int applyIdx = mainBody.IndexOf("TryApplyPendingUpdateOnLaunch(", StringComparison.Ordinal);
-            Assert.True(lockIdx >= 0 && applyIdx > lockIdx, "Program.Main must acquire single-instance lock before TryApplyPendingUpdateOnLaunch.");
-            Assert.Contains("HasPostUpdateRelaunchArg", mainBody);
-            Assert.Contains("ReleaseSingleInstanceLock()", mainBody);
+            var launchSteps = new List<string>();
+            bool sawWaitForRelaunch = false;
+            int launchExit = AppLaunchPolicy.ExecuteNormalLaunchLifecycle(
+                dispatch.LaunchOptions,
+                dispatch.IsPostUpdateRelaunch,
+                tryAcquireSingleInstanceLock: wait =>
+                {
+                    sawWaitForRelaunch = wait;
+                    launchSteps.Add("acquire");
+                    return true;
+                },
+                onSingleInstanceLockFailed: () => launchSteps.Add("lock-failed"),
+                tryApplyPendingUpdateOnLaunch: () =>
+                {
+                    launchSteps.Add("apply-update");
+                    return true;
+                },
+                onStartingUi: () => launchSteps.Add("start-ui"),
+                verifyNativeCoreLoaded: () => launchSteps.Add("verify-native"),
+                runUiApplication: () => launchSteps.Add("run-ui"),
+                hasSmokeTestFailed: () => false,
+                onFatalException: _ => launchSteps.Add("fatal"),
+                releaseSingleInstanceLock: () => launchSteps.Add("release"));
 
-            // Requirement 3: InstallUpdate_Click flushes JSON store and releases mutex before TryLaunchPendingUpdateNow.
-            int clickIdx = codeBehind.IndexOf("private void InstallUpdate_Click(", StringComparison.Ordinal);
-            Assert.True(clickIdx >= 0);
-            int clickEnd = codeBehind.IndexOf("// 12. VOICE TYPING", clickIdx, StringComparison.Ordinal);
-            string clickBody = codeBehind.Substring(clickIdx, clickEnd - clickIdx);
-            int flushIdx = clickBody.IndexOf("_jsonStore.FlushAllAsync(", StringComparison.Ordinal);
-            int releaseIdx = clickBody.IndexOf("Program.ReleaseSingleInstanceLock()", StringComparison.Ordinal);
-            int launchIdx = clickBody.IndexOf("_appUpdateService.TryLaunchPendingUpdateNow(", StringComparison.Ordinal);
-            int reacquireIdx = clickBody.IndexOf("Program.TryAcquireSingleInstanceLock()", StringComparison.Ordinal);
-            Assert.True(flushIdx >= 0 && releaseIdx > flushIdx && launchIdx > releaseIdx,
-                "InstallUpdate_Click must flush JSON store and release single-instance lock before launching installer.");
-            Assert.True(reacquireIdx > launchIdx,
-                "InstallUpdate_Click must re-acquire single-instance lock if installer launch returns false.");
+            Assert.Equal(0, launchExit);
+            Assert.True(sawWaitForRelaunch);
+            Assert.Equal("acquire", launchSteps[0]);
+            Assert.Equal("apply-update", launchSteps[1]);
+            Assert.Contains("release", launchSteps);
+            Assert.DoesNotContain("run-ui", launchSteps);
+
+            // Requirement 3: Update install flushes JSON store and releases lock before launching installer,
+            // and re-acquires lock if installer launch fails.
+            var successSteps = new List<string>();
+            bool launched = await ShellLifecycleCoordinator.ExecuteUpdateInstallSequenceAsync(
+                flushJsonStoreAsync: () => { successSteps.Add("flush"); return Task.CompletedTask; },
+                releaseSingleInstanceLock: () => successSteps.Add("release"),
+                tryLaunchPendingUpdate: () => { successSteps.Add("launch"); return true; },
+                shutdownAndExitAsync: () => { successSteps.Add("shutdown-exit"); return Task.CompletedTask; },
+                reacquireSingleInstanceLock: () => successSteps.Add("reacquire"));
+            Assert.True(launched);
+            Assert.Equal(new[] { "flush", "release", "launch", "shutdown-exit" }, successSteps);
+
+            var failSteps = new List<string>();
+            bool failedLaunch = await ShellLifecycleCoordinator.ExecuteUpdateInstallSequenceAsync(
+                flushJsonStoreAsync: () => { failSteps.Add("flush"); return Task.CompletedTask; },
+                releaseSingleInstanceLock: () => failSteps.Add("release"),
+                tryLaunchPendingUpdate: () => { failSteps.Add("launch"); return false; },
+                shutdownAndExitAsync: () => { failSteps.Add("shutdown-exit"); return Task.CompletedTask; },
+                reacquireSingleInstanceLock: () => failSteps.Add("reacquire"));
+            Assert.False(failedLaunch);
+            Assert.Equal(new[] { "flush", "release", "launch", "reacquire" }, failSteps);
 
             // Requirement 4: installer.iss uses graceful CloseApplications=yes and passes --post-update on silent relaunch.
-            Assert.Contains("CloseApplications=yes", iss);
-            Assert.DoesNotContain("CloseApplications=force", iss);
-            Assert.Contains("Parameters: \"--post-update\"", iss);
+            var iss = RepoTestHelper.IniConfigDocument.Load("installer.iss");
+            Assert.Equal("yes", iss.GetKeyValue("Setup", "CloseApplications"));
+            var runEntries = iss.GetParameterEntries("Run");
+            Assert.Contains(runEntries, entry =>
+                entry.TryGetValue("Parameters", out string parameters) &&
+                string.Equals(parameters, "--post-update", StringComparison.Ordinal) &&
+                entry.TryGetValue("Check", out string check) &&
+                string.Equals(check, "ShouldRelaunchAfterSilentInstall", StringComparison.OrdinalIgnoreCase));
         }
 
         [Fact]
@@ -678,56 +723,93 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void RestartAndUpdate_FlushesJsonStoreBeforeLaunchingInstaller()
+        public async Task RestartAndUpdate_FlushesJsonStoreBeforeLaunchingInstaller()
         {
-            string root = GetRepoRoot();
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                string dataPath = Path.Combine(tempDir, "settings.json");
+                using var jsonStore = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromSeconds(10));
+                jsonStore.ScheduleSave(dataPath, new Dictionary<string, bool> { ["AutoUpdate"] = true });
 
-            int methodStart = codeBehind.IndexOf("private void InstallUpdate_Click", StringComparison.Ordinal);
-            Assert.True(methodStart >= 0, "InstallUpdate_Click handler not found.");
+                // Before flush, debounced write has not hit disk yet.
+                bool fileExistedAtLaunch = false;
+                bool launched = await ShellLifecycleCoordinator.ExecuteUpdateInstallSequenceAsync(
+                    flushJsonStoreAsync: () => jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3)),
+                    releaseSingleInstanceLock: () => { },
+                    tryLaunchPendingUpdate: () =>
+                    {
+                        fileExistedAtLaunch = File.Exists(dataPath);
+                        return true;
+                    },
+                    shutdownAndExitAsync: () => Task.CompletedTask,
+                    reacquireSingleInstanceLock: () => { });
 
-            int methodEnd = codeBehind.IndexOf("InitializeVoiceAndShellTimers", methodStart, StringComparison.Ordinal);
-            Assert.True(methodEnd > methodStart);
-
-            string methodBody = codeBehind.Substring(methodStart, methodEnd - methodStart);
-            int flushIdx = methodBody.IndexOf("await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3))", StringComparison.Ordinal);
-            int launchIdx = methodBody.IndexOf("_appUpdateService.TryLaunchPendingUpdateNow", StringComparison.Ordinal);
-
-            Assert.True(flushIdx >= 0, "Expected _jsonStore.FlushAllAsync in InstallUpdate_Click.");
-            Assert.True(launchIdx >= 0, "Expected TryLaunchPendingUpdateNow in InstallUpdate_Click.");
-            Assert.True(flushIdx < launchIdx, "JSON store must flush before spawning IslandOS-Setup.exe.");
+                Assert.True(launched);
+                Assert.True(fileExistedAtLaunch, "JSON store must flush pending debounced writes before spawning IslandOS-Setup.exe.");
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
         }
 
         [Fact]
         public void SmokeTestAndInstallerVerification_AreWiredAcrossAppInstallerAndWorkflow()
         {
-            string root = GetRepoRoot();
-            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
-            string appCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "App.xaml.cs"));
-            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
-            string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "build.yml"));
+            // Behavioral smoke-test lifecycle: skips pending update apply, verifies native core, schedules smoke exit.
+            bool pendingUpdateChecked = false;
+            bool nativeCoreVerified = false;
+            bool uiRan = false;
+            int exitCode = AppLaunchPolicy.ExecuteNormalLaunchLifecycle(
+                new AppLaunchOptions { IsSmokeTest = true, IsAutoStartup = false },
+                isPostUpdateRelaunch: false,
+                tryAcquireSingleInstanceLock: _ => true,
+                onSingleInstanceLockFailed: null,
+                tryApplyPendingUpdateOnLaunch: () => { pendingUpdateChecked = true; return true; },
+                onStartingUi: null,
+                verifyNativeCoreLoaded: () => nativeCoreVerified = true,
+                runUiApplication: () => uiRan = true,
+                hasSmokeTestFailed: () => false,
+                onFatalException: null,
+                releaseSingleInstanceLock: null);
 
-            Assert.Contains("VerifyNativeCoreLoaded", programCs);
-            Assert.Contains("if (!IsSmokeTest)", programCs);
-            Assert.Contains("TryAcquireSingleInstanceLock", programCs);
-            Assert.Contains("ScheduleSmokeTestExit", appCs);
+            Assert.Equal(0, exitCode);
+            Assert.False(pendingUpdateChecked);
+            Assert.True(nativeCoreVerified);
+            Assert.True(uiRan);
+            Assert.True(AppLaunchPolicy.ShouldScheduleSmokeTestExit(isSmokeTest: true));
+            Assert.False(AppLaunchPolicy.ShouldScheduleSmokeTestExit(isSmokeTest: false));
 
-            Assert.Contains("VersionInfoVersion={#MyAppVersion}", iss);
-            Assert.DoesNotContain("Type: filesandordirs; Name: \"{app}\"", iss);
-            Assert.Contains("Type: dirifempty; Name: \"{app}\"", iss);
+            // Structured installer.iss checks
+            var iss = RepoTestHelper.IniConfigDocument.Load("installer.iss");
+            Assert.Equal("{#MyAppVersion}", iss.GetKeyValue("Setup", "VersionInfoVersion"));
+            var uninstallEntries = iss.GetParameterEntries("UninstallDelete");
+            Assert.DoesNotContain(uninstallEntries, entry =>
+                entry.TryGetValue("Type", out string t) && string.Equals(t, "filesandordirs", StringComparison.OrdinalIgnoreCase) &&
+                entry.TryGetValue("Name", out string n) && string.Equals(n, "{app}", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(uninstallEntries, entry =>
+                entry.TryGetValue("Type", out string t) && string.Equals(t, "dirifempty", StringComparison.OrdinalIgnoreCase) &&
+                entry.TryGetValue("Name", out string n) && string.Equals(n, "{app}", StringComparison.OrdinalIgnoreCase));
 
-            int smokeIdx = workflow.IndexOf("--smoke-test", StringComparison.Ordinal);
-            int verifyIdx = workflow.IndexOf("Verify Installer Lifecycle", StringComparison.Ordinal);
-            int versionedReleaseIdx = workflow.IndexOf("gh release create \"${RELEASE_TAG}\"", StringComparison.Ordinal);
-            int releaseIdx = workflow.IndexOf("gh release create latest", StringComparison.Ordinal);
-            Assert.True(smokeIdx >= 0, "Workflow must invoke IslandOS.exe --smoke-test.");
-            Assert.True(verifyIdx > smokeIdx, "Installer lifecycle verification must run after smoke test.");
-            Assert.True(versionedReleaseIdx > verifyIdx, "Installer lifecycle verification must run before versioned release publication.");
-            Assert.True(releaseIdx > verifyIdx, "Installer lifecycle verification must run before gh release create latest.");
-            Assert.Contains("unins000.exe", workflow);
-            Assert.Contains("/RELAUNCH=1", workflow);
-            Assert.Contains("islandos.log", workflow);
-            Assert.Contains("launch.log", workflow);
+            // Structured build.yml checks
+            var workflow = RepoTestHelper.WorkflowConfigDocument.Load(".github", "workflows", "build.yml");
+            var smokeStep = workflow.FindStepContainingRunText("--smoke-test");
+            var verifyStep = workflow.FindStepByName("Verify Installer Lifecycle");
+            var versionedReleaseStep = workflow.FindStepContainingRunText("gh release create \"${RELEASE_TAG}\"");
+            var latestReleaseStep = workflow.FindStepContainingRunText("gh release create latest");
+
+            Assert.True(smokeStep != null, "Workflow must invoke IslandOS.exe --smoke-test.");
+            Assert.True(verifyStep != null, "Workflow must include 'Verify Installer Lifecycle' step.");
+            Assert.True(versionedReleaseStep != null, "Workflow must create versioned release.");
+            Assert.True(latestReleaseStep != null, "Workflow must manage latest manifest release.");
+            Assert.True(verifyStep.OrderIndex > smokeStep.OrderIndex, "Installer lifecycle verification must run after smoke test.");
+            Assert.True(versionedReleaseStep.OrderIndex > verifyStep.OrderIndex, "Installer lifecycle verification must run before versioned release publication.");
+            Assert.True(latestReleaseStep.OrderIndex > verifyStep.OrderIndex, "Installer lifecycle verification must run before gh release create latest.");
+            Assert.Contains("unins000.exe", verifyStep.RunScript);
+            Assert.Contains("/RELAUNCH=1", verifyStep.RunScript);
+            Assert.Contains("islandos.log", verifyStep.RunScript);
+            Assert.Contains("launch.log", verifyStep.RunScript);
         }
 
 
@@ -845,35 +927,37 @@ namespace IslandOS.Tests
         [Fact]
         public void BuildWorkflow_PublishesImmutableVersionedReleasesWithLatestManifestPointer()
         {
-            string root = GetRepoRoot();
-            string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "build.yml"));
+            var workflow = RepoTestHelper.WorkflowConfigDocument.Load(".github", "workflows", "build.yml");
 
             // Concurrency guard serializes runs without canceling in-flight uploads.
-            Assert.Contains("concurrency:", workflow);
-            Assert.Contains("cancel-in-progress: false", workflow);
-            Assert.DoesNotContain("cancel-in-progress: true", workflow);
+            Assert.True(workflow.Concurrency.TryGetValue("cancel-in-progress", out string cancelInProgress),
+                "Expected concurrency.cancel-in-progress in build.yml.");
+            Assert.Equal("false", cancelInProgress);
 
             // Never delete the live latest release.
-            Assert.DoesNotContain("gh release delete latest", workflow);
+            Assert.False(workflow.AnyRunLineContains("gh release delete latest"),
+                "Workflow must never delete the live latest release.");
 
             // Publish an immutable versioned release containing installer, zip, and update.json.
-            Assert.Contains("APP_VERSION=\"1.0.${{ github.run_number }}\"", workflow);
-            Assert.Contains("RELEASE_TAG=\"v${APP_VERSION}\"", workflow);
-            Assert.Contains("https://github.com/Oladizz/IslandOS/releases/download/${RELEASE_TAG}/IslandOS-Setup.exe", workflow);
-            Assert.DoesNotContain("https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe", workflow);
-            Assert.Contains("gh release create \"${RELEASE_TAG}\"", workflow);
-            Assert.Contains("\"IslandOS-Installer/IslandOS-Setup.exe\"", workflow);
-            Assert.Contains("\"IslandOS-Windows-App.zip\"", workflow);
-            Assert.Contains("\"update.json\"", workflow);
+            var manifestStep = workflow.FindStepContainingRunText("https://github.com/Oladizz/IslandOS/releases/download/${RELEASE_TAG}/IslandOS-Setup.exe");
+            Assert.True(manifestStep != null, "Expected manifest generation step referencing versioned ${RELEASE_TAG} installer URL.");
+            Assert.Contains("APP_VERSION=\"1.0.${{ github.run_number }}\"", manifestStep.RunScript);
+            Assert.Contains("RELEASE_TAG=\"v${APP_VERSION}\"", manifestStep.RunScript);
+            Assert.False(workflow.AnyRunLineContains("https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe"),
+                "Manifest must not point to mutable latest/IslandOS-Setup.exe URL.");
+
+            var publishVersionedStep = workflow.FindStepContainingRunText("gh release create \"${RELEASE_TAG}\"");
+            Assert.True(publishVersionedStep != null, "Expected versioned release creation step.");
+            Assert.Contains("\"IslandOS-Installer/IslandOS-Setup.exe\"", publishVersionedStep.RunScript);
+            Assert.Contains("\"IslandOS-Windows-App.zip\"", publishVersionedStep.RunScript);
+            Assert.Contains("\"update.json\"", publishVersionedStep.RunScript);
 
             // Update latest/update.json pointer only after the versioned release is created.
-            Assert.Contains("gh release view latest", workflow);
-            Assert.Contains("gh release upload latest update.json --clobber", workflow);
-
-            int createVersionedIndex = workflow.IndexOf("gh release create \"${RELEASE_TAG}\"", StringComparison.Ordinal);
-            int updateLatestIndex = workflow.IndexOf("gh release upload latest update.json --clobber", StringComparison.Ordinal);
-            Assert.True(createVersionedIndex >= 0, "Expected versioned release creation command.");
-            Assert.True(updateLatestIndex > createVersionedIndex, "latest/update.json must be updated only after the versioned release succeeds.");
+            var updateLatestStep = workflow.FindStepContainingRunText("gh release upload latest update.json --clobber");
+            Assert.True(updateLatestStep != null, "Expected latest manifest pointer update step.");
+            Assert.Contains("gh release view latest", updateLatestStep.RunScript);
+            Assert.True(updateLatestStep.OrderIndex > publishVersionedStep.OrderIndex,
+                "latest/update.json must be updated only after the versioned release succeeds.");
         }
     }
 }

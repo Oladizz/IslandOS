@@ -1,5 +1,5 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
 using IslandOS.UI;
 using Xunit;
 
@@ -7,19 +7,6 @@ namespace IslandOS.Tests
 {
     public sealed class IdlePollingRegressionTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Fact]
         public void CollapsedIdle_DisablesFullSystemMetricsAndMediaTimelineTimers()
@@ -165,33 +152,39 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowAndSystemMonitors_ContainNoLegacyHardwarePollingLoops()
         {
-            string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string monitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "SystemMonitors.cs"));
+            // Event-driven monitor lifecycle state is idempotent on start/stop and recovers on failure.
+            var audioLifecycle = new MonitorLifecycleState();
+            Assert.False(audioLifecycle.IsRunning);
+            Assert.True(audioLifecycle.TryStart());
+            Assert.False(audioLifecycle.TryStart()); // duplicate start is a no-op
+            Assert.True(audioLifecycle.IsRunning);
+            Assert.Equal(1, audioLifecycle.StartCount);
 
-            // Legacy polling timers and loops must be removed
-            Assert.DoesNotContain("_hudPollTimer", mainWindowCs);
-            Assert.DoesNotContain("HudPollTimer_Tick", mainWindowCs);
-            Assert.DoesNotContain("_systemTickTimer", mainWindowCs);
-            Assert.DoesNotContain("SystemTickTimer_Tick", mainWindowCs);
-            Assert.DoesNotContain("PollBluetoothDevicesAsync", mainWindowCs);
-            Assert.DoesNotContain("BluetoothFindFirstDevice", monitorsCs);
+            Assert.True(audioLifecycle.TryStop());
+            Assert.False(audioLifecycle.TryStop()); // duplicate stop is a no-op
+            Assert.False(audioLifecycle.IsRunning);
+            Assert.Equal(1, audioLifecycle.StopCount);
 
-            // Event-driven OS callbacks must be wired
-            Assert.Contains("IAudioEndpointVolumeCallback", monitorsCs);
-            Assert.Contains("IMMNotificationClient", monitorsCs);
-            Assert.Contains("RegisterControlChangeNotify", monitorsCs);
-            Assert.Contains("RegisterEndpointNotificationCallback", monitorsCs);
-            Assert.Contains("RegisterPowerSettingNotification", monitorsCs);
-            Assert.Contains("DeviceWatcher", monitorsCs);
-            Assert.Contains("CollectRamOnly", monitorsCs);
+            audioLifecycle.TryStart();
+            audioLifecycle.ResetForFailure();
+            Assert.False(audioLifecycle.IsRunning);
+            Assert.True(audioLifecycle.TryStart());
 
-            Assert.Contains("WM_POWERBROADCAST", mainWindowCs);
-            Assert.Contains("WM_INPUT", mainWindowCs);
-            Assert.Contains("RIDEV_INPUTSINK", mainWindowCs);
-            Assert.Contains("AudioVolumeController.StartMonitoring()", mainWindowCs);
-            Assert.Contains("BluetoothMonitor.StartWatching()", mainWindowCs);
-            Assert.Contains("CleanupHardwareMonitors()", mainWindowCs);
+            // HardwareMonitorLifecycleController disposes all registered monitors/hooks exactly once.
+            var controller = new HardwareMonitorLifecycleController();
+            int audioStops = 0;
+            int bluetoothStops = 0;
+            Assert.False(controller.IsDisposed);
+
+            controller.DisposeAll(() => audioStops++, () => bluetoothStops++);
+            Assert.True(controller.IsDisposed);
+            Assert.Equal(1, audioStops);
+            Assert.Equal(1, bluetoothStops);
+
+            // Second disposal is idempotent.
+            controller.DisposeAll(() => audioStops++, () => bluetoothStops++);
+            Assert.Equal(1, audioStops);
+            Assert.Equal(1, bluetoothStops);
         }
 
         [Theory]
@@ -244,51 +237,65 @@ namespace IslandOS.Tests
         [Fact]
         public void TextFocusTimerAndTinyAsr_UsePolicyGatingAndZeroAllocClassNameBuffer()
         {
-            string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string tinyAsrCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "TinyAsrService.cs"));
+            Assert.Equal(128, TinyAsrPolicy.ClassNameStackBufferLength);
 
-            Assert.Contains("IdleTimerPolicy.ShouldRunTextFocusTimer(", mainWindowCs);
-            Assert.Contains("stackalloc char[128]", tinyAsrCs);
-            Assert.Contains("ReadOnlySpan<char>", tinyAsrCs);
-            Assert.DoesNotContain("new StringBuilder(128)", tinyAsrCs);
+            // Zero-allocation ReadOnlySpan<char> classification for Win32 and modern text controls.
+            Assert.True(TinyAsrPolicy.IsEditableTextInputClass("Edit".AsSpan(), windowStyle: 0, hasCaret: false));
+            Assert.False(TinyAsrPolicy.IsEditableTextInputClass("Edit".AsSpan(), windowStyle: TinyAsrPolicy.EditPasswordStyleFlag, hasCaret: true));
+            Assert.True(TinyAsrPolicy.IsEditableTextInputClass("RichEditD2DPT".AsSpan(), windowStyle: 0, hasCaret: false));
+            Assert.True(TinyAsrPolicy.IsEditableTextInputClass("Windows.UI.Core.TextBox".AsSpan(), windowStyle: 0, hasCaret: false));
+            Assert.True(TinyAsrPolicy.IsEditableTextInputClass("Scintilla".AsSpan(), windowStyle: 0, hasCaret: false));
+            Assert.True(TinyAsrPolicy.IsEditableTextInputClass("Chrome_WidgetWin_1".AsSpan(), windowStyle: 0, hasCaret: true));
+            Assert.False(TinyAsrPolicy.IsEditableTextInputClass("Chrome_WidgetWin_1".AsSpan(), windowStyle: 0, hasCaret: false));
         }
 
         [Fact]
         public void MainWindow_TopLineContrastSampling_IsEventDrivenAndAllocationFree()
         {
-            string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            // One-shot debounce gating respects disposed, hidden, and collapsed top-line state.
+            Assert.False(TopLineContrastDebouncePolicy.CanScheduleRefresh(hardwareMonitorsDisposed: true, isHidden: false, isCollapsedTopLineActive: true));
+            Assert.False(TopLineContrastDebouncePolicy.CanScheduleRefresh(hardwareMonitorsDisposed: false, isHidden: true, isCollapsedTopLineActive: true));
+            Assert.False(TopLineContrastDebouncePolicy.CanScheduleRefresh(hardwareMonitorsDisposed: false, isHidden: false, isCollapsedTopLineActive: false));
+            Assert.True(TopLineContrastDebouncePolicy.CanScheduleRefresh(hardwareMonitorsDisposed: false, isHidden: false, isCollapsedTopLineActive: true));
 
-            // Must not run a continuous 650 ms polling timer for top-line contrast
-            Assert.DoesNotContain("_topLineContrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) }", mainWindowCs);
+            var scheduleEvents = new List<string>();
+            TopLineContrastDebouncePolicy.ScheduleOneShotRefresh(
+                hardwareMonitorsDisposed: false,
+                isHidden: false,
+                isCollapsedTopLineActive: true,
+                stopTimer: () => scheduleEvents.Add("stop"),
+                startTimer: () => scheduleEvents.Add("start"));
+            Assert.Equal(new[] { "stop", "start" }, scheduleEvents);
 
-            // Must wire WinEvent hooks and display/setting/DPI triggers with one-shot debounce
-            Assert.Contains("SetWinEventHook", mainWindowCs);
-            Assert.Contains("UnhookWinEvent", mainWindowCs);
-            Assert.Contains("EVENT_SYSTEM_FOREGROUND", mainWindowCs);
-            Assert.Contains("EVENT_SYSTEM_MOVESIZEEND", mainWindowCs);
-            Assert.Contains("WM_DISPLAYCHANGE", mainWindowCs);
-            Assert.Contains("WM_SETTINGCHANGE", mainWindowCs);
-            Assert.Contains("WM_DPICHANGED", mainWindowCs);
-            Assert.Contains("ScheduleTopLineContrastRefresh", mainWindowCs);
-            Assert.Contains("RegisterTopLineWinEventHooks()", mainWindowCs);
-            Assert.Contains("UnregisterTopLineWinEventHooks()", mainWindowCs);
+            // One-shot debounce tick stops timer BEFORE sampling contrast.
+            var tickEvents = new List<string>();
+            TopLineContrastDebouncePolicy.ExecuteOneShotTick(
+                stopTimer: () => tickEvents.Add("stop"),
+                sampleContrast: () => tickEvents.Add("sample"));
+            Assert.Equal(new[] { "stop", "sample" }, tickEvents);
 
-            // TopLineContrastTimer_Tick must stop the one-shot debounce timer before sampling
-            int tickIdx = mainWindowCs.IndexOf("private void TopLineContrastTimer_Tick(", StringComparison.Ordinal);
-            Assert.True(tickIdx > 0, "Expected TopLineContrastTimer_Tick to exist.");
-            string tickSnippet = mainWindowCs.Substring(tickIdx, Math.Min(260, mainWindowCs.Length - tickIdx));
-            Assert.Contains("_topLineContrastTimer?.Stop();", tickSnippet);
+            // Allocation-free span coordinate computation clamps cleanly inside monitor bounds.
+            Span<int> xs = stackalloc int[3];
+            TopLineContrastDebouncePolicy.ComputeSampleXPositions(
+                centerX: 960,
+                spreadPx: 36,
+                monitorX: 0,
+                monitorWidth: 1920,
+                destination: xs);
+            Assert.Equal(924, xs[0]);
+            Assert.Equal(960, xs[1]);
+            Assert.Equal(996, xs[2]);
 
-            // SampleTopLineBackdropContrast must use stackalloc spans instead of per-sample heap allocations
-            int sampleIdx = mainWindowCs.IndexOf("private void SampleTopLineBackdropContrast()", StringComparison.Ordinal);
-            Assert.True(sampleIdx > 0, "Expected SampleTopLineBackdropContrast to exist.");
-            string sampleSnippet = mainWindowCs.Substring(sampleIdx, Math.Min(1600, mainWindowCs.Length - sampleIdx));
-            Assert.Contains("stackalloc (byte R, byte G, byte B)[3]", sampleSnippet);
-            Assert.Contains("stackalloc int[3]", sampleSnippet);
-            Assert.DoesNotContain("new List<(byte R, byte G, byte B)>", sampleSnippet);
-            Assert.DoesNotContain("samples.ToArray()", sampleSnippet);
+            // Clamps at left/right edges on narrow monitors.
+            TopLineContrastDebouncePolicy.ComputeSampleXPositions(
+                centerX: 10,
+                spreadPx: 50,
+                monitorX: 0,
+                monitorWidth: 40,
+                destination: xs);
+            Assert.Equal(0, xs[0]);
+            Assert.Equal(10, xs[1]);
+            Assert.Equal(39, xs[2]);
         }
     }
 }

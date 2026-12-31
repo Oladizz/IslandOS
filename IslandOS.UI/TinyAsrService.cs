@@ -201,24 +201,32 @@ namespace IslandOS.UI
 
         public bool TryUnloadModelsIfIdle()
         {
-            if (_isListening || _isDownloading || !_modelsLoaded)
-            {
-                return false;
-            }
-
-            try
-            {
-                if (NativeInterop.islandos_asr_unload_models() != 0)
+            bool loaded = _modelsLoaded;
+            bool unloaded = TinyAsrPolicy.TryUnloadModelsIfIdle(
+                _isListening,
+                _isDownloading,
+                ref loaded,
+                () =>
                 {
-                    _modelsLoaded = false;
-                    _statusMessage = AreModelsDownloaded()
-                        ? "Offline · Ready"
-                        : "34 MB offline voice model";
-                    Publish();
-                    return true;
-                }
+                    try
+                    {
+                        return NativeInterop.islandos_asr_unload_models() != 0;
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                });
+
+            if (unloaded)
+            {
+                _modelsLoaded = loaded;
+                _statusMessage = AreModelsDownloaded()
+                    ? "Offline · Ready"
+                    : "34 MB offline voice model";
+                Publish();
+                return true;
             }
-            catch { }
 
             return false;
         }
@@ -563,29 +571,17 @@ namespace IslandOS.UI
                 bool hasCaret = info.hwndCaret != IntPtr.Zero ||
                                 (info.rcCaret.Right > info.rcCaret.Left || info.rcCaret.Bottom > info.rcCaret.Top);
 
-                Span<char> classNameBuffer = stackalloc char[128];
+                Span<char> classNameBuffer = stackalloc char[TinyAsrPolicy.ClassNameStackBufferLength];
                 int len = GetClassName(focusHwnd, ref MemoryMarshal.GetReference(classNameBuffer), classNameBuffer.Length);
                 ReadOnlySpan<char> cls = len > 0
                     ? classNameBuffer.Slice(0, Math.Min(len, classNameBuffer.Length))
                     : ReadOnlySpan<char>.Empty;
 
-                // Skip password fields on classic Win32 Edit controls
-                if (cls.Equals("Edit".AsSpan(), StringComparison.OrdinalIgnoreCase))
-                {
-                    int style = GetWindowLong(focusHwnd, GWL_STYLE);
-                    if ((style & ES_PASSWORD) != 0) return (false, IntPtr.Zero);
-                    return (true, focusHwnd);
-                }
+                int style = cls.Equals("Edit".AsSpan(), StringComparison.OrdinalIgnoreCase)
+                    ? GetWindowLong(focusHwnd, GWL_STYLE)
+                    : 0;
 
-                if (cls.Contains("RichEdit".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-                    cls.Contains("TextBox".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-                    cls.Contains("Scintilla".AsSpan(), StringComparison.OrdinalIgnoreCase))
-                {
-                    return (true, focusHwnd);
-                }
-
-                // Modern apps (Chrome, Edge, VS Code, Telegram, WhatsApp, WinUI) expose an active caret
-                if (hasCaret)
+                if (TinyAsrPolicy.IsEditableTextInputClass(cls, style, hasCaret))
                 {
                     return (true, focusHwnd);
                 }

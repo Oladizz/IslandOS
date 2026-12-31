@@ -245,7 +245,8 @@ namespace IslandOS.UI
         // OS Callback Handles & Subscription State
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
         private bool _rawInputRegistered = false;
-        private bool _hardwareMonitorsDisposed = false;
+        private readonly HardwareMonitorLifecycleController _hardwareMonitorLifecycle = new HardwareMonitorLifecycleController();
+        private bool _hardwareMonitorsDisposed => _hardwareMonitorLifecycle.IsDisposed;
         private EventHandler<object> _batteryStatusChangedHandler;
         private EventHandler<object> _batteryChargeChangedHandler;
         private Windows.Networking.Connectivity.NetworkStatusChangedEventHandler _networkStatusChangedHandler;
@@ -254,7 +255,7 @@ namespace IslandOS.UI
         private readonly Dictionary<uint, SolidColorBrush> _brushCache = new Dictionary<uint, SolidColorBrush>();
         private readonly Dictionary<uint, LinearGradientBrush> _gradientBrushCache = new Dictionary<uint, LinearGradientBrush>();
         private readonly Dictionary<uint, LinearGradientBrush> _bevelBorderBrushCache = new Dictionary<uint, LinearGradientBrush>();
-        private bool _expandedTreeStyled = false;
+        private readonly DeferredExpandedStyleGate _expandedStyleGate = new DeferredExpandedStyleGate();
         private bool _deferredStartupStarted = false;
         private bool _mediaHistoryUiDirty = false;
         private bool _isCollectingSystemMetrics = false;
@@ -1610,17 +1611,11 @@ namespace IslandOS.UI
                 RecalculateTargetSize(immediate: true);
                 PlaceCanvasWindow();
 
-                // Global Hotkey: Win + Shift + I
-                RegisterHotKey(_hwnd, 1, 0x000C, 0x49);
-                // Recorder Global Hotkeys: Ctrl + Shift + R / P / M / N / C / A (MOD_CONTROL=0x0002 | MOD_SHIFT=0x0004 = 0x0006)
-                RegisterHotKey(_hwnd, 2, 0x0006, 0x52); // Ctrl+Shift+R: Start/Stop Recording
-                RegisterHotKey(_hwnd, 3, 0x0006, 0x50); // Ctrl+Shift+P: Pause/Resume
-                RegisterHotKey(_hwnd, 4, 0x0006, 0x4D); // Ctrl+Shift+M: Toggle Mic
-                RegisterHotKey(_hwnd, 5, 0x0006, 0x4E); // Ctrl+Shift+N: Toggle Noise Cancellation
-                RegisterHotKey(_hwnd, 6, 0x0006, 0x43); // Ctrl+Shift+C: Toggle Camera
-                RegisterHotKey(_hwnd, 7, 0x0006, 0x41); // Ctrl+Shift+A: Toggle System Audio
-                RegisterHotKey(_hwnd, 8, 0x0006, 0x20); // Ctrl+Shift+Space: TinyASR Voice Typing
-                RegisterHotKey(_hwnd, 9, 0x0006, 0x56); // Ctrl+Shift+V: Voice Assistant ("Siri" command)
+                // Global Hotkeys (Toggle Island, Recorder, Voice Typing, Voice Assistant)
+                foreach (var hk in GlobalHotkeyCatalog.All)
+                {
+                    RegisterHotKey(_hwnd, hk.Id, hk.Modifiers, hk.VirtualKey);
+                }
                 _subclassProc = new SubclassProc(WindowProc);
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
 
@@ -2213,11 +2208,11 @@ namespace IslandOS.UI
         {
             if (_isExpanded)
             {
-                double logicalW = 516;
+                double logicalW = IslandLayoutMath.GetExpandedTabLogicalWidth(_activeTab);
 
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
-                _targetRadius = 8;
+                _targetRadius = IslandLayoutMath.DefaultPillCornerRadiusDip;
             }
             else if (_isNotificationShowing)
             {
@@ -3017,14 +3012,13 @@ namespace IslandOS.UI
 
         private void EnsureExpandedTreeStyled()
         {
-            if (_expandedTreeStyled) return;
-            _expandedTreeStyled = true;
-            _tabPanelCoordinator.EnsureTopNavStyled(() => ApplyDepthAndNoiseToTree(TopNav));
+            _expandedStyleGate.EnsureStyled(() =>
+                _tabPanelCoordinator.EnsureTopNavStyled(() => ApplyDepthAndNoiseToTree(TopNav)));
         }
 
         private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
         {
-            if (_isRecordingActive)
+            if (!RecordingInteractionPolicy.CanExpandIsland(_isRecordingActive))
             {
                 HandleRecordingPillActivation(activationSource);
                 return;
@@ -3197,7 +3191,12 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _cursorOutsideStartTick = 0;
-            if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive && !_isRecordingActive)
+            if (RecordingInteractionPolicy.CanExpandOnHover(
+                    _expandOnClick,
+                    _isExpanded,
+                    _isDraggingWindow,
+                    _isOsdHudActive,
+                    _isRecordingActive))
             {
                 ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
             }
@@ -3509,10 +3508,11 @@ namespace IslandOS.UI
                 if (_isExiting) return;
                 _isExiting = true;
                 if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
-                await ShutdownDataGuardBeforeExitAsync();
-                CleanupHardwareMonitors();
-                await FlushAndDisposeShutdownResourcesAsync();
-                Application.Current.Exit();
+                await ShellLifecycleCoordinator.ExecuteAppExitSequenceAsync(
+                    shutdownDataGuardAsync: ShutdownDataGuardBeforeExitAsync,
+                    cleanupHardwareMonitors: CleanupHardwareMonitors,
+                    flushAndDisposeResourcesAsync: FlushAndDisposeShutdownResourcesAsync,
+                    exitApplication: () => Application.Current.Exit());
             });
         }
 
@@ -5351,8 +5351,7 @@ namespace IslandOS.UI
 
         private void CleanupHardwareMonitors()
         {
-            if (_hardwareMonitorsDisposed) return;
-            _hardwareMonitorsDisposed = true;
+            if (!_hardwareMonitorLifecycle.TryBeginDispose()) return;
 
             try { _systemMetricsTimer?.Stop(); } catch { }
             try { _mediaTimelineTimer?.Stop(); } catch { }
@@ -9094,7 +9093,10 @@ namespace IslandOS.UI
 
             if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
             {
-                bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;
+                bool generateCaptions = RecordingInteractionPolicy.ShouldGenerateCaptionsAfterStop(
+                    _recorderController.State.HadCaptionAudioThisSession,
+                    hasOutputFile: true,
+                    unexpectedNativeError: null);
                 if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(outputPath);
                 if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
                 if (RecordStatusText != null) RecordStatusText.Text = ok
@@ -10746,7 +10748,7 @@ namespace IslandOS.UI
                     return;
                 }
 
-                if (_isRecordingActive)
+                if (!RecordingInteractionPolicy.CanInstallUpdateNow(_isRecordingActive))
                 {
                     if (UpdateStatusText != null)
                     {
@@ -10759,32 +10761,31 @@ namespace IslandOS.UI
                 _isLaunchingUpdate = true;
                 if (InstallUpdateBtn != null) InstallUpdateBtn.IsEnabled = false;
 
-                try
-                {
-                    await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
-                }
-                catch { }
+                string launchErr = "";
+                bool launched = await ShellLifecycleCoordinator.ExecuteUpdateInstallSequenceAsync(
+                    flushJsonStoreAsync: () => _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3)),
+                    releaseSingleInstanceLock: Program.ReleaseSingleInstanceLock,
+                    tryLaunchPendingUpdate: () => _appUpdateService.TryLaunchPendingUpdateNow(out launchErr),
+                    shutdownAndExitAsync: async () =>
+                    {
+                        _isExiting = true;
+                        if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
+                        await ShellLifecycleCoordinator.ExecuteAppExitSequenceAsync(
+                            shutdownDataGuardAsync: ShutdownDataGuardBeforeExitAsync,
+                            cleanupHardwareMonitors: CleanupHardwareMonitors,
+                            flushAndDisposeResourcesAsync: FlushAndDisposeShutdownResourcesAsync,
+                            exitApplication: () => Application.Current.Exit());
+                    },
+                    reacquireSingleInstanceLock: () => Program.TryAcquireSingleInstanceLock());
 
-                Program.ReleaseSingleInstanceLock();
-
-                if (_appUpdateService.TryLaunchPendingUpdateNow(out string err))
-                {
-                    _isExiting = true;
-                    if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
-                    await ShutdownDataGuardBeforeExitAsync();
-                    CleanupHardwareMonitors();
-                    await FlushAndDisposeShutdownResourcesAsync();
-                    Application.Current.Exit();
-                }
-                else
+                if (!launched)
                 {
                     _isLaunchingUpdate = false;
-                    Program.TryAcquireSingleInstanceLock();
                     ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
                     if (InstallUpdateBtn != null) InstallUpdateBtn.IsEnabled = true;
-                    if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+                    if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(launchErr))
                     {
-                        UpdateStatusText.Text = err;
+                        UpdateStatusText.Text = launchErr;
                     }
                 }
             });
@@ -10896,11 +10897,12 @@ namespace IslandOS.UI
                 int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), monitor.Y, monitor.Y + Math.Max(1, monitor.Height) - 1);
 
                 Span<(byte R, byte G, byte B)> samples = stackalloc (byte R, byte G, byte B)[3];
-                Span<int> xs = stackalloc int[3] { centerX - spread, centerX, centerX + spread };
+                Span<int> xs = stackalloc int[3];
+                TopLineContrastDebouncePolicy.ComputeSampleXPositions(centerX, spread, monitor.X, monitor.Width, xs);
                 int sampleCount = 0;
                 for (int i = 0; i < xs.Length; i++)
                 {
-                    int sx = Math.Clamp(xs[i], monitor.X, monitor.X + Math.Max(1, monitor.Width) - 1);
+                    int sx = xs[i];
                     uint raw = GetPixel(hdc, sx, sampleY);
                     if (raw == 0xFFFFFFFF) continue;
                     byte r = (byte)(raw & 0xFF);
@@ -10929,19 +10931,24 @@ namespace IslandOS.UI
 
         private void TopLineContrastTimer_Tick(object sender, object e)
         {
-            _topLineContrastTimer?.Stop();
-            SampleTopLineBackdropContrast();
+            TopLineContrastDebouncePolicy.ExecuteOneShotTick(
+                () => _topLineContrastTimer?.Stop(),
+                SampleTopLineBackdropContrast);
         }
 
         private void ScheduleTopLineContrastRefresh()
         {
-            if (_hardwareMonitorsDisposed || _isHidden || !IsCollapsedTopLineActive() || _topLineContrastTimer == null)
+            if (_topLineContrastTimer == null)
             {
                 return;
             }
 
-            _topLineContrastTimer.Stop();
-            _topLineContrastTimer.Start();
+            TopLineContrastDebouncePolicy.ScheduleOneShotRefresh(
+                _hardwareMonitorsDisposed,
+                _isHidden,
+                IsCollapsedTopLineActive(),
+                () => _topLineContrastTimer.Stop(),
+                () => _topLineContrastTimer.Start());
         }
 
         private void OnTopLineWinEvent(
