@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\Accessibility\AccessibilityAnnouncementPolicy.cs" Link="AccessibilityAnnouncementPolicy.cs" />
+    <Compile Include="..\IslandOS.UI\AudioCommandQueue.cs" Link="AudioCommandQueue.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedContextRouter.cs" Link="CollapsedContextRouter.cs" />
     <Compile Include="..\IslandOS.UI\DeferredTabPanelCoordinator.cs" Link="DeferredTabPanelCoordinator.cs" />
