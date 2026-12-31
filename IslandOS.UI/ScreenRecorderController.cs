@@ -374,9 +374,12 @@ namespace IslandOS.UI
         // ====================================================================
         public static string GetUserCommandPipeName()
         {
-            string sid = OperatingSystem.IsWindows()
-                ? (WindowsIdentity.GetCurrent()?.User?.Value ?? Environment.UserName)
-                : Environment.UserName;
+            string sid = Environment.UserName;
+            if (OperatingSystem.IsWindows())
+            {
+                using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                sid = identity?.User?.Value ?? Environment.UserName;
+            }
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sid));
             return "IslandOS.RecorderCmd." + Convert.ToHexString(hash.AsSpan(0, 8));
         }

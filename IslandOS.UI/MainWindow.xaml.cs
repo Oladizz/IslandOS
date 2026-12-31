@@ -403,12 +403,14 @@ namespace IslandOS.UI
         private bool _mediaHistoryModifiedByUser = false;
         private bool _isExiting = false;
         private bool _isLaunchingUpdate = false;
+        private bool _shutdownResourcesDisposed = false;
 
         // Clipboard & Button Depth/Noise State
         private uint _lastClipboardSequenceNumber = 0;
         private bool _isSettingClipboardInternally = false;
         private bool _clipboardCaptureInFlight = false;
         private bool _clipboardCapturePending = false;
+        private bool _clipboardContentChangedSubscribed = false;
         private byte[] _tactileClickWav;
         private HashSet<int> _styledButtonHashes = new HashSet<int>();
 
@@ -2894,17 +2896,35 @@ namespace IslandOS.UI
             if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
             await ShutdownDataGuardBeforeExitAsync();
             CleanupHardwareMonitors();
-            try
-            {
-                await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
-            }
-            catch { }
+            await FlushAndDisposeShutdownResourcesAsync();
             Application.Current.Exit();
         }
 
         private void MainWindow_Closed(object sender, WindowEventArgs args)
         {
             CleanupHardwareMonitors();
+            FlushAndDisposeShutdownResources();
+        }
+
+        private async Task FlushAndDisposeShutdownResourcesAsync()
+        {
+            if (_shutdownResourcesDisposed) return;
+            _shutdownResourcesDisposed = true;
+
+            try
+            {
+                await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+            }
+            catch { }
+
+            DisposeShutdownResources();
+        }
+
+        private void FlushAndDisposeShutdownResources()
+        {
+            if (_shutdownResourcesDisposed) return;
+            _shutdownResourcesDisposed = true;
+
             try
             {
                 if (_shellVisual != null)
@@ -2923,6 +2943,15 @@ namespace IslandOS.UI
                 _jsonStore.FlushAll(TimeSpan.FromSeconds(3));
             }
             catch { }
+
+            DisposeShutdownResources();
+        }
+
+        private void DisposeShutdownResources()
+        {
+            try { _shelfThumbnailLoader?.Dispose(); } catch { }
+            try { TrayIcon?.Dispose(); } catch { }
+            try { _jsonStore?.Dispose(); } catch { }
         }
 
         // ====================================================================
@@ -4497,7 +4526,7 @@ namespace IslandOS.UI
 
         private void QuickAction_TaskMgr_Click(object sender, RoutedEventArgs e)
         {
-            try { Process.Start(new ProcessStartInfo("taskmgr.exe") { UseShellExecute = true }); } catch { }
+            ProcessLauncher.TryStartShell("taskmgr.exe");
         }
 
         private async void QuickAction_Sound_Click(object sender, RoutedEventArgs e)
@@ -4736,6 +4765,16 @@ namespace IslandOS.UI
                 {
                     Windows.System.Power.PowerManager.RemainingChargePercentChanged -= _batteryChargeChangedHandler;
                     _batteryChargeChangedHandler = null;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (_clipboardContentChangedSubscribed)
+                {
+                    Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged -= OnClipboardContentChanged;
+                    _clipboardContentChangedSubscribed = false;
                 }
             }
             catch { }
@@ -5496,24 +5535,19 @@ namespace IslandOS.UI
                 {
                     if (!string.IsNullOrWhiteSpace(searchQuery))
                     {
-                        try
-                        {
-                            string uri = "spotify:search:" + Uri.EscapeDataString(searchQuery);
-                            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
-                            launched = true;
-                        }
-                        catch { }
+                        string uri = "spotify:search:" + Uri.EscapeDataString(searchQuery);
+                        launched = ProcessLauncher.TryStartShell(uri);
                     }
                     else
                     {
                         string localSpotify = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Spotify", "Spotify.exe");
                         if (File.Exists(localSpotify))
                         {
-                            try { Process.Start(new ProcessStartInfo(localSpotify) { UseShellExecute = true }); launched = true; } catch { }
+                            launched = ProcessLauncher.TryStartShell(localSpotify);
                         }
                         if (!launched)
                         {
-                            try { Process.Start(new ProcessStartInfo("spotify:") { UseShellExecute = true }); launched = true; } catch { }
+                            launched = ProcessLauncher.TryStartShell("spotify:");
                         }
                     }
                 }
@@ -5522,15 +5556,15 @@ namespace IslandOS.UI
                     string url = !string.IsNullOrWhiteSpace(searchQuery)
                         ? "https://music.youtube.com/search?q=" + Uri.EscapeDataString(searchQuery)
                         : "https://music.youtube.com";
-                    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); launched = true; } catch { }
+                    launched = ProcessLauncher.TryStartShell(url);
                 }
                 else if (app == "Apple Music")
                 {
-                    try { Process.Start(new ProcessStartInfo("music:") { UseShellExecute = true }); launched = true; } catch { }
+                    launched = ProcessLauncher.TryStartShell("music:");
                 }
                 else if (app == "VLC")
                 {
-                    try { Process.Start(new ProcessStartInfo("vlc.exe") { UseShellExecute = true }); launched = true; } catch { }
+                    launched = ProcessLauncher.TryStartShell("vlc.exe");
                 }
 
                 // Wait for SMTC session to attach and automatically trigger playback
@@ -6586,11 +6620,17 @@ namespace IslandOS.UI
         private void SetupClipboardManager()
         {
             try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
-            Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += (s, e) =>
+            if (!_clipboardContentChangedSubscribed)
             {
-                try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
-                _ = CaptureCurrentClipboardAsync();
-            };
+                Windows.ApplicationModel.DataTransfer.Clipboard.ContentChanged += OnClipboardContentChanged;
+                _clipboardContentChangedSubscribed = true;
+            }
+        }
+
+        private void OnClipboardContentChanged(object sender, object e)
+        {
+            try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
+            _ = CaptureCurrentClipboardAsync();
         }
 
         private void UpsertClipboardItemOnUI(ClipboardItem incoming, string sourceApp)
@@ -8853,11 +8893,7 @@ namespace IslandOS.UI
 
         private void OpenMicPrivacySettings_Click(object sender, RoutedEventArgs e)
         {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = "ms-settings:privacy-microphone", UseShellExecute = true });
-            }
-            catch { }
+            ProcessLauncher.TryStartShell("ms-settings:privacy-microphone");
         }
 
         private async Task<string> ExecuteRecorderCommandAsync(string input)
@@ -9031,7 +9067,7 @@ namespace IslandOS.UI
             {
                 string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "IslandOS");
                 Directory.CreateDirectory(folder);
-                Process.Start(new ProcessStartInfo { FileName = folder, UseShellExecute = true });
+                ProcessLauncher.TryStartShell(folder);
             }
             catch { }
         }
@@ -9092,7 +9128,7 @@ namespace IslandOS.UI
             string path = _recorderController?.State.LastOutputPath;
             if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
             {
-                try { Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true }); } catch { }
+                ProcessLauncher.TryStartShell(path);
             }
         }
 
@@ -10039,15 +10075,7 @@ namespace IslandOS.UI
 
             if (status.Stage == UpdateStage.PortableNotifyOnly || status.Stage == UpdateStage.Failed)
             {
-                try
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = $"https://github.com/{AppUpdatePolicy.Owner}/{AppUpdatePolicy.Repo}/releases/latest",
-                        UseShellExecute = true
-                    });
-                }
-                catch { }
+                ProcessLauncher.TryStartShell($"https://github.com/{AppUpdatePolicy.Owner}/{AppUpdatePolicy.Repo}/releases/latest");
                 return;
             }
 
@@ -10078,6 +10106,7 @@ namespace IslandOS.UI
                 if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
                 await ShutdownDataGuardBeforeExitAsync();
                 CleanupHardwareMonitors();
+                await FlushAndDisposeShutdownResourcesAsync();
                 Application.Current.Exit();
             }
             else
@@ -11336,7 +11365,7 @@ namespace IslandOS.UI
                     {
                         string dir = ScreenshotPathHelper.GetDefaultScreenshotsDirectory();
                         Directory.CreateDirectory(dir);
-                        Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{dir}\"", UseShellExecute = true });
+                        ProcessLauncher.StartAndDispose(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{dir}\"", UseShellExecute = true });
                         reply = "Opened screenshots folder.";
                         break;
                     }
@@ -11455,7 +11484,7 @@ namespace IslandOS.UI
                     case VoiceIntentKind.OpenUrl:
                         if (VoiceIntentParser.TryNormalizeSafeHttpUrl(intent.Target, out string safeUrl))
                         {
-                            Process.Start(new ProcessStartInfo { FileName = safeUrl, UseShellExecute = true });
+                            ProcessLauncher.StartAndDispose(new ProcessStartInfo { FileName = safeUrl, UseShellExecute = true });
                             reply = $"Opened {safeUrl}";
                         }
                         else
@@ -11467,7 +11496,7 @@ namespace IslandOS.UI
                     case VoiceIntentKind.WebSearch:
                     {
                         string searchUrl = "https://www.google.com/search?q=" + Uri.EscapeDataString(intent.Target);
-                        Process.Start(new ProcessStartInfo { FileName = searchUrl, UseShellExecute = true });
+                        ProcessLauncher.StartAndDispose(new ProcessStartInfo { FileName = searchUrl, UseShellExecute = true });
                         reply = $"Searching Google for \"{intent.Target}\".";
                         break;
                     }
@@ -11476,7 +11505,7 @@ namespace IslandOS.UI
                         if (!string.IsNullOrWhiteSpace(intent.Target) &&
                             intent.Target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase))
                         {
-                            Process.Start(new ProcessStartInfo { FileName = intent.Target, UseShellExecute = true });
+                            ProcessLauncher.StartAndDispose(new ProcessStartInfo { FileName = intent.Target, UseShellExecute = true });
                             reply = $"Opened Windows Settings ({intent.Target}).";
                         }
                         else
