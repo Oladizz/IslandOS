@@ -266,6 +266,8 @@ namespace IslandOS.UI
         private bool _isLaunchingMusicApp = false;
         private string _mediaHistoryPath = "";
         private string _mediaArtDir = "";
+        private string _activeMediaArtPath = "";
+        private int _mediaArtPruneInFlight = 0;
         private readonly List<MediaHistoryItem> _mediaHistory = new List<MediaHistoryItem>();
 
         private IReadOnlyList<string> _cachedBluetoothDevices = Array.Empty<string>();
@@ -462,7 +464,7 @@ namespace IslandOS.UI
         private bool _clipboardCapturePending = false;
         private bool _clipboardContentChangedSubscribed = false;
         private byte[] _tactileClickWav;
-        private HashSet<int> _styledButtonHashes = new HashSet<int>();
+        private readonly WeakObjectTracker<Button> _styledButtons = new WeakObjectTracker<Button>();
 
         // Collections
         private readonly ShelfCollectionController<ShelfCardItem> _shelfController = new ShelfCollectionController<ShelfCardItem>(
@@ -1218,8 +1220,12 @@ namespace IslandOS.UI
             {
                 var listener = Windows.UI.Notifications.Management.UserNotificationListener.Current;
                 var notifs = await listener.GetNotificationsAsync(Windows.UI.Notifications.NotificationKinds.Toast);
+                if (notifs == null) return;
+
+                var activeIds = new HashSet<uint>(notifs.Count);
                 foreach (var n in notifs)
                 {
+                    activeIds.Add(n.Id);
                     if (_seenSystemNotificationIds.Add(n.Id))
                     {
                         string appName = "NOTIFICATION";
@@ -1250,6 +1256,8 @@ namespace IslandOS.UI
                         }
                     }
                 }
+
+                IdleMemoryHygiene.PruneDismissedNotificationIds(_seenSystemNotificationIds, activeIds);
             }
             catch { }
         }
@@ -3946,8 +3954,7 @@ namespace IslandOS.UI
         private void StyleButtonWithDepthAndNoise(Button btn)
         {
             if (btn == null || IslandStyling.GetSkipDepthStyling(btn) || btn == NotificationBannerActionButton) return;
-            int hash = btn.GetHashCode();
-            if (!_styledButtonHashes.Add(hash)) return;
+            if (!_styledButtons.TryMark(btn)) return;
 
             try
             {
@@ -4318,6 +4325,10 @@ namespace IslandOS.UI
             else if (tag == "Shelf")
             {
                 EnsureShelfHydrated();
+                if (_isExpanded)
+                {
+                    EnsureShelfThumbnailsLoaded();
+                }
             }
 
             SyncAudioWaveformState();
@@ -5366,6 +5377,8 @@ namespace IslandOS.UI
                     if (_lastCollapsedTick > 0 && (nowTick - _lastCollapsedTick) >= 25_000)
                     {
                         ReleaseHiddenClipboardThumbnails();
+                        ReleaseHiddenShelfThumbnails();
+                        ScheduleMediaArtPrune();
                         MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true);
                         _lastCollapsedTick = 0;
                     }
@@ -5752,12 +5765,16 @@ namespace IslandOS.UI
                                 Directory.CreateDirectory(_mediaArtDir);
                                 string safeHash = Math.Abs(trackKey.GetHashCode()).ToString("X8");
                                 cachedThumbPath = Path.Combine(_mediaArtDir, $"{safeHash}.img");
+                                _activeMediaArtPath = cachedThumbPath;
                                 if (!File.Exists(cachedThumbPath))
                                 {
                                     stream.Seek(0);
-                                    using var netStream = stream.AsStreamForRead();
-                                    using var fs = File.Create(cachedThumbPath);
-                                    await netStream.CopyToAsync(fs);
+                                    using (var netStream = stream.AsStreamForRead())
+                                    using (var fs = File.Create(cachedThumbPath))
+                                    {
+                                        await netStream.CopyToAsync(fs);
+                                    }
+                                    ScheduleMediaArtPrune(cachedThumbPath);
                                     if (updateVersion != _mediaUpdateVersion || session != _currentSession) return;
                                 }
                             }
@@ -5767,6 +5784,7 @@ namespace IslandOS.UI
                     else
                     {
                         _loadedArtTrackKey = "";
+                        _activeMediaArtPath = "";
                         AlbumArtImage.Source = null;
                         AutomationHelper.UpdateAlbumArt(AlbumArtImage, null, null);
                         CollapsedAlbumArtBrush.ImageSource = null;
@@ -5784,6 +5802,34 @@ namespace IslandOS.UI
                     {
                         UpdateCollapsedState();
                     }
+                }
+            });
+        }
+
+        private void ScheduleMediaArtPrune(string activeFilePath = null)
+        {
+            string artDir = _mediaArtDir;
+            if (string.IsNullOrWhiteSpace(artDir))
+            {
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _mediaArtPruneInFlight, 1) != 0)
+            {
+                return;
+            }
+
+            string protectedPath = string.IsNullOrWhiteSpace(activeFilePath) ? _activeMediaArtPath : activeFilePath;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    IdleMemoryHygiene.PruneMediaArtDirectory(artDir, protectedPath);
+                }
+                catch { }
+                finally
+                {
+                    Volatile.Write(ref _mediaArtPruneInFlight, 0);
                 }
             });
         }
@@ -8870,6 +8916,36 @@ namespace IslandOS.UI
             {
                 _shelfThumbnailLoader.CancelSlot(item);
                 item.Thumbnail = null;
+            }
+        }
+
+        private void ReleaseHiddenShelfThumbnails()
+        {
+            _shelfThumbnailLoader.CancelAll();
+            for (int i = 0; i < _shelfController.Items.Count; i++)
+            {
+                var item = _shelfController.Items[i];
+                if (item != null && !item.IsAddTile && item.Thumbnail != null)
+                {
+                    item.Thumbnail = null;
+                }
+            }
+            _shelfThumbnailLoader.ClearCache();
+        }
+
+        private void EnsureShelfThumbnailsLoaded()
+        {
+            if (_realizedShelfElements.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var item in _realizedShelfElements.Values.ToArray())
+            {
+                if (item != null && !item.IsAddTile && item.Thumbnail == null)
+                {
+                    _ = LoadCardThumbnailAsync(item);
+                }
             }
         }
 

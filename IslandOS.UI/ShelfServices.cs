@@ -362,7 +362,9 @@ namespace IslandOS.UI
                     Interlocked.Decrement(ref _inFlightCount);
                 }
 
-                if (bitmap != null)
+                if (bitmap != null &&
+                    !ct.IsCancellationRequested &&
+                    IsRequestCurrent(slotKey, generation, normalized))
                 {
                     _cache.Set(normalized, bitmap);
                 }
