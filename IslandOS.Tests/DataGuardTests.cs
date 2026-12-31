@@ -1180,6 +1180,131 @@ namespace IslandOS.Tests
         }
 
         [Fact]
+        public async Task Store_LoadAsync_HandlesMissingEmptyCorruptOversizedAndDeduplicates()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "islandos-dataguard-async-load-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string storePath = Path.Combine(tempDir, "dataguard.json");
+
+            try
+            {
+                using var jsonStore = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromMilliseconds(10));
+                var store = new DataGuardStore(storePath, jsonStore);
+
+                // Missing file falls back to empty settings.
+                DataGuardSettings missing = await store.LoadAsync();
+                Assert.NotNull(missing);
+                Assert.Empty(missing.AllowedApps);
+
+                // Empty file falls back to empty settings.
+                await File.WriteAllTextAsync(storePath, string.Empty);
+                DataGuardSettings empty = await store.LoadAsync();
+                Assert.NotNull(empty);
+                Assert.Empty(empty.AllowedApps);
+
+                // Corrupt JSON falls back to empty settings.
+                await File.WriteAllTextAsync(storePath, "{not valid json!!!");
+                DataGuardSettings corrupt = await store.LoadAsync();
+                Assert.NotNull(corrupt);
+                Assert.Empty(corrupt.AllowedApps);
+
+                // Oversized file (> 1 MiB) falls back to empty settings.
+                string oversizedPayload = "{\"AutoAllowEssentials\":true,\"AllowedApps\":[],\"Padding\":\""
+                    + new string('A', (1024 * 1024) + 128) + "\"}";
+                await File.WriteAllTextAsync(storePath, oversizedPayload);
+                DataGuardSettings oversized = await store.LoadAsync();
+                Assert.NotNull(oversized);
+                Assert.Empty(oversized.AllowedApps);
+
+                // Valid case-insensitive JSON with duplicate paths is loaded and deduplicated.
+                string validJson = @"{
+                    ""autoAllowEssentials"": true,
+                    ""allowedApps"": [
+                        { ""displayName"": ""Chrome"", ""executablePath"": ""C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"", ""isAllowed"": true, ""isUserAdded"": false },
+                        { ""displayName"": ""Chrome Dup"", ""executablePath"": ""c:/program files/google/chrome/application/CHROME.EXE"", ""isAllowed"": false, ""isUserAdded"": true }
+                    ]
+                }";
+                await File.WriteAllTextAsync(storePath, validJson);
+                DataGuardSettings loaded = await store.LoadAsync();
+                Assert.True(loaded.AutoAllowEssentials);
+                DataGuardSavedApp app = Assert.Single(loaded.AllowedApps);
+                Assert.Equal("Chrome", app.DisplayName);
+                Assert.True(app.IsAllowed);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task Store_ScheduleSave_CoalescesRapidBurstsAndIsolatesSnapshots()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "islandos-dataguard-async-save-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string storePath = Path.Combine(tempDir, "dataguard.json");
+
+            try
+            {
+                using var jsonStore = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromMilliseconds(120));
+                var store = new DataGuardStore(storePath, jsonStore);
+
+                var mutableSettings = new DataGuardSettings
+                {
+                    AutoAllowEssentials = true,
+                    AllowedApps = new List<DataGuardSavedApp>()
+                };
+
+                for (int i = 1; i <= 40; i++)
+                {
+                    mutableSettings.AllowedApps.Add(new DataGuardSavedApp
+                    {
+                        DisplayName = $"App {i}",
+                        ExecutablePath = $@"C:\Apps\app_{i}.exe",
+                        IsAllowed = (i % 2) == 0,
+                        IsUserAdded = true
+                    });
+                    store.ScheduleSave(mutableSettings);
+                }
+
+                // Mutate caller-owned list and items immediately after ScheduleSave to verify snapshot isolation.
+                mutableSettings.AutoAllowEssentials = false;
+                foreach (var app in mutableSettings.AllowedApps)
+                {
+                    app.IsAllowed = false;
+                    app.DisplayName = "MUTATED";
+                }
+                mutableSettings.AllowedApps.Clear();
+
+                await Task.Delay(350);
+                await jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+
+                Assert.True(
+                    jsonStore.CompletedWriteCount <= 2,
+                    $"Expected coalesced writes (<= 2), got {jsonStore.CompletedWriteCount}");
+
+                string rawJson = await File.ReadAllTextAsync(storePath);
+                Assert.Contains("\n", rawJson); // WriteIndented preserved
+
+                DataGuardSettings loaded = await store.LoadAsync();
+                Assert.True(loaded.AutoAllowEssentials);
+                Assert.Equal(40, loaded.AllowedApps.Count);
+                Assert.Equal("App 40", loaded.AllowedApps[39].DisplayName);
+                Assert.True(loaded.AllowedApps[39].IsAllowed);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
         public void Dispose_WhenGateIsContended_ReturnsImmediatelyWithoutBlockingOrThrowing()
         {
             var controller = new DataGuardController();
@@ -1214,6 +1339,137 @@ namespace IslandOS.Tests
             {
                 gate.Dispose();
             }
+        }
+
+        [Fact]
+        public async Task Store_ScheduleSave_PersistsOnShutdownFlush()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "islandos-dataguard-flush-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string storePath = Path.Combine(tempDir, "dataguard.json");
+
+            try
+            {
+                using var jsonStore = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromSeconds(30));
+                var store = new DataGuardStore(storePath, jsonStore);
+
+                var settings = new DataGuardSettings
+                {
+                    AutoAllowEssentials = true,
+                    AllowedApps = new List<DataGuardSavedApp>
+                    {
+                        new DataGuardSavedApp
+                        {
+                            DisplayName = "Firefox",
+                            ExecutablePath = @"C:\Program Files\Mozilla Firefox\firefox.exe",
+                            IsAllowed = true,
+                            IsUserAdded = false
+                        }
+                    }
+                };
+
+                store.ScheduleSave(settings);
+                await jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+
+                DataGuardSettings loadedAfterAsyncFlush = await store.LoadAsync();
+                Assert.Single(loadedAfterAsyncFlush.AllowedApps);
+                Assert.Equal("Firefox", loadedAfterAsyncFlush.AllowedApps[0].DisplayName);
+
+                settings.AllowedApps.Add(new DataGuardSavedApp
+                {
+                    DisplayName = "Code",
+                    ExecutablePath = @"C:\Program Files\Microsoft VS Code\Code.exe",
+                    IsAllowed = true,
+                    IsUserAdded = true
+                });
+
+                store.ScheduleSave(settings);
+                jsonStore.FlushAll(TimeSpan.FromSeconds(3));
+
+                DataGuardSettings loadedAfterSyncFlush = await store.LoadAsync();
+                Assert.Equal(2, loadedAfterSyncFlush.AllowedApps.Count);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task Store_ScheduleSave_CallerLatencyIsLowerThanSynchronousSave()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "islandos-dataguard-latency-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string syncPath = Path.Combine(tempDir, "sync.json");
+            string asyncPath = Path.Combine(tempDir, "async.json");
+
+            try
+            {
+                var settings = new DataGuardSettings
+                {
+                    AutoAllowEssentials = true,
+                    AllowedApps = Enumerable.Range(1, 50).Select(i => new DataGuardSavedApp
+                    {
+                        DisplayName = $"Application {i}",
+                        ExecutablePath = $@"C:\Program Files\Vendor{i}\App{i}\app{i}.exe",
+                        IsAllowed = true,
+                        IsUserAdded = i % 3 == 0
+                    }).ToList()
+                };
+
+                var syncStore = new DataGuardStore(syncPath);
+                using var jsonStore = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromMilliseconds(150));
+                var asyncStore = new DataGuardStore(asyncPath, jsonStore);
+
+                // Warm up serializer and filesystem cache.
+                syncStore.Save(settings);
+                asyncStore.ScheduleSave(settings);
+                await jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+
+                const int iterations = 25;
+                var syncSw = Stopwatch.StartNew();
+                for (int i = 0; i < iterations; i++)
+                {
+                    syncStore.Save(settings);
+                }
+                syncSw.Stop();
+
+                var asyncSw = Stopwatch.StartNew();
+                for (int i = 0; i < iterations; i++)
+                {
+                    asyncStore.ScheduleSave(settings);
+                }
+                asyncSw.Stop();
+
+                await jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+
+                Assert.True(
+                    asyncSw.Elapsed < syncSw.Elapsed,
+                    $"Expected ScheduleSave burst ({asyncSw.Elapsed.TotalMilliseconds:F2}ms) to be faster on caller thread than synchronous Save ({syncSw.Elapsed.TotalMilliseconds:F2}ms)");
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void MainWindow_DataGuardPersistenceRoutesThroughAsyncJsonStore()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.Contains("new DataGuardStore(storePath, _jsonStore)", mainWindowCs);
+            Assert.Contains("LoadDataGuardSettingsAsync()", mainWindowCs);
+            Assert.Contains("_dataGuardSettingsModifiedByUser", mainWindowCs);
+            Assert.Contains("_dataGuardStore.ScheduleSave(_dataGuardSettings)", mainWindowCs);
+            Assert.DoesNotContain("_dataGuardStore.Save(", mainWindowCs);
         }
 
         [Fact]
@@ -1488,6 +1744,210 @@ namespace IslandOS.Tests
 
             Assert.Throws<ArgumentException>(() => DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("127.0.0.1", 8));
             Assert.Throws<ArgumentOutOfRangeException>(() => DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("fe80::", 129));
+        }
+
+        [Fact]
+        public void BuildAppList_CachesDirectoryScans_EnumeratesEachUniqueSafeDirectoryOnce()
+        {
+            const string suiteADir = @"C:\Apps\SuiteA";
+            const string suiteBDir = @"D:\Tools\SuiteB";
+            const string protectedDir = @"C:\Windows\System32";
+
+            string[] suiteAFiles =
+            {
+                $@"{suiteADir}\app1.exe",
+                $@"{suiteADir}\app2.exe",
+                $@"{suiteADir}\app3.exe",
+                $@"{suiteADir}\helper.exe",
+                $@"{suiteADir}\uninstall.exe"
+            };
+            string[] suiteBFiles =
+            {
+                $@"{suiteBDir}\tool1.exe",
+                $@"{suiteBDir}\tool2.exe",
+                $@"{suiteBDir}\updater.exe"
+            };
+
+            var savedApps = new List<DataGuardSavedApp>
+            {
+                new DataGuardSavedApp { DisplayName = "App One", ExecutablePath = $@"{suiteADir}\app1.exe", IsAllowed = true, IsUserAdded = true },
+                new DataGuardSavedApp { DisplayName = "Tool One", ExecutablePath = $@"{suiteBDir}\tool1.exe", IsAllowed = true, IsUserAdded = true }
+            };
+
+            var runningProcesses = new List<RunningAppProcessInfo>
+            {
+                new RunningAppProcessInfo { ProcessId = 100, ProcessName = "app1", ExecutablePath = $@"{suiteADir}\app1.exe", FileDescription = "App One" },
+                new RunningAppProcessInfo { ProcessId = 101, ProcessName = "app2", ExecutablePath = $@"{suiteADir}\app2.exe", FileDescription = "App Two" },
+                new RunningAppProcessInfo { ProcessId = 102, ProcessName = "app3", ExecutablePath = $@"{suiteADir}\app3.exe", FileDescription = "App Three" },
+                new RunningAppProcessInfo { ProcessId = 200, ProcessName = "tool1", ExecutablePath = $@"{suiteBDir}\tool1.exe", FileDescription = "Tool One" },
+                new RunningAppProcessInfo { ProcessId = 201, ProcessName = "tool2", ExecutablePath = $@"{suiteBDir}\tool2.exe", FileDescription = "Tool Two" },
+                new RunningAppProcessInfo { ProcessId = 300, ProcessName = "curl", ExecutablePath = $@"{protectedDir}\curl.exe", FileDescription = "curl" }
+            };
+
+            var enumerationCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            IEnumerable<string> Enumerate(string dir)
+            {
+                enumerationCounts[dir] = enumerationCounts.TryGetValue(dir, out int count) ? count + 1 : 1;
+                if (string.Equals(dir, suiteADir, StringComparison.OrdinalIgnoreCase)) return suiteAFiles;
+                if (string.Equals(dir, suiteBDir, StringComparison.OrdinalIgnoreCase)) return suiteBFiles;
+                return Array.Empty<string>();
+            }
+
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(savedApps, runningProcesses, Enumerate);
+
+            Assert.Equal(6, entries.Count);
+            Assert.Equal(2, enumerationCounts.Count);
+            Assert.Equal(1, enumerationCounts[suiteADir]);
+            Assert.Equal(1, enumerationCounts[suiteBDir]);
+            Assert.False(enumerationCounts.ContainsKey(protectedDir));
+
+            foreach (DataGuardAppEntry entry in entries)
+            {
+                List<string> expectedBundle = DataGuardAppResolver.ExpandExecutableBundle(
+                    entry.ExecutablePath,
+                    checkFileSystem: false,
+                    enumerateExeFiles: dir =>
+                        string.Equals(dir, suiteADir, StringComparison.OrdinalIgnoreCase) ? suiteAFiles :
+                        string.Equals(dir, suiteBDir, StringComparison.OrdinalIgnoreCase) ? suiteBFiles :
+                        Array.Empty<string>());
+
+                Assert.Equal(expectedBundle, entry.ResolvedExecutablePaths);
+                Assert.Equal(Math.Max(0, expectedBundle.Count - 1), entry.HelperCount);
+            }
+        }
+
+        [Fact]
+        public async Task RefreshAppsAsync_MatchesRefreshApps_AndHonorsCancellation()
+        {
+            using var controller = new DataGuardController();
+            var savedApps = new List<DataGuardSavedApp>
+            {
+                new DataGuardSavedApp
+                {
+                    DisplayName = "Alpha",
+                    ExecutablePath = @"D:\Apps\Alpha\alpha.exe",
+                    IsAllowed = true,
+                    IsUserAdded = true
+                },
+                new DataGuardSavedApp
+                {
+                    DisplayName = "Beta",
+                    ExecutablePath = @"D:\Apps\Beta\beta.exe",
+                    IsAllowed = false,
+                    IsUserAdded = false
+                }
+            };
+
+            List<DataGuardAppEntry> syncResult = controller.RefreshApps(savedApps);
+            List<DataGuardAppEntry> asyncResult = await controller.RefreshAppsAsync(savedApps);
+
+            Assert.Equal(syncResult.Count, asyncResult.Count);
+            for (int i = 0; i < syncResult.Count; i++)
+            {
+                Assert.Equal(syncResult[i].Id, asyncResult[i].Id);
+                Assert.Equal(syncResult[i].DisplayName, asyncResult[i].DisplayName);
+                Assert.Equal(syncResult[i].ExecutablePath, asyncResult[i].ExecutablePath);
+                Assert.Equal(syncResult[i].IsAllowed, asyncResult[i].IsAllowed);
+                Assert.Equal(syncResult[i].IsUserAdded, asyncResult[i].IsUserAdded);
+                Assert.Equal(syncResult[i].HelperCount, asyncResult[i].HelperCount);
+                Assert.Equal(syncResult[i].ResolvedExecutablePaths, asyncResult[i].ResolvedExecutablePaths);
+            }
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => controller.RefreshAppsAsync(savedApps, cts.Token));
+        }
+
+        [Fact]
+        public void BuildAppList_200ProcessFixture_DeduplicatesDirectoryScansAndSpeedsUpResolution()
+        {
+            const int directoryCount = 5;
+            const int appsPerDirectory = 4;
+            const int instancesPerApp = 8; // 5 * 4 * 8 = 160 app processes + 40 noise = 200 processes
+
+            var directoryFiles = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            var runningProcesses = new List<RunningAppProcessInfo>(200);
+            int pid = 1000;
+
+            for (int d = 0; d < directoryCount; d++)
+            {
+                string dir = $@"C:\Apps\SharedSuite{d}";
+                var files = new List<string>();
+                for (int a = 0; a < appsPerDirectory; a++)
+                {
+                    string exe = $@"{dir}\app_{a}.exe";
+                    files.Add(exe);
+                    for (int inst = 0; inst < instancesPerApp; inst++)
+                    {
+                        runningProcesses.Add(new RunningAppProcessInfo
+                        {
+                            ProcessId = pid++,
+                            ProcessName = $"app_{a}",
+                            ExecutablePath = exe,
+                            FileDescription = $"Suite {d} App {a}"
+                        });
+                    }
+                }
+                files.Add($@"{dir}\helper_common.exe");
+                files.Add($@"{dir}\uninstall.exe");
+                directoryFiles[dir] = files.ToArray();
+            }
+
+            string[] noiseNames = { "svchost", "conhost", "UsoClient", "TiWorker" };
+            for (int n = 0; n < 40; n++)
+            {
+                string name = noiseNames[n % noiseNames.Length];
+                runningProcesses.Add(new RunningAppProcessInfo
+                {
+                    ProcessId = pid++,
+                    ProcessName = name,
+                    ExecutablePath = $@"C:\Windows\System32\{name}.exe",
+                    FileDescription = name
+                });
+            }
+
+            Assert.Equal(200, runningProcesses.Count);
+
+            // Simulate realistic directory scan cost so wall-time speedup is measurable and deterministic.
+            static void SimulateDirectoryIo() => Thread.SpinWait(15_000);
+
+            int cachedEnumerations = 0;
+            var cachedWatch = System.Diagnostics.Stopwatch.StartNew();
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(
+                savedApps: null,
+                runningProcesses: runningProcesses,
+                enumerateExeFiles: dir =>
+                {
+                    Interlocked.Increment(ref cachedEnumerations);
+                    SimulateDirectoryIo();
+                    return directoryFiles.TryGetValue(dir, out string[] files) ? files : Array.Empty<string>();
+                });
+            cachedWatch.Stop();
+
+            int uncachedEnumerations = 0;
+            var uncachedWatch = System.Diagnostics.Stopwatch.StartNew();
+            foreach (DataGuardAppEntry entry in entries)
+            {
+                _ = DataGuardAppResolver.ExpandExecutableBundle(
+                    entry.ExecutablePath,
+                    checkFileSystem: false,
+                    enumerateExeFiles: dir =>
+                    {
+                        Interlocked.Increment(ref uncachedEnumerations);
+                        SimulateDirectoryIo();
+                        return directoryFiles.TryGetValue(dir, out string[] files) ? files : Array.Empty<string>();
+                    });
+            }
+            uncachedWatch.Stop();
+
+            Assert.Equal(directoryCount * appsPerDirectory, entries.Count);
+            Assert.Equal(directoryCount, cachedEnumerations);
+            Assert.Equal(directoryCount * appsPerDirectory, uncachedEnumerations);
+            Assert.True(cachedEnumerations < uncachedEnumerations);
+            Assert.True(
+                cachedWatch.ElapsedTicks < uncachedWatch.ElapsedTicks,
+                $"Expected cached BuildAppList ({cachedWatch.Elapsed.TotalMilliseconds:F2} ms, {cachedEnumerations} scans) to be faster than uncached expansion ({uncachedWatch.Elapsed.TotalMilliseconds:F2} ms, {uncachedEnumerations} scans).");
         }
     }
 }
