@@ -1,17 +1,17 @@
 use std::ffi::{c_char, CStr};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::core::{PCWSTR, Result as WinResult};
 use windows::Win32::Foundation::{E_INVALIDARG, E_POINTER, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBRUSH, HDC,
-    SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, CreatedHDC, DeleteDC, DeleteObject, GetDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
+    HBITMAP, HBRUSH, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
@@ -24,12 +24,12 @@ use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC,
     MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown,
-    MFStartup, MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
-    MFSTARTUP_NOSOCKET, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION,
+    MFStartup, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_RGB32,
+    MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
@@ -55,6 +55,7 @@ use crate::recorder_dsp::{
     select_capture_action, AudioDenoiser, MicSampleFormat, RecorderDiagnostics, RecordingClock,
     WindowCaptureAction, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
+use crate::recorder_lifecycle::StagingFileGuard;
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
@@ -99,8 +100,8 @@ fn clear_diagnostics() {
     clear_last_error();
 }
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    Path::new(s).as_os_str().encode_wide().chain(Some(0)).collect()
+fn to_wide_null_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 fn create_com_guard() -> bool {
@@ -111,14 +112,135 @@ pub(crate) fn create_com_guard_pub() -> bool {
     create_com_guard()
 }
 
+/// RAII guard for COM initialization on a worker thread.
+struct ComGuard {
+    initialized: bool,
+}
+
+impl ComGuard {
+    fn new() -> Self {
+        Self {
+            initialized: create_com_guard(),
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// RAII guard for Windows Media Foundation startup/shutdown.
+struct MediaFoundationGuard;
+
+impl MediaFoundationGuard {
+    fn new() -> Result<Self, String> {
+        let ok = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() };
+        if ok {
+            Ok(Self)
+        } else {
+            Err("Failed to initialize Windows Media Foundation.".to_string())
+        }
+    }
+}
+
+impl Drop for MediaFoundationGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+        }
+    }
+}
+
+/// RAII guard owning desktop DC, compatible memory DC, and bottom-up RGB32 DIB section.
+/// Partial allocation failures and panics cleanly release all acquired GDI handles in reverse order.
+struct GdiCaptureSurface {
+    screen_dc: HDC,
+    mem_dc: CreatedHDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits_ptr: *mut core::ffi::c_void,
+}
+
+impl GdiCaptureSurface {
+    unsafe fn new(width: u32, height: u32) -> Result<Self, String> {
+        let mut surface = Self {
+            screen_dc: HDC::default(),
+            mem_dc: CreatedHDC::default(),
+            dib: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            bits_ptr: std::ptr::null_mut(),
+        };
+
+        let screen_dc = GetDC(HWND(0));
+        if screen_dc.is_invalid() {
+            return Err("Failed to acquire desktop graphics context.".to_string());
+        }
+        surface.screen_dc = screen_dc;
+
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_invalid() {
+            return Err("Failed to create compatible capture graphics context.".to_string());
+        }
+        surface.mem_dc = mem_dc;
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: height as i32, // Positive height = bottom-up DIB matching MFVideoFormat_RGB32
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0 as u32,
+                biSizeImage: width.saturating_mul(height).saturating_mul(4),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE(0), 0)
+            .map_err(|e| format!("Failed to allocate capture bitmap: {e}"))?;
+        if dib.is_invalid() || bits_ptr.is_null() {
+            return Err("Failed to allocate capture bitmap: null DIB buffer.".to_string());
+        }
+        surface.dib = dib;
+        surface.bits_ptr = bits_ptr;
+        surface.old_obj = SelectObject(mem_dc, dib);
+
+        Ok(surface)
+    }
+}
+
+impl Drop for GdiCaptureSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_invalid() && !self.old_obj.is_invalid() {
+                let _ = SelectObject(self.mem_dc, self.old_obj);
+            }
+            if !self.dib.is_invalid() {
+                let _ = DeleteObject(self.dib);
+            }
+            if !self.mem_dc.is_invalid() {
+                let _ = DeleteDC(self.mem_dc);
+            }
+            if !self.screen_dc.is_invalid() {
+                let _ = ReleaseDC(HWND(0), self.screen_dc);
+            }
+        }
+    }
+}
+
 fn spawn_system_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
         catch_unwind_ffi((), Some(set_last_warning_str), || {
-            let com_ok = create_com_guard();
+            let _com_guard = ComGuard::new();
             let _ = run_system_audio_loop(&shared);
-            if com_ok {
-                unsafe { CoUninitialize(); }
-            }
         });
     })
 }
@@ -436,16 +558,13 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
 fn spawn_mic_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
         catch_unwind_ffi((), Some(set_last_warning_str), || {
-            let com_ok = create_com_guard();
+            let _com_guard = ComGuard::new();
             if let Err(err) = run_mic_audio_loop(&shared) {
                 if shared.mic_enabled.load(Ordering::Acquire) {
                     set_last_warning(format!("Mic warning: {err}"));
                 }
             }
             reset_live_mic_level();
-            if com_ok {
-                unsafe { CoUninitialize(); }
-            }
         });
     })
 }
@@ -674,7 +793,7 @@ fn draw_cursor_on_dc(mem_dc: HDC, origin_x: i32, origin_y: i32) {
 }
 
 fn create_sink_writer(
-    output_path: &str,
+    output_path: &Path,
     width: u32,
     height: u32,
     fps: u32,
@@ -682,13 +801,13 @@ fn create_sink_writer(
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attrs, 2)?;
-        if let Some(ref a) = attrs {
-            let _ = a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        }
+        let attrs = attrs.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
 
-        let wide_path = to_wide_null(output_path);
+        let wide_path = to_wide_null_path(output_path);
         let sink_writer =
-            MFCreateSinkWriterFromURL(PCWSTR(wide_path.as_ptr()), None, attrs.as_ref())?;
+            MFCreateSinkWriterFromURL(PCWSTR(wide_path.as_ptr()), None, Some(&attrs))?;
 
         // 1. Video output type (H.264)
         let video_out: IMFMediaType = MFCreateMediaType()?;
@@ -823,62 +942,32 @@ fn run_recording_session(
     ready_tx: mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     let mut ready_tx = Some(ready_tx);
-    let com_ok = create_com_guard();
-    let mf_ok = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() };
-    if !mf_ok {
-        let err = "Failed to initialize Windows Media Foundation.".to_string();
-        if let Some(tx) = ready_tx.take() {
-            let _ = tx.send(Err(err.clone()));
-        }
-        shared.is_recording.store(false, Ordering::Release);
-        if com_ok {
-            unsafe { CoUninitialize(); }
-        }
-        return Err(err);
-    }
+
+    // Drop order (reverse of declaration):
+    // 1. AudioThreadsGuard -> signals stop and joins sys/mic threads
+    // 2. GdiCaptureSurface -> restores old object, deletes DIB & mem_dc, releases screen_dc
+    // 3. IMFSinkWriter     -> closes the open handle on the .mp4.tmp staging file
+    // 4. StagingFileGuard  -> deletes .mp4.tmp if not committed via rename after Finalize()
+    // 5. MediaFoundationGuard -> MFShutdown()
+    // 6. ComGuard          -> CoUninitialize()
+    // 7. RecordingFlagGuard -> resets shared.is_recording = false
+    let _recording_flag_guard = RecordingFlagGuard::new(Arc::clone(&shared.is_recording));
+    let _com_guard = ComGuard::new();
 
     let result = (|| -> Result<(), String> {
+        let _mf_guard = MediaFoundationGuard::new()?;
+        let staging_guard = StagingFileGuard::new(PathBuf::from(&output_path));
+
         let target_hwnd = HWND(target_hwnd_raw);
         let (width, height) = determine_capture_size(target_hwnd);
         let (sink_writer, video_stream, audio_stream) =
-            create_sink_writer(&output_path, width, height, fps)
+            create_sink_writer(staging_guard.staging_path(), width, height, fps)
                 .map_err(|e| format!("Failed to create MP4 writer: {e}"))?;
 
         unsafe {
-            let screen_dc = GetDC(HWND(0));
-            if screen_dc.is_invalid() {
-                return Err("Failed to acquire desktop graphics context.".to_string());
-            }
-
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            if mem_dc.is_invalid() {
-                let _ = ReleaseDC(HWND(0), screen_dc);
-                return Err("Failed to create compatible capture graphics context.".to_string());
-            }
-
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width as i32,
-                    biHeight: height as i32, // Positive height = bottom-up DIB matching MFVideoFormat_RGB32
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0 as u32,
-                    biSizeImage: width * height * 4,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-
-            let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-            let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE(0), 0)
-                .map_err(|e| {
-                    let _ = DeleteDC(mem_dc);
-                    let _ = ReleaseDC(HWND(0), screen_dc);
-                    format!("Failed to allocate capture bitmap: {e}")
-                })?;
-
-            let old_obj = SelectObject(mem_dc, dib);
+            // Allocate all GDI resources BEFORE spawning audio capture threads so
+            // allocation failures never spawn or leak background threads.
+            let gdi_surface = GdiCaptureSurface::new(width, height)?;
 
             // Startup readiness achieved: Media Foundation, SinkWriter, and DIBSection all succeeded.
             if let Some(tx) = ready_tx.take() {
@@ -936,7 +1025,7 @@ fn run_recording_session(
                         origin_y = rc.top;
                         if PrintWindow(
                             target_hwnd,
-                            mem_dc,
+                            gdi_surface.mem_dc,
                             PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT_FLAG),
                         )
                         .as_bool()
@@ -944,12 +1033,12 @@ fn run_recording_session(
                             window_captured = true;
                         } else {
                             window_captured = BitBlt(
-                                mem_dc,
+                                gdi_surface.mem_dc,
                                 0,
                                 0,
                                 width as i32,
                                 height as i32,
-                                screen_dc,
+                                gdi_surface.screen_dc,
                                 rc.left,
                                 rc.top,
                                 SRCCOPY | CAPTUREBLT,
@@ -966,29 +1055,33 @@ fn run_recording_session(
                 ) {
                     WindowCaptureAction::CapturePrimaryDesktop => {
                         let _ = BitBlt(
-                            mem_dc,
+                            gdi_surface.mem_dc,
                             0,
                             0,
                             width as i32,
                             height as i32,
-                            screen_dc,
+                            gdi_surface.screen_dc,
                             0,
                             0,
                             SRCCOPY | CAPTUREBLT,
                         );
-                        draw_cursor_on_dc(HDC(mem_dc.0), 0, 0);
+                        draw_cursor_on_dc(HDC(gdi_surface.mem_dc.0), 0, 0);
                     }
                     WindowCaptureAction::UseCapturedWindowFrame => {
                         has_previous_window_frame = true;
-                        draw_cursor_on_dc(HDC(mem_dc.0), origin_x, origin_y);
+                        draw_cursor_on_dc(HDC(gdi_surface.mem_dc.0), origin_x, origin_y);
                     }
                     WindowCaptureAction::ReusePreviousFrame => {
                         // Reuse the last captured target window frame in mem_dc without
                         // falling back to desktop or drawing a cursor overlay.
                     }
                     WindowCaptureAction::EmitBlankBlackFrame => {
-                        if !bits_ptr.is_null() {
-                            std::ptr::write_bytes(bits_ptr as *mut u8, 0, frame_byte_len);
+                        if !gdi_surface.bits_ptr.is_null() {
+                            std::ptr::write_bytes(
+                                gdi_surface.bits_ptr as *mut u8,
+                                0,
+                                frame_byte_len,
+                            );
                         }
                     }
                 }
@@ -1000,29 +1093,21 @@ fn run_recording_session(
                     .checked_mul(height as usize)
                     .and_then(|n| n.checked_mul(4))
                 else {
-                    set_last_error("Capture frame byte size overflow.");
-                    break;
+                    return Err("Capture frame byte size overflow.".to_string());
                 };
-                let pixel_bytes = match slice_from_raw_parts_checked(
-                    bits_ptr as *const u8,
+                let pixel_bytes = slice_from_raw_parts_checked(
+                    gdi_surface.bits_ptr as *const u8,
                     pixel_byte_len,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        set_last_error(format!("Invalid capture bitmap buffer: {e}"));
-                        break;
-                    }
-                };
-                if let Err(e) = write_video_frame(
+                )
+                .map_err(|e| format!("Invalid capture bitmap buffer: {e}"))?;
+                write_video_frame(
                     &sink_writer,
                     video_stream,
                     pixel_bytes,
                     video_pts,
                     frame_dur_100ns,
-                ) {
-                    set_last_error(format!("Video encode error: {e}"));
-                    break;
-                }
+                )
+                .map_err(|e| format!("Video encode error: {e}"))?;
                 shared
                     .elapsed_ms
                     .store(active_elapsed_ms, Ordering::Release);
@@ -1070,24 +1155,18 @@ fn run_recording_session(
                 let (audio_pts, audio_dur_100ns) =
                     clock.next_audio_sample_timing(audio_frames_to_write, RECORDER_SAMPLE_RATE);
 
-                if let Err(e) = write_audio_frame(
+                write_audio_frame(
                     &sink_writer,
                     audio_stream,
                     &mixed_buf,
                     audio_pts,
                     audio_dur_100ns,
-                ) {
-                    set_last_error(format!("Audio encode error: {e}"));
-                    break;
-                }
+                )
+                .map_err(|e| format!("Audio encode error: {e}"))?;
             }
 
-            let _ = SelectObject(mem_dc, old_obj);
-            let _ = DeleteObject(dib);
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(HWND(0), screen_dc);
-
             audio_workers.stop_and_join();
+            drop(gdi_surface);
         }
 
         unsafe {
@@ -1095,21 +1174,15 @@ fn run_recording_session(
                 .Finalize()
                 .map_err(|e| format!("Failed to finalize MP4 file: {e}"))?;
         }
+        // Drop the sink writer before renaming so Windows releases the file handle on `.mp4.tmp`.
+        drop(sink_writer);
+        staging_guard.commit()?;
         Ok(())
     })();
 
     if let Err(ref err) = result {
         if let Some(tx) = ready_tx.take() {
             let _ = tx.send(Err(err.clone()));
-        }
-    }
-
-    shared.is_recording.store(false, Ordering::Release);
-
-    unsafe {
-        let _ = MFShutdown();
-        if com_ok {
-            CoUninitialize();
         }
     }
 
@@ -1147,7 +1220,6 @@ pub extern "C" fn islandos_recorder_start(
         };
 
         let safe_fps = fps.clamp(15, 60);
-        clear_diagnostics();
         match RECORDER_MANAGER.start_session(
             mic_enabled != 0,
             sys_audio_enabled != 0,
@@ -1309,7 +1381,7 @@ pub extern "C" fn islandos_recorder_test_mic(
         reset_live_mic_level();
 
         let result = (|| -> Result<(), String> {
-            let com_ok = create_com_guard();
+            let _com_guard = ComGuard::new();
             let capture_res = unsafe {
                 let mic = open_default_mic_capture()?;
                 let mut denoiser = AudioDenoiser::new();
@@ -1411,11 +1483,6 @@ pub extern "C" fn islandos_recorder_test_mic(
             };
 
             reset_live_mic_level();
-            if com_ok {
-                unsafe {
-                    CoUninitialize();
-                }
-            }
 
             let samples = capture_res?;
             let wav_bytes =

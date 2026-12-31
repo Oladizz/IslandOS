@@ -195,6 +195,8 @@ namespace IslandOS.UI
         private readonly Func<int> _nativeStop;
         private readonly Func<string> _nativeGetLastError;
         private readonly TimeSpan _stopTimeout;
+        private readonly object _shutdownStopLock = new object();
+        private Task _shutdownStopTask;
         private CancellationTokenSource _pipeCts;
         private NamedPipeServerStream _pipeServer;
         private Task<(bool Ok, string OutputPath, string Error)> _inFlightStopTask;
@@ -634,6 +636,54 @@ namespace IslandOS.UI
             }
         }
 
+        /// <summary>
+        /// Requests a best-effort stop and MP4 finalization bounded by <paramref name="timeout"/>,
+        /// safe to invoke from Windows shutdown (<c>WM_QUERYENDSESSION</c>), <c>ProcessExit</c>,
+        /// and unhandled-exception handlers without hanging indefinitely or deadlocking on re-entry.
+        /// </summary>
+        public bool TryStopRecordingWithTimeout(TimeSpan timeout)
+        {
+            if (!State.IsRecording)
+            {
+                return true;
+            }
+
+            Task stopTask;
+            lock (_shutdownStopLock)
+            {
+                if (!State.IsRecording)
+                {
+                    return true;
+                }
+
+                if (_shutdownStopTask == null || _shutdownStopTask.IsCompleted)
+                {
+                    _shutdownStopTask = Task.Run(() =>
+                    {
+                        try
+                        {
+                            StopRecording();
+                        }
+                        catch
+                        {
+                            // Best-effort shutdown stop must never throw.
+                        }
+                    });
+                }
+
+                stopTask = _shutdownStopTask;
+            }
+
+            try
+            {
+                return stopTask.Wait(timeout);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public void SetPaused(bool paused)
         {
             lock (_lock)
@@ -1026,10 +1076,7 @@ namespace IslandOS.UI
             bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
             if (shouldStopRecording)
             {
-                Task stopTask = StopRecordingAsync();
-                _ = stopTask.ContinueWith(
-                    static t => _ = t.Exception,
-                    TaskContinuationOptions.OnlyOnFaulted);
+                TryStopRecordingWithTimeout(TimeSpan.FromSeconds(4));
             }
         }
     }

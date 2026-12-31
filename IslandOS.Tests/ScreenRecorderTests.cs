@@ -794,6 +794,55 @@ namespace IslandOS.Tests
             Assert.True(
                 sw.ElapsedMilliseconds < 100,
                 $"Expected synchronous Dispose to return immediately, blocked for {sw.ElapsedMilliseconds} ms.");
+        [Fact]
+        public void TryStopRecordingWithTimeout_WhenNotRecording_ReturnsTrueImmediately()
+        {
+            using var controller = new ScreenRecorderController();
+            Assert.False(controller.State.IsRecording);
+            Assert.True(controller.TryStopRecordingWithTimeout(TimeSpan.FromMilliseconds(50)));
+        }
+
+        [Fact]
+        public void ShutdownHooksAndStopGating_AreWiredInMainWindowAppAndRecorderCore()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string appCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "App.xaml.cs"));
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            string recorderRs = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "src", "recorder.rs"));
+
+            // WindowProc handles WM_QUERYENDSESSION with a bounded recording stop
+            Assert.Contains("private const uint WM_QUERYENDSESSION = 0x0011;", mainWindowCs);
+            Assert.Contains("else if (uMsg == WM_QUERYENDSESSION)", mainWindowCs);
+            Assert.Contains("StopActiveRecordingForShutdown(TimeSpan.FromSeconds(4));", mainWindowCs);
+
+            // App registers ProcessExit and invokes StopActiveRecordingForShutdown on exit & crash
+            Assert.Contains("AppDomain.CurrentDomain.ProcessExit += CurrentDomain_ProcessExit;", appCs);
+            Assert.Contains("s_mainWindow?.StopActiveRecordingForShutdown(", appCs);
+            Assert.Contains("TryStopRecordingWithTimeout(", controllerCs);
+
+            // StopScreenRecording gates RECORDING SAVED, RecordLastFileCard, and captions strictly on ok && File.Exists(outputPath)
+            Assert.Contains("if (ok && !string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))", mainWindowCs);
+            Assert.DoesNotContain("Saved with warning:", mainWindowCs);
+
+            // Rust core uses explicit MPEG-4 container attributes, atomic staging, and RAII guards with GDI allocated before audio threads
+            Assert.Contains("MF_TRANSCODE_CONTAINERTYPE", recorderRs);
+            Assert.Contains("MFTranscodeContainerType_MPEG4", recorderRs);
+            Assert.Contains("RecordingFlagGuard::new(", recorderRs);
+            Assert.Contains("ComGuard::new()", recorderRs);
+            Assert.Contains("MediaFoundationGuard::new()", recorderRs);
+            Assert.Contains("StagingFileGuard::new(", recorderRs);
+            Assert.Contains("GdiCaptureSurface::new(", recorderRs);
+            Assert.Contains("AudioThreadsGuard::new(", recorderRs);
+            Assert.Contains("staging_guard.commit()?", recorderRs);
+
+            int gdiIdx = recorderRs.IndexOf("let gdi_surface = GdiCaptureSurface::new(", StringComparison.Ordinal);
+            int audioIdx = recorderRs.IndexOf("let audio_threads = AudioThreadsGuard::new(", StringComparison.Ordinal);
+            Assert.True(gdiIdx > 0 && audioIdx > gdiIdx, "GDI resources must be allocated before spawning audio threads.");
+
+            int finalizeIdx = recorderRs.IndexOf(".Finalize()", StringComparison.Ordinal);
+            int commitIdx = recorderRs.IndexOf("staging_guard.commit()?", StringComparison.Ordinal);
+            Assert.True(finalizeIdx > 0 && commitIdx > finalizeIdx, "Staging file must be committed only after Finalize() succeeds.");
         }
     }
 }
