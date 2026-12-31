@@ -385,6 +385,13 @@ namespace IslandOS.UI
         private bool _switchTabsOnHover = false;
         private bool _alwaysShowInAltTab = false;
         private bool _autoNotificationExpand = true;
+        private bool _muteStatusAnnouncements = false;
+        private AccessibilityAnnouncer _accessibilityAnnouncer;
+        private bool _isRamCritical = false;
+        private string _lastAnnouncedShelfStatus;
+        private string _lastAnnouncedTimerStatus;
+        private string _lastAnnouncedDataGuardStatus;
+        private string _lastAnnouncedUpdateStatus;
         private bool _isDraggingFromShelf = false;
         private string _activeTab = "Media";
         private long _lastExpandTick = 0;
@@ -724,6 +731,10 @@ namespace IslandOS.UI
                 this.InitializeComponent();
                 InitializeCachedBrushes();
                 _formValidationPresenter = new FormValidationPresenter(() => RecalculateTargetSize());
+                _accessibilityAnnouncer = new AccessibilityAnnouncer(
+                    RootLayout,
+                    DispatcherQueue,
+                    () => _isUiInitialized && _startupConfigurationComplete && !_hardwareMonitorsDisposed);
                 _isUiInitialized = true;
                 this.Activated += OnWindowActivated;
                 this.Closed += MainWindow_Closed;
@@ -1280,6 +1291,12 @@ namespace IslandOS.UI
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
+                _accessibilityAnnouncer?.AnnounceAlert(
+                    AccessibilityAnnouncementPolicy.FormatNotificationBanner(
+                        NotifBannerApp.Text,
+                        NotifBannerTitle.Text,
+                        NotifBannerBody.Text),
+                    AccessibilityAnnouncementPolicy.NotificationActivityId);
                 SyncAudioWaveformState();
                 SyncActiveTimers();
 
@@ -3518,6 +3535,7 @@ namespace IslandOS.UI
 
         private void MainWindow_Closed(object sender, WindowEventArgs args)
         {
+            _accessibilityAnnouncer?.Dispose();
             CleanupHardwareMonitors();
             FlushAndDisposeShutdownResources();
         }
@@ -4071,22 +4089,22 @@ namespace IslandOS.UI
 
                 case "Tasks":
                     if (TasksListView != null) TasksListView.ItemsSource = _tasksList;
-                    RefreshTasksEmptyState();
+                    RefreshTasksEmptyState(announce: false);
                     break;
 
                 case "Clipboard":
                     if (ClipboardListView != null) ClipboardListView.ItemsSource = _filteredClipboardHistory;
-                    RefreshClipboardFilter();
+                    RefreshClipboardFilter(announce: false);
                     break;
 
                 case "Shelf":
                     if (ShelfItemsRepeater != null) ShelfItemsRepeater.ItemsSource = _shelfController.Items;
-                    UpdateShelfHeaderAndSize(recalculateSize: false);
+                    UpdateShelfHeaderAndSize(recalculateSize: false, announce: false);
                     break;
 
                 case "Pomodoro":
                     UpdatePomodoroDotsUI();
-                    SyncFocusCountdownVisuals();
+                    SyncFocusCountdownVisuals(announce: false);
                     break;
 
                 case "System":
@@ -4095,8 +4113,8 @@ namespace IslandOS.UI
                 case "DataGuard":
                     if (DataGuardAppsListView != null) DataGuardAppsListView.ItemsSource = _dataGuardVisibleApps;
                     if (WifiSessionAppsListView != null) WifiSessionAppsListView.ItemsSource = _wifiSessionApps;
-                    if (_dataGuardController != null) UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
-                    ApplyDataGuardFilter();
+                    if (_dataGuardController != null) UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus, announce: false);
+                    ApplyDataGuardFilter(announce: false);
                     SetDataGuardSubView(_isDataGuardWifiView);
                     break;
 
@@ -4143,6 +4161,7 @@ namespace IslandOS.UI
                         if (SwitchTabsOnHoverToggle != null) SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
                         if (AlwaysShowInAltTabToggle != null) AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
                         if (AutoNotificationToggle != null) AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                        if (MuteStatusAnnouncementsToggle != null) MuteStatusAnnouncementsToggle.IsOn = _muteStatusAnnouncements;
                         if (LockPositionToggle != null) LockPositionToggle.IsOn = _isPositionLocked;
                         if (RamAlertToggle != null) RamAlertToggle.IsOn = _ramAlertEnabled;
                         if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
@@ -4157,7 +4176,7 @@ namespace IslandOS.UI
                     UpdatePositionLockUI();
                     UpdateRamThresholdButtonsUI();
                     ApplyShellStyleButtonsUI();
-                    if (_appUpdateService != null) ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
+                    if (_appUpdateService != null) ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus, announce: false);
                     break;
             }
         }
@@ -4312,6 +4331,17 @@ namespace IslandOS.UI
             SaveSettings();
         }
 
+        private void MuteStatusAnnouncementsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (!_isUiInitialized || _isLoadingSettings) return;
+            _muteStatusAnnouncements = MuteStatusAnnouncementsToggle.IsOn;
+            if (_accessibilityAnnouncer != null)
+            {
+                _accessibilityAnnouncer.MuteNonCriticalAnnouncements = _muteStatusAnnouncements;
+            }
+            SaveSettings();
+        }
+
         private void LockPositionToggle_Toggled(object sender, RoutedEventArgs e)
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
@@ -4418,6 +4448,7 @@ namespace IslandOS.UI
                         _switchTabsOnHover = doc.SwitchTabsOnHover;
                         _alwaysShowInAltTab = doc.AlwaysShowInAltTab;
                         _autoNotificationExpand = doc.AutoNotification;
+                        _muteStatusAnnouncements = doc.MuteStatusAnnouncements;
                         _isPositionLocked = doc.IsPositionLocked;
                         _customOffsetX = doc.CustomOffsetX;
                         _customOffsetY = Math.Max(0, doc.CustomOffsetY);
@@ -4456,6 +4487,8 @@ namespace IslandOS.UI
                     if (SwitchTabsOnHoverToggle != null) SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
                     if (AlwaysShowInAltTabToggle != null) AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
                     if (AutoNotificationToggle != null) AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                    if (MuteStatusAnnouncementsToggle != null) MuteStatusAnnouncementsToggle.IsOn = _muteStatusAnnouncements;
+                    if (_accessibilityAnnouncer != null) _accessibilityAnnouncer.MuteNonCriticalAnnouncements = _muteStatusAnnouncements;
                     if (LockPositionToggle != null) LockPositionToggle.IsOn = _isPositionLocked;
                     if (RamAlertToggle != null) RamAlertToggle.IsOn = _ramAlertEnabled;
                     if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
@@ -4485,7 +4518,7 @@ namespace IslandOS.UI
                     _timeRemaining = activeMins * 60;
                     _currentPhaseTotalSeconds = _timeRemaining;
                 }
-                SyncFocusCountdownVisuals();
+                SyncFocusCountdownVisuals(announce: false);
 
                 if (_startupConfigurationComplete)
                 {
@@ -4508,6 +4541,7 @@ namespace IslandOS.UI
                     SwitchTabsOnHover = _switchTabsOnHover,
                     AlwaysShowInAltTab = _alwaysShowInAltTab,
                     AutoNotification = _autoNotificationExpand,
+                    MuteStatusAnnouncements = _muteStatusAnnouncements,
                     CustomFocusMinutes = _customFocusMinutes,
                     CustomBreakMinutes = _customBreakMinutes,
                     IsPositionLocked = _isPositionLocked,
@@ -4817,6 +4851,11 @@ namespace IslandOS.UI
 
             UpdateCollapsedState();
 
+            _accessibilityAnnouncer?.AnnounceTransientValue(
+                AccessibilityAnnouncementPolicy.FormatOsdValue(mode, clamped, isMuted),
+                AccessibilityAnnouncementPolicy.GetOsdActivityId(mode),
+                AccessibilityAnnouncementPolicy.DefaultOsdDebounceMs);
+
             Task.Delay(2100).ContinueWith(_ =>
             {
                 DispatcherQueue.TryEnqueue(() =>
@@ -4846,6 +4885,10 @@ namespace IslandOS.UI
             DeviceAlertSubtitle.Foreground = accentBrush;
 
             UpdateCollapsedState();
+
+            _accessibilityAnnouncer?.AnnounceAlert(
+                AccessibilityAnnouncementPolicy.FormatDeviceAlert(title, subtitle),
+                AccessibilityAnnouncementPolicy.DeviceAlertActivityId);
 
             Task.Delay(durationMs).ContinueWith(_ =>
             {
@@ -4905,16 +4948,20 @@ namespace IslandOS.UI
 
             // High RAM Detection & Collapsed Alert
             bool wasRamHigh = _isRamHigh;
+            bool wasRamCritical = _isRamCritical;
             _isRamHigh = ram.RamPercent >= _ramAlertThreshold;
+            _isRamCritical = ram.RamPercent >= 90;
+            bool escalatedToCritical = _isRamHigh && !wasRamCritical && _isRamCritical;
+            bool announcedViaDeviceAlert = false;
             if (_ramAlertEnabled && _isRamHigh && allowAlerts)
             {
                 long now = Environment.TickCount64;
-                if (!wasRamHigh || (now - _lastHighRamAlertTick > 45000))
+                if (!wasRamHigh || escalatedToCritical || (now - _lastHighRamAlertTick > 45000))
                 {
                     _lastHighRamAlertTick = now;
                     if (!_isExpanded && !_isHidden)
                     {
-                        bool critical = ram.RamPercent >= 90;
+                        bool critical = _isRamCritical;
                         ShowDeviceAlert(
                             critical ? "RAM Critical" : "High RAM",
                             $"{ram.RamPercent}% ({ram.RamUsedGb:F1} GB)",
@@ -4922,8 +4969,22 @@ namespace IslandOS.UI
                             critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
                             "System",
                             4200);
+                        announcedViaDeviceAlert = true;
                     }
                 }
+            }
+            if (AccessibilityAnnouncementPolicy.ShouldAnnounceRamTransition(
+                    _ramAlertEnabled,
+                    allowAlerts,
+                    wasRamHigh,
+                    _isRamHigh,
+                    wasRamCritical,
+                    _isRamCritical,
+                    announcedViaDeviceAlert))
+            {
+                _accessibilityAnnouncer?.AnnounceAlert(
+                    AccessibilityAnnouncementPolicy.FormatRamAlert(ram.RamPercent, ram.RamUsedGb, _isRamCritical),
+                    AccessibilityAnnouncementPolicy.RamAlertActivityId);
             }
             if (wasRamHigh != _isRamHigh)
             {
@@ -6609,6 +6670,10 @@ namespace IslandOS.UI
             _isBatteryAlertActive = true;
             UpdateCollapsedState();
 
+            _accessibilityAnnouncer?.AnnounceAlert(
+                AccessibilityAnnouncementPolicy.FormatBatteryAlert(BatteryStateLabel?.Text, BatteryText?.Text),
+                AccessibilityAnnouncementPolicy.BatteryAlertActivityId);
+
             Task.Delay(4000).ContinueWith(_ =>
             {
                 DispatcherQueue.TryEnqueue(() =>
@@ -6826,7 +6891,7 @@ namespace IslandOS.UI
                     }
                 }
 
-                RefreshTasksEmptyState();
+                RefreshTasksEmptyState(announce: false);
                 UpdateCollapsedState();
                 if (_startupConfigurationComplete && !_isExpanded)
                 {
@@ -6856,11 +6921,17 @@ namespace IslandOS.UI
             UpdateCollapsedState();
         }
 
-        private void RefreshTasksEmptyState()
+        private void RefreshTasksEmptyState(bool announce = true)
         {
             if (TasksEmptyStateText == null || TasksListView == null) return;
-            TasksEmptyStateText.Visibility = _tasksList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            TasksListView.Visibility = _tasksList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            bool wasVisible = TasksEmptyStateText.Visibility == Visibility.Visible;
+            bool isVisible = _tasksList.Count == 0;
+            TasksEmptyStateText.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+            TasksListView.Visibility = isVisible ? Visibility.Collapsed : Visibility.Visible;
+            if (announce && isVisible && !wasVisible)
+            {
+                _accessibilityAnnouncer?.AnnounceStatus(TasksEmptyStateText.Text, "islandos-tasks-status");
+            }
         }
 
         private void SyncTaskTimeToggleState()
@@ -7033,7 +7104,7 @@ namespace IslandOS.UI
                     }
                 }
 
-                RefreshClipboardFilter();
+                RefreshClipboardFilter(announce: false);
             });
         }
 
@@ -7527,7 +7598,7 @@ namespace IslandOS.UI
             }
         }
 
-        private void RefreshClipboardFilter()
+        private void RefreshClipboardFilter(bool announce = true)
         {
             _clipboardSearchDebounceTimer?.Stop();
             string query = ClipboardSearchBox?.Text?.Trim() ?? "";
@@ -7553,8 +7624,14 @@ namespace IslandOS.UI
 
             if (ClipboardEmptyStateText != null && ClipboardListView != null)
             {
-                ClipboardEmptyStateText.Visibility = _filteredClipboardHistory.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                ClipboardListView.Visibility = _filteredClipboardHistory.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+                bool wasVisible = ClipboardEmptyStateText.Visibility == Visibility.Visible;
+                bool isVisible = _filteredClipboardHistory.Count == 0;
+                ClipboardEmptyStateText.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+                ClipboardListView.Visibility = isVisible ? Visibility.Collapsed : Visibility.Visible;
+                if (announce && isVisible && !wasVisible)
+                {
+                    _accessibilityAnnouncer?.AnnounceStatus(ClipboardEmptyStateText.Text, "islandos-clipboard-status");
+                }
             }
         }
 
@@ -7795,7 +7872,7 @@ namespace IslandOS.UI
                         }
                     }
                 }
-                RefreshCalendarUI();
+                RefreshCalendarUI(announce: false);
             });
         }
 
@@ -7817,7 +7894,7 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private void RefreshCalendarUI()
+        private void RefreshCalendarUI(bool announce = true)
         {
             if (CalendarPanel == null || CalendarDateText == null) return;
             RunUiAction(nameof(RefreshCalendarUI), async () =>
@@ -7881,7 +7958,16 @@ namespace IslandOS.UI
                 _calendarList.Clear();
                 foreach (var item in dayEvents) _calendarList.Add(item);
 
-                if (CalendarEmptyStateText != null) CalendarEmptyStateText.Visibility = _calendarList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (CalendarEmptyStateText != null)
+                {
+                    bool wasVisible = CalendarEmptyStateText.Visibility == Visibility.Visible;
+                    bool isVisible = _calendarList.Count == 0;
+                    CalendarEmptyStateText.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+                    if (announce && isVisible && !wasVisible)
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus(CalendarEmptyStateText.Text, "islandos-calendar-status");
+                    }
+                }
                 if (CalendarListView != null) CalendarListView.Visibility = _calendarList.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
                 if (_isCalendarGridView)
@@ -8224,7 +8310,7 @@ namespace IslandOS.UI
 
         private int GetActivePhaseMinutes() => _isBreakPhase ? _customBreakMinutes : _customFocusMinutes;
 
-        private void SyncFocusCountdownVisuals()
+        private void SyncFocusCountdownVisuals(bool announce = true)
         {
             int activeMins = Math.Clamp(GetActivePhaseMinutes(), 1, _isBreakPhase ? 60 : 240);
             int m = Math.Max(0, _timeRemaining) / 60;
@@ -8283,6 +8369,24 @@ namespace IslandOS.UI
                 {
                     TimerStatus.Text = "Ready";
                     TimerStatus.Foreground = GetCachedBrush(255, 142, 149, 162);
+                }
+
+                string formattedTimerStatus = AccessibilityAnnouncementPolicy.FormatTimerStatus(
+                    _isTimerRunning,
+                    _isBreakPhase,
+                    _timeRemaining,
+                    total);
+                if (!string.Equals(formattedTimerStatus, _lastAnnouncedTimerStatus, StringComparison.Ordinal))
+                {
+                    bool hadPrevious = _lastAnnouncedTimerStatus != null;
+                    _lastAnnouncedTimerStatus = formattedTimerStatus;
+                    if (announce && hadPrevious)
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus(
+                            formattedTimerStatus,
+                            "islandos-timer-status",
+                            actionCompleted: true);
+                    }
                 }
             }
 
@@ -8585,7 +8689,7 @@ namespace IslandOS.UI
                     _shelfController.AddFiles(data);
                     if (_shelfController.IsHydrated)
                     {
-                        UpdateShelfHeaderAndSize();
+                        UpdateShelfHeaderAndSize(announce: false);
                         _ = PruneMissingShelfFilesAsync();
                     }
                 }
@@ -8610,7 +8714,7 @@ namespace IslandOS.UI
                 return;
             }
 
-            UpdateShelfHeaderAndSize(recalculateSize: false);
+            UpdateShelfHeaderAndSize(recalculateSize: false, announce: false);
             _ = PruneMissingShelfFilesAsync();
         }
 
@@ -8658,9 +8762,22 @@ namespace IslandOS.UI
             }
         }
 
-        private void UpdateShelfHeaderAndSize(bool recalculateSize = true)
+        private void UpdateShelfHeaderAndSize(bool recalculateSize = true, bool announce = true)
         {
-            if (ShelfStatusText != null) ShelfStatusText.Text = _shelfController.StatusText;
+            if (ShelfStatusText != null)
+            {
+                string nextStatus = _shelfController.StatusText;
+                ShelfStatusText.Text = nextStatus;
+                if (!string.Equals(nextStatus, _lastAnnouncedShelfStatus, StringComparison.Ordinal))
+                {
+                    bool hadPrevious = _lastAnnouncedShelfStatus != null;
+                    _lastAnnouncedShelfStatus = nextStatus;
+                    if (announce && hadPrevious)
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus(nextStatus, "islandos-shelf-status", actionCompleted: true);
+                    }
+                }
+            }
             if (ClearShelfBtn != null) ClearShelfBtn.Visibility = _shelfController.FileCount > 0 ? Visibility.Visible : Visibility.Collapsed;
 
             if (recalculateSize && _isExpanded && _activeTab == "Shelf")
@@ -9033,7 +9150,11 @@ namespace IslandOS.UI
             if (!ok)
             {
                 ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
-                if (RecordStatusText != null) RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Could not start recording." : error;
+                if (RecordStatusText != null)
+                {
+                    string msg = string.IsNullOrWhiteSpace(error) ? "Could not start recording." : error;
+                    SetRecordStatusText(msg, isError: true);
+                }
                 return;
             }
 
@@ -9146,11 +9267,36 @@ namespace IslandOS.UI
             }
         }
 
+        private void SetRecordStatusText(string text, bool isError = false, bool announce = true)
+        {
+            if (RecordStatusText != null)
+            {
+                RecordStatusText.Text = text ?? string.Empty;
+            }
+
+            if (announce && !string.IsNullOrWhiteSpace(text))
+            {
+                if (isError)
+                {
+                    _accessibilityAnnouncer?.AnnounceAlert(text, "islandos-recorder-status");
+                }
+                else
+                {
+                    _accessibilityAnnouncer?.AnnounceStatus(text, "islandos-recorder-status");
+                }
+            }
+        }
+
         private void ToggleRecorderPause()
         {
             if (_recorderController == null || !_isRecordingActive) return;
-            _recorderController.SetPaused(!_recorderController.State.IsPaused);
+            bool nextPaused = !_recorderController.State.IsPaused;
+            _recorderController.SetPaused(nextPaused);
             SyncRecorderToggleVisuals();
+            _accessibilityAnnouncer?.AnnounceStatus(
+                nextPaused ? "Recording paused" : "Recording resumed",
+                "islandos-recorder-status",
+                actionCompleted: true);
         }
 
         private void ToggleRecorderMic()
@@ -9182,9 +9328,9 @@ namespace IslandOS.UI
             SyncRecorderToggleVisuals();
             if (RecordStatusText != null)
             {
-                RecordStatusText.Text = next
+                SetRecordStatusText(next
                     ? "Captions (CC) ON — TinyASR will save .srt subtitles beside your MP4."
-                    : "Captions (CC) OFF.";
+                    : "Captions (CC) OFF.");
             }
         }
 
@@ -9953,8 +10099,8 @@ namespace IslandOS.UI
                 }
 
                 _dataGuardAllApps = apps;
-                ApplyDataGuardFilter();
-                UpdateDataGuardStatusUI(controller.CurrentStatus);
+                ApplyDataGuardFilter(announce: false);
+                UpdateDataGuardStatusUI(controller.CurrentStatus, announce: false);
 
                 if (_isExpanded && _activeTab == "DataGuard")
                 {
@@ -9986,7 +10132,7 @@ namespace IslandOS.UI
             }
         }
 
-        private void ApplyDataGuardFilter()
+        private void ApplyDataGuardFilter(bool announce = true)
         {
             if (_dataGuardVisibleApps == null) return;
 
@@ -10007,7 +10153,13 @@ namespace IslandOS.UI
 
             if (DataGuardEmptyText != null)
             {
-                DataGuardEmptyText.Visibility = _dataGuardVisibleApps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                bool wasVisible = DataGuardEmptyText.Visibility == Visibility.Visible;
+                bool isVisible = _dataGuardVisibleApps.Count == 0;
+                DataGuardEmptyText.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+                if (announce && isVisible && !wasVisible)
+                {
+                    _accessibilityAnnouncer?.AnnounceStatus(DataGuardEmptyText.Text, "islandos-dataguard-status");
+                }
             }
         }
 
@@ -10028,15 +10180,21 @@ namespace IslandOS.UI
 
             if (DataGuardStatusText != null)
             {
-                DataGuardStatusText.Text = AccessibleStateFormatter.FormatDataGuardErrorText(errorMessage);
+                string formatted = AccessibleStateFormatter.FormatDataGuardErrorText(errorMessage);
+                DataGuardStatusText.Text = formatted;
                 if (_brushDataGuardErrorText != null)
                 {
                     DataGuardStatusText.Foreground = _brushDataGuardErrorText;
                 }
+                if (!string.Equals(formatted, _lastAnnouncedDataGuardStatus, StringComparison.Ordinal))
+                {
+                    _lastAnnouncedDataGuardStatus = formatted;
+                    _accessibilityAnnouncer?.AnnounceAlert($"Data Guard: {formatted}", "islandos-dataguard-status");
+                }
             }
         }
 
-        private void UpdateDataGuardStatusUI(DataGuardStatus status)
+        private void UpdateDataGuardStatusUI(DataGuardStatus status, bool announce = true)
         {
             if (DataGuardStatusBadge == null || DataGuardStatusBadgeText == null ||
                 DataGuardStatusText == null || DataGuardMasterToggle == null)
@@ -10053,11 +10211,13 @@ namespace IslandOS.UI
                 DataGuardStatusBadge.Background = _brushDataGuardBusyBg;
                 DataGuardStatusBadgeText.Foreground = _brushDataGuardBusyText;
                 DataGuardStatusBadgeText.Text = "BUSY";
-                DataGuardStatusText.Text = string.IsNullOrWhiteSpace(status.Message)
+                string busyText = string.IsNullOrWhiteSpace(status.Message)
                     ? "Updating Data Guard rules..."
                     : status.Message;
+                DataGuardStatusText.Text = busyText;
                 DataGuardStatusText.Foreground = _brushDataGuardBusyText;
                 DataGuardMasterToggle.IsEnabled = false;
+                AnnounceDataGuardStatusIfChanged(busyText, announce);
                 return;
             }
 
@@ -10086,6 +10246,7 @@ namespace IslandOS.UI
 
             if (DataGuardErrorIcon != null) DataGuardErrorIcon.Visibility = Visibility.Collapsed;
 
+            string nextStatusText;
             if (status.IsEnabled)
             {
                 DataGuardStatusBadge.Visibility = Visibility.Visible;
@@ -10095,12 +10256,14 @@ namespace IslandOS.UI
 
                 if (allowedAppsCount == 0)
                 {
-                    DataGuardStatusText.Text = "Blocking all";
+                    nextStatusText = "Blocking all";
+                    DataGuardStatusText.Text = nextStatusText;
                     DataGuardStatusText.Foreground = _brushDataGuardBusyText;
                 }
                 else
                 {
-                    DataGuardStatusText.Text = $"{status.AllowedAppCount} allowed";
+                    nextStatusText = $"{status.AllowedAppCount} allowed";
+                    DataGuardStatusText.Text = nextStatusText;
                     DataGuardStatusText.Foreground = _brushDataGuardStatusOn;
                 }
             }
@@ -10110,14 +10273,33 @@ namespace IslandOS.UI
 
                 if (allowedAppsCount > 0)
                 {
-                    DataGuardStatusText.Text = $"Off · {allowedAppsCount} selected";
+                    nextStatusText = $"Off · {allowedAppsCount} selected";
+                    DataGuardStatusText.Text = nextStatusText;
                     DataGuardStatusText.Foreground = _brushDataGuardOffText;
                 }
                 else
                 {
-                    DataGuardStatusText.Text = "Off";
+                    nextStatusText = "Off";
+                    DataGuardStatusText.Text = nextStatusText;
                     DataGuardStatusText.Foreground = _brushDataGuardOffText;
                 }
+            }
+
+            AnnounceDataGuardStatusIfChanged($"Data Guard: {nextStatusText}", announce);
+        }
+
+        private void AnnounceDataGuardStatusIfChanged(string text, bool announce)
+        {
+            if (string.Equals(text, _lastAnnouncedDataGuardStatus, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            bool hadPrevious = _lastAnnouncedDataGuardStatus != null;
+            _lastAnnouncedDataGuardStatus = text;
+            if (announce && hadPrevious)
+            {
+                _accessibilityAnnouncer?.AnnounceStatus(text, "islandos-dataguard-status");
             }
         }
 
@@ -10653,7 +10835,7 @@ namespace IslandOS.UI
                     IsDataGuardActive = () => _dataGuardController?.CurrentStatus.IsEnabled == true
                 };
                 _appUpdateService.StatusChanged += OnAppUpdateStatusChanged;
-                ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus);
+                ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus, announce: false);
                 _appUpdateService.StartBackgroundChecks();
             }
             catch { }
@@ -10665,7 +10847,7 @@ namespace IslandOS.UI
             DispatcherQueue.TryEnqueue(() => ApplyUpdateStatusToUI(snapshot));
         }
 
-        private void ApplyUpdateStatusToUI(UpdateStatusSnapshot snapshot)
+        private void ApplyUpdateStatusToUI(UpdateStatusSnapshot snapshot, bool announce = true)
         {
             if (snapshot == null) return;
 
@@ -10675,11 +10857,12 @@ namespace IslandOS.UI
             bool wasReady = _updateReadyToInstall;
             _updateReadyToInstall = ready;
 
+            string updateStatusMessage = string.IsNullOrWhiteSpace(snapshot.Message)
+                ? $"v{snapshot.CurrentVersion}"
+                : snapshot.Message;
             if (UpdateStatusText != null)
             {
-                UpdateStatusText.Text = string.IsNullOrWhiteSpace(snapshot.Message)
-                    ? $"v{snapshot.CurrentVersion}"
-                    : snapshot.Message;
+                UpdateStatusText.Text = updateStatusMessage;
             }
 
             if (CheckUpdateBtn != null)
@@ -10712,15 +10895,34 @@ namespace IslandOS.UI
                 UpdateCollapsedState();
             }
 
+            bool bannerTriggered = false;
             if (ready && !_updateBannerShown && !_isRecordingActive)
             {
                 _updateBannerShown = true;
+                bannerTriggered = true;
                 ShowNotificationBanner(
                     "UPDATE READY",
                     $"IslandOS v{snapshot.AvailableVersion} downloaded",
                     "Click Update in pill or Settings to restart & install",
                     "\uE896",
                     "Settings");
+            }
+
+            if (!string.Equals(updateStatusMessage, _lastAnnouncedUpdateStatus, StringComparison.Ordinal))
+            {
+                bool hadPrevious = _lastAnnouncedUpdateStatus != null;
+                _lastAnnouncedUpdateStatus = updateStatusMessage;
+                if (announce && hadPrevious && !bannerTriggered)
+                {
+                    if (failed)
+                    {
+                        _accessibilityAnnouncer?.AnnounceAlert(updateStatusMessage, "islandos-update-status");
+                    }
+                    else
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus(updateStatusMessage, "islandos-update-status");
+                    }
+                }
             }
         }
 
@@ -12621,6 +12823,7 @@ namespace IslandOS.UI
         public bool SwitchTabsOnHover { get; set; } = false;
         public bool AlwaysShowInAltTab { get; set; } = false;
         public bool AutoNotification { get; set; } = true;
+        public bool MuteStatusAnnouncements { get; set; } = false;
         public int CustomFocusMinutes { get; set; } = 25;
         public int CustomBreakMinutes { get; set; } = 5;
         public bool IsPositionLocked { get; set; } = true;
