@@ -1,20 +1,63 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 
 namespace IslandOS.UI
 {
-    public sealed class WifiSessionAppUsage
+    public sealed class WifiSessionAppUsage : INotifyPropertyChanged
     {
+        private bool _isAllowedInDataGuard;
+        private string _matchedExecutablePath = "";
+
         public string AppName { get; set; } = "";
+        public string AttributionId { get; set; } = "";
         public long BytesReceived { get; set; }
         public long BytesSent { get; set; }
         public long TotalBytes => Math.Max(0, BytesReceived) + Math.Max(0, BytesSent);
         public double SharePercent { get; set; }
         public string FormattedTotal => WifiSessionFormatter.FormatBytes(TotalBytes);
         public string FormattedBreakdown => $"↓ {WifiSessionFormatter.FormatBytes(BytesReceived)}  ↑ {WifiSessionFormatter.FormatBytes(BytesSent)}";
+
+        public bool IsAllowedInDataGuard
+        {
+            get => _isAllowedInDataGuard;
+            set
+            {
+                if (_isAllowedInDataGuard == value) return;
+                _isAllowedInDataGuard = value;
+                Notify(nameof(IsAllowedInDataGuard));
+                Notify(nameof(DataGuardActionLabel));
+                Notify(nameof(DataGuardActionAccessibleName));
+            }
+        }
+
+        public string MatchedExecutablePath
+        {
+            get => _matchedExecutablePath;
+            set
+            {
+                string next = value ?? "";
+                if (string.Equals(_matchedExecutablePath, next, StringComparison.Ordinal)) return;
+                _matchedExecutablePath = next;
+                Notify(nameof(MatchedExecutablePath));
+            }
+        }
+
+        public string DataGuardActionLabel => _isAllowedInDataGuard ? "Block" : "Allow";
+
+        public string DataGuardActionAccessibleName => _isAllowedInDataGuard
+            ? $"Block {AppName} in Data Guard"
+            : $"Allow {AppName} in Data Guard";
+
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        private void Notify(string propertyName)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
     }
 
     public sealed class WifiSessionRecord
@@ -24,6 +67,7 @@ namespace IslandOS.UI
         public DateTime? EndedAtUtc { get; set; }
         public long BytesReceived { get; set; }
         public long BytesSent { get; set; }
+        public bool IsMetered { get; set; }
         public List<WifiSessionAppUsage> TopApps { get; set; } = new List<WifiSessionAppUsage>();
 
         public long TotalBytes => Math.Max(0, BytesReceived) + Math.Max(0, BytesSent);
@@ -37,12 +81,16 @@ namespace IslandOS.UI
                 EndedAtUtc = EndedAtUtc,
                 BytesReceived = BytesReceived,
                 BytesSent = BytesSent,
+                IsMetered = IsMetered,
                 TopApps = TopApps?.Select(a => new WifiSessionAppUsage
                 {
                     AppName = a.AppName,
+                    AttributionId = a.AttributionId,
                     BytesReceived = a.BytesReceived,
                     BytesSent = a.BytesSent,
-                    SharePercent = a.SharePercent
+                    SharePercent = a.SharePercent,
+                    IsAllowedInDataGuard = a.IsAllowedInDataGuard,
+                    MatchedExecutablePath = a.MatchedExecutablePath
                 }).ToList() ?? new List<WifiSessionAppUsage>()
             };
         }
@@ -56,6 +104,8 @@ namespace IslandOS.UI
     public sealed class WifiSessionSnapshot
     {
         public bool IsConnected { get; init; }
+        public bool IsMetered { get; init; }
+        public bool MeteredJustDetected { get; init; }
         public bool HasData => ActiveRecord != null;
         public WifiSessionRecord ActiveRecord { get; init; }
         public WifiSessionRecord LastSession { get; init; }
@@ -127,6 +177,23 @@ namespace IslandOS.UI
             return candidate;
         }
 
+        /// <summary>
+        /// Evaluates WinRT ConnectionCost fields (NetworkCostType: 0=Unknown, 1=Unrestricted, 2=Fixed, 3=Variable)
+        /// to determine whether the active Wi-Fi profile is metered or data-capped.
+        /// </summary>
+        public static bool IsMeteredConnectionCost(
+            int networkCostType,
+            bool roaming,
+            bool overDataLimit,
+            bool approachingDataLimit)
+        {
+            return networkCostType == 2 || // Fixed
+                   networkCostType == 3 || // Variable
+                   roaming ||
+                   overDataLimit ||
+                   approachingDataLimit;
+        }
+
         public static List<WifiSessionAppUsage> RankAndMergeApps(IEnumerable<WifiSessionAppUsage> rawEntries, int maxCount = 6)
         {
             if (rawEntries == null) return new List<WifiSessionAppUsage>();
@@ -141,6 +208,7 @@ namespace IslandOS.UI
                     merged[name] = new WifiSessionAppUsage
                     {
                         AppName = name,
+                        AttributionId = entry.AttributionId ?? "",
                         BytesReceived = Math.Max(0, entry.BytesReceived),
                         BytesSent = Math.Max(0, entry.BytesSent)
                     };
@@ -149,6 +217,10 @@ namespace IslandOS.UI
                 {
                     existing.BytesReceived += Math.Max(0, entry.BytesReceived);
                     existing.BytesSent += Math.Max(0, entry.BytesSent);
+                    if (string.IsNullOrWhiteSpace(existing.AttributionId) && !string.IsNullOrWhiteSpace(entry.AttributionId))
+                    {
+                        existing.AttributionId = entry.AttributionId;
+                    }
                 }
             }
 
@@ -259,12 +331,14 @@ namespace IslandOS.UI
             string ssid,
             long nicBytesReceived,
             long nicBytesSent,
-            DateTime nowUtc)
+            DateTime nowUtc,
+            bool isMetered = false)
         {
             long rx = Math.Max(0, nicBytesReceived);
             long tx = Math.Max(0, nicBytesSent);
             string cleanSsid = string.IsNullOrWhiteSpace(ssid) ? "Wi-Fi" : ssid.Trim();
             bool finalized = false;
+            bool meteredJustDetected = false;
 
             if (isWifiConnected)
             {
@@ -288,11 +362,13 @@ namespace IslandOS.UI
                         ConnectedAtUtc = nowUtc,
                         BytesReceived = 0,
                         BytesSent = 0,
+                        IsMetered = isMetered,
                         TopApps = new List<WifiSessionAppUsage>()
                     };
                     _prevNicRx = rx;
                     _prevNicTx = tx;
                     _hasNicBaseline = true;
+                    meteredJustDetected = isMetered;
                 }
                 else
                 {
@@ -303,6 +379,11 @@ namespace IslandOS.UI
                         _currentSession.BytesReceived += dRx;
                         _currentSession.BytesSent += dTx;
                     }
+                    if (isMetered && !_currentSession.IsMetered)
+                    {
+                        meteredJustDetected = true;
+                    }
+                    _currentSession.IsMetered = isMetered;
                     _prevNicRx = rx;
                     _prevNicTx = tx;
                     _hasNicBaseline = true;
@@ -324,7 +405,7 @@ namespace IslandOS.UI
                 finalized = true;
             }
 
-            return BuildSnapshot(finalized);
+            return BuildSnapshot(finalized, meteredJustDetected);
         }
 
         public void UpdateCurrentSessionApps(List<WifiSessionAppUsage> rankedApps)
@@ -354,11 +435,13 @@ namespace IslandOS.UI
             return BuildSnapshot(false);
         }
 
-        public WifiSessionSnapshot BuildSnapshot(bool finalized = false)
+        public WifiSessionSnapshot BuildSnapshot(bool finalized = false, bool meteredJustDetected = false)
         {
             return new WifiSessionSnapshot
             {
                 IsConnected = _currentSession != null,
+                IsMetered = _currentSession?.IsMetered ?? false,
+                MeteredJustDetected = meteredJustDetected,
                 ActiveRecord = (_currentSession ?? _lastSession)?.Clone(),
                 LastSession = _lastSession?.Clone(),
                 SessionJustFinalized = finalized

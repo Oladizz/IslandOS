@@ -336,6 +336,66 @@ namespace IslandOS.Tests
             string renderBody = renderMatch.Groups["body"].Value;
             Assert.Contains("WifiSessionFormatter.SyncAppsCollection(_wifiSessionApps, rec.TopApps);", renderBody);
             Assert.DoesNotContain("_wifiSessionApps.Clear()", renderBody);
+        public void IsMeteredConnectionCost_DetectsFixedVariableRoamingAndLimitFlags()
+        {
+            Assert.False(WifiSessionFormatter.IsMeteredConnectionCost(0, false, false, false)); // Unknown
+            Assert.False(WifiSessionFormatter.IsMeteredConnectionCost(1, false, false, false)); // Unrestricted
+            Assert.True(WifiSessionFormatter.IsMeteredConnectionCost(2, false, false, false));  // Fixed
+            Assert.True(WifiSessionFormatter.IsMeteredConnectionCost(3, false, false, false));  // Variable
+            Assert.True(WifiSessionFormatter.IsMeteredConnectionCost(1, true, false, false));   // Roaming
+            Assert.True(WifiSessionFormatter.IsMeteredConnectionCost(1, false, true, false));   // OverDataLimit
+            Assert.True(WifiSessionFormatter.IsMeteredConnectionCost(1, false, false, true));   // ApproachingDataLimit
+        }
+
+        [Fact]
+        public void StateMachine_TracksMeteredTransitionsAndSetsMeteredJustDetectedOnce()
+        {
+            var sm = new WifiSessionStateMachine();
+            var t0 = new DateTime(2026, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+
+            // Connect to unmetered Wi-Fi
+            var s1 = sm.OnSample(true, "HomeWifi", 1000, 500, t0, isMetered: false);
+            Assert.False(s1.IsMetered);
+            Assert.False(s1.MeteredJustDetected);
+
+            // Switch to metered hotspot
+            var s2 = sm.OnSample(true, "PhoneHotspot", 2000, 1000, t0.AddMinutes(1), isMetered: true);
+            Assert.True(s2.IsMetered);
+            Assert.True(s2.MeteredJustDetected);
+            Assert.True(s2.ActiveRecord.IsMetered);
+
+            // Subsequent sample on same metered network should not re-trigger MeteredJustDetected
+            var s3 = sm.OnSample(true, "PhoneHotspot", 3000, 1500, t0.AddMinutes(2), isMetered: true);
+            Assert.True(s3.IsMetered);
+            Assert.False(s3.MeteredJustDetected);
+
+            // Disconnect clears live metered state
+            var s4 = sm.OnSample(false, "", 0, 0, t0.AddMinutes(3), isMetered: false);
+            Assert.False(s4.IsMetered);
+            Assert.False(s4.MeteredJustDetected);
+
+            // Reconnecting to metered network triggers MeteredJustDetected again
+            var s5 = sm.OnSample(true, "PhoneHotspot", 4000, 2000, t0.AddMinutes(4), isMetered: true);
+            Assert.True(s5.IsMetered);
+            Assert.True(s5.MeteredJustDetected);
+        }
+
+        [Fact]
+        public void WifiSessionAppUsage_NotifiesDataGuardActionLabelAndAccessibleName()
+        {
+            var usage = new WifiSessionAppUsage { AppName = "Chrome" };
+            var changedProps = new System.Collections.Generic.List<string>();
+            usage.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
+
+            Assert.Equal("Allow", usage.DataGuardActionLabel);
+            Assert.Equal("Allow Chrome in Data Guard", usage.DataGuardActionAccessibleName);
+
+            usage.IsAllowedInDataGuard = true;
+            Assert.Equal("Block", usage.DataGuardActionLabel);
+            Assert.Equal("Block Chrome in Data Guard", usage.DataGuardActionAccessibleName);
+            Assert.Contains(nameof(WifiSessionAppUsage.IsAllowedInDataGuard), changedProps);
+            Assert.Contains(nameof(WifiSessionAppUsage.DataGuardActionLabel), changedProps);
+            Assert.Contains(nameof(WifiSessionAppUsage.DataGuardActionAccessibleName), changedProps);
         }
     }
 }

@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
 namespace IslandOS.UI
 {
@@ -25,7 +28,7 @@ namespace IslandOS.UI
         private const uint FWP_CONDITION_FLAG_IS_LOOPBACK = 1u;
         private const int FWPM_ENGINE_COLLECT_NET_EVENTS = 0;
         private const uint FWPM_NET_EVENT_FLAG_APP_ID_SET = 0x00000020u;
-        private const int FWPM_NET_EVENT_TYPE_CLASSIFY_DROP = 3;
+        private const int FWPM_NET_EVENT_TYPE_CLASSIFY_DROP = 2;
 
         private const uint FWP_ACTION_FLAG_TERMINATING = 0x00001000u;
         private const uint FWP_ACTION_BLOCK = 0x00000001u | FWP_ACTION_FLAG_TERMINATING;  // 0x00001001 (4097)
@@ -82,14 +85,15 @@ namespace IslandOS.UI
 
         private readonly object _sync = new object();
         private readonly DataGuardWfpFilterState _filterState = new DataGuardWfpFilterState();
-        private readonly DataGuardBlockedEventBuffer _blockedEvents = new DataGuardBlockedEventBuffer();
-        private readonly object _catchAllLock = new object();
-        private HashSet<ulong> _catchAllFilterIdSnapshot = new HashSet<ulong>();
-        private IReadOnlyDictionary<string, string> _deviceToDriveMap;
+        private readonly DataGuardBlockedEventBuffer _blockedEvents =
+            new DataGuardBlockedEventBuffer(DataGuardBlockedEventBuffer.DefaultCapacity);
+        private readonly ConcurrentDictionary<ulong, byte> _catchAllFilterIdSet =
+            new ConcurrentDictionary<ulong, byte>();
         private IntPtr _engineHandle;
         private IntPtr _netEventSubscriptionHandle;
         private FWPM_NET_EVENT_CALLBACK0 _netEventCallback;
-        private bool _netEventsEnabledByEngine;
+        private IReadOnlyDictionary<string, string> _ntDeviceToDosMap;
+        private int _disposedFlag;
         private bool _disposed;
 
         public DataGuardWfpEngine()
@@ -127,9 +131,11 @@ namespace IslandOS.UI
                 NativeWfpBackend backend = new NativeWfpBackend(this);
                 try
                 {
-                    var result = _filterState.ApplyDiff(backend, allowedExecutablePaths, allowEssentials);
-                    RefreshCatchAllFilterIdSnapshot();
-                    return result;
+                    (int appliedRuleCount, List<string> skippedPaths) =
+                        _filterState.ApplyDiff(backend, allowedExecutablePaths, allowEssentials);
+                    SyncCatchAllFilterIdSet();
+                    _blockedEvents.RemovePaths(allowedExecutablePaths);
+                    return (appliedRuleCount, skippedPaths);
                 }
                 finally
                 {
@@ -143,8 +149,20 @@ namespace IslandOS.UI
             return _blockedEvents.Drain(maxCount);
         }
 
+        public List<DataGuardBlockedEvent> GetRecentBlockedEvents()
+        {
+            return _blockedEvents.GetSnapshot();
+        }
+
+        public void RemoveAllowedFromBlockedBuffer(IEnumerable<string> allowedExecutablePaths)
+        {
+            _blockedEvents.RemovePaths(allowedExecutablePaths);
+        }
+
         public void Dispose()
         {
+            IntPtr engineHandle;
+            IntPtr subHandle;
             lock (_sync)
             {
                 if (_disposed)
@@ -153,19 +171,34 @@ namespace IslandOS.UI
                 }
 
                 _disposed = true;
+                Volatile.Write(ref _disposedFlag, 1);
                 _filterState.Clear();
-                lock (_catchAllLock)
-                {
-                    _catchAllFilterIdSnapshot.Clear();
-                }
+                _catchAllFilterIdSet.Clear();
                 _blockedEvents.Clear();
 
-                if (_engineHandle != IntPtr.Zero)
+                subHandle = _netEventSubscriptionHandle;
+                _netEventSubscriptionHandle = IntPtr.Zero;
+                engineHandle = _engineHandle;
+                _engineHandle = IntPtr.Zero;
+            }
+
+            // Unsubscribe outside _sync to avoid deadlocking with an in-flight RPC callback.
+            if (engineHandle != IntPtr.Zero && subHandle != IntPtr.Zero)
+            {
+                try
                 {
-                    UnsubscribeNetEventsLocked();
-                    _ = FwpmEngineClose0(_engineHandle);
-                    _engineHandle = IntPtr.Zero;
+                    _ = FwpmNetEventUnsubscribe0(engineHandle, subHandle);
                 }
+                catch
+                {
+                }
+            }
+
+            _netEventCallback = null;
+
+            if (engineHandle != IntPtr.Zero)
+            {
+                _ = FwpmEngineClose0(engineHandle);
             }
         }
 
@@ -245,7 +278,7 @@ namespace IslandOS.UI
                 ThrowIfWfpError(status, "FwpmTransactionCommit0");
                 inTransaction = false;
 
-                TryStartNetEventSubscriptionLocked();
+                TrySubscribeNetEvents();
             }
             catch
             {
@@ -799,6 +832,203 @@ namespace IslandOS.UI
             }
         }
 
+        private void SyncCatchAllFilterIdSet()
+        {
+            _catchAllFilterIdSet.Clear();
+            IReadOnlyList<ulong> catchAllIds = _filterState.GetCatchAllFilterIds();
+            for (int i = 0; i < catchAllIds.Count; i++)
+            {
+                _catchAllFilterIdSet[catchAllIds[i]] = 1;
+            }
+        }
+
+        private void TrySubscribeNetEvents()
+        {
+            if (_engineHandle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                FWP_VALUE0 enableNetEvents = new FWP_VALUE0
+                {
+                    type = FWP_UINT32,
+                    uint32 = 1
+                };
+                _ = FwpmEngineSetOption0(_engineHandle, FWPM_ENGINE_COLLECT_NET_EVENTS, ref enableNetEvents);
+
+                _ntDeviceToDosMap = BuildNtDeviceToDosMap();
+                _netEventCallback = OnWfpNetEvent;
+
+                FWPM_NET_EVENT_SUBSCRIPTION0 subscription = new FWPM_NET_EVENT_SUBSCRIPTION0
+                {
+                    enumTemplate = IntPtr.Zero,
+                    flags = 0,
+                    sessionKey = Guid.Empty
+                };
+
+                uint status = FwpmNetEventSubscribe0(
+                    _engineHandle,
+                    ref subscription,
+                    _netEventCallback,
+                    IntPtr.Zero,
+                    out IntPtr eventsHandle);
+                if (status == ERROR_SUCCESS && eventsHandle != IntPtr.Zero)
+                {
+                    _netEventSubscriptionHandle = eventsHandle;
+                }
+                else
+                {
+                    _netEventCallback = null;
+                }
+            }
+            catch
+            {
+                // Best-effort telemetry: firewall enforcement must still succeed if net events are unavailable.
+                _netEventCallback = null;
+            }
+        }
+
+        private void OnWfpNetEvent(IntPtr context, IntPtr eventPtr)
+        {
+            if (eventPtr == IntPtr.Zero || Volatile.Read(ref _disposedFlag) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                FWPM_NET_EVENT0 netEvent = Marshal.PtrToStructure<FWPM_NET_EVENT0>(eventPtr);
+                if (netEvent.type != FWPM_NET_EVENT_TYPE_CLASSIFY_DROP || netEvent.classifyDrop == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                FWPM_NET_EVENT_CLASSIFY_DROP0 drop =
+                    Marshal.PtrToStructure<FWPM_NET_EVENT_CLASSIFY_DROP0>(netEvent.classifyDrop);
+                if (!_catchAllFilterIdSet.ContainsKey(drop.filterId))
+                {
+                    return;
+                }
+
+                if ((netEvent.header.flags & FWPM_NET_EVENT_FLAG_APP_ID_SET) == 0 ||
+                    netEvent.header.appId.size < 2 ||
+                    netEvent.header.appId.data == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                int byteLen = (int)Math.Min(netEvent.header.appId.size, 65536u);
+                byte[] appIdBytes = new byte[byteLen];
+                Marshal.Copy(netEvent.header.appId.data, appIdBytes, 0, byteLen);
+                string ntPath = Encoding.Unicode.GetString(appIdBytes).TrimEnd('\0', ' ');
+                if (string.IsNullOrWhiteSpace(ntPath))
+                {
+                    return;
+                }
+
+                string dosPath = ConvertNtDevicePathToDosPath(ntPath, _ntDeviceToDosMap);
+                if (string.IsNullOrWhiteSpace(dosPath) ||
+                    DataGuardAppResolver.IsSystemNoiseProcess("", dosPath))
+                {
+                    return;
+                }
+
+                DateTime nowUtc = DateTime.UtcNow;
+                _blockedEvents.RecordBlocked(dosPath, nowUtc);
+                _blockedEvents.TryRecord(dosPath, nowUtc, out _);
+            }
+            catch
+            {
+                // Never allow unhandled exceptions to cross back into unmanaged WFP RPC threads.
+            }
+        }
+
+        internal static string ConvertNtDevicePathToDosPath(
+            string ntPath,
+            IReadOnlyDictionary<string, string> deviceMap)
+        {
+            if (string.IsNullOrWhiteSpace(ntPath))
+            {
+                return "";
+            }
+
+            string trimmed = ntPath.Trim().TrimEnd('\0');
+            if (DataGuardAppResolver.IsValidWindowsExecutablePath(trimmed, out _))
+            {
+                return trimmed;
+            }
+
+            if (deviceMap == null || deviceMap.Count == 0)
+            {
+                return "";
+            }
+
+            foreach (KeyValuePair<string, string> kvp in deviceMap)
+            {
+                string devicePrefix = kvp.Key;
+                string driveLetter = kvp.Value;
+                if (string.IsNullOrEmpty(devicePrefix) || string.IsNullOrEmpty(driveLetter))
+                {
+                    continue;
+                }
+
+                if (trimmed.StartsWith(devicePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    int prefixLen = devicePrefix.Length;
+                    if (trimmed.Length == prefixLen || trimmed[prefixLen] == '\\')
+                    {
+                        string candidate = driveLetter + trimmed.Substring(prefixLen);
+                        if (DataGuardAppResolver.IsValidWindowsExecutablePath(candidate, out _))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+
+            return "";
+        }
+
+        private static Dictionary<string, string> BuildNtDeviceToDosMap()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!OperatingSystem.IsWindows())
+            {
+                return map;
+            }
+
+            char[] buffer = new char[1024];
+            for (char drive = 'A'; drive <= 'Z'; drive++)
+            {
+                string dosDrive = drive + ":";
+                try
+                {
+                    uint len = QueryDosDeviceW(dosDrive, buffer, (uint)buffer.Length);
+                    if (len == 0)
+                    {
+                        continue;
+                    }
+
+                    int firstNull = Array.IndexOf(buffer, '\0', 0, (int)Math.Min(len, (uint)buffer.Length));
+                    string target = firstNull > 0
+                        ? new string(buffer, 0, firstNull)
+                        : new string(buffer, 0, (int)Math.Min(len, (uint)buffer.Length)).TrimEnd('\0');
+
+                    if (!string.IsNullOrWhiteSpace(target))
+                    {
+                        map[target] = dosDrive;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return map;
+        }
+
         private static void ThrowIfWfpError(uint status, string operation)
         {
             if (status != ERROR_SUCCESS)
@@ -1071,203 +1301,6 @@ namespace IslandOS.UI
             [MarshalAs(UnmanagedType.LPWStr)] string fileName,
             out IntPtr appId);
 
-        private void RefreshCatchAllFilterIdSnapshot()
-        {
-            IReadOnlyList<ulong> ids = _filterState.CatchAllFilterIds;
-            var next = new HashSet<ulong>(ids.Count);
-            for (int i = 0; i < ids.Count; i++)
-            {
-                next.Add(ids[i]);
-            }
-
-            lock (_catchAllLock)
-            {
-                _catchAllFilterIdSnapshot = next;
-            }
-        }
-
-        private bool IsCatchAllFilterId(ulong filterId)
-        {
-            lock (_catchAllLock)
-            {
-                return _catchAllFilterIdSnapshot.Contains(filterId);
-            }
-        }
-
-        private void TryStartNetEventSubscriptionLocked()
-        {
-            if (_engineHandle == IntPtr.Zero || _netEventSubscriptionHandle != IntPtr.Zero)
-            {
-                return;
-            }
-
-            try
-            {
-                _deviceToDriveMap = BuildNtDeviceToDriveMap();
-
-                FWP_VALUE0 enableVal = new FWP_VALUE0
-                {
-                    type = FWP_UINT32,
-                    uint32 = 1u
-                };
-                uint optStatus = FwpmEngineSetOption0(_engineHandle, FWPM_ENGINE_COLLECT_NET_EVENTS, ref enableVal);
-                if (optStatus != ERROR_SUCCESS)
-                {
-                    return;
-                }
-                _netEventsEnabledByEngine = true;
-
-                _netEventCallback = OnWfpNetEvent;
-                FWPM_NET_EVENT_SUBSCRIPTION0 subscription = new FWPM_NET_EVENT_SUBSCRIPTION0
-                {
-                    enumTemplate = IntPtr.Zero,
-                    flags = 0,
-                    sessionKey = Guid.Empty
-                };
-
-                uint subStatus = FwpmNetEventSubscribe0(
-                    _engineHandle,
-                    ref subscription,
-                    _netEventCallback,
-                    IntPtr.Zero,
-                    out IntPtr subHandle);
-
-                if (subStatus == ERROR_SUCCESS && subHandle != IntPtr.Zero)
-                {
-                    _netEventSubscriptionHandle = subHandle;
-                }
-                else
-                {
-                    _netEventCallback = null;
-                }
-            }
-            catch
-            {
-                // Best-effort net-event collection: never impair WFP firewall enforcement.
-                _netEventCallback = null;
-            }
-        }
-
-        private void UnsubscribeNetEventsLocked()
-        {
-            if (_netEventSubscriptionHandle != IntPtr.Zero && _engineHandle != IntPtr.Zero)
-            {
-                try
-                {
-                    _ = FwpmNetEventUnsubscribe0(_engineHandle, _netEventSubscriptionHandle);
-                }
-                catch
-                {
-                }
-                _netEventSubscriptionHandle = IntPtr.Zero;
-            }
-
-            _netEventCallback = null;
-
-            if (_netEventsEnabledByEngine && _engineHandle != IntPtr.Zero)
-            {
-                try
-                {
-                    FWP_VALUE0 disableVal = new FWP_VALUE0
-                    {
-                        type = FWP_UINT32,
-                        uint32 = 0u
-                    };
-                    _ = FwpmEngineSetOption0(_engineHandle, FWPM_ENGINE_COLLECT_NET_EVENTS, ref disableVal);
-                }
-                catch
-                {
-                }
-                _netEventsEnabledByEngine = false;
-            }
-        }
-
-        private void OnWfpNetEvent(IntPtr context, IntPtr eventPtr)
-        {
-            if (eventPtr == IntPtr.Zero || _disposed)
-            {
-                return;
-            }
-
-            try
-            {
-                FWPM_NET_EVENT1 netEvent = Marshal.PtrToStructure<FWPM_NET_EVENT1>(eventPtr);
-                if (netEvent.type != FWPM_NET_EVENT_TYPE_CLASSIFY_DROP || netEvent.classifyDrop == IntPtr.Zero)
-                {
-                    return;
-                }
-
-                FWPM_NET_EVENT_CLASSIFY_DROP1 drop = Marshal.PtrToStructure<FWPM_NET_EVENT_CLASSIFY_DROP1>(netEvent.classifyDrop);
-                if (!IsCatchAllFilterId(drop.filterId))
-                {
-                    return;
-                }
-
-                if ((netEvent.headerFlags & FWPM_NET_EVENT_FLAG_APP_ID_SET) == 0 ||
-                    netEvent.appId.data == IntPtr.Zero ||
-                    netEvent.appId.size < 2 ||
-                    netEvent.appId.size > 65536)
-                {
-                    return;
-                }
-
-                int charCount = (int)(netEvent.appId.size / 2);
-                string rawNtPath = Marshal.PtrToStringUni(netEvent.appId.data, charCount);
-                if (string.IsNullOrWhiteSpace(rawNtPath))
-                {
-                    return;
-                }
-
-                string dosPath = DataGuardBlockedEventBuffer.ConvertNtDevicePathToDosPath(rawNtPath, _deviceToDriveMap);
-                if (string.IsNullOrWhiteSpace(dosPath))
-                {
-                    return;
-                }
-
-                _blockedEvents.TryRecord(dosPath, DateTime.UtcNow, out _);
-            }
-            catch
-            {
-                // Never allow managed exceptions to escape across native WFP callback boundary.
-            }
-        }
-
-        private static IReadOnlyDictionary<string, string> BuildNtDeviceToDriveMap()
-        {
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!OperatingSystem.IsWindows())
-            {
-                return map;
-            }
-
-            char[] buffer = new char[1024];
-            for (char letter = 'A'; letter <= 'Z'; letter++)
-            {
-                string drive = $"{letter}:";
-                try
-                {
-                    uint chars = QueryDosDeviceW(drive, buffer, (uint)buffer.Length);
-                    if (chars > 0)
-                    {
-                        int end = Array.IndexOf(buffer, '\0', 0, (int)Math.Min(chars, buffer.Length));
-                        string target = end > 0 ? new string(buffer, 0, end) : new string(buffer, 0, (int)chars).TrimEnd('\0');
-                        if (!string.IsNullOrWhiteSpace(target))
-                        {
-                            map[target] = drive;
-                        }
-                    }
-                }
-                catch
-                {
-                }
-            }
-
-            return map;
-        }
-
-        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-        private delegate void FWPM_NET_EVENT_CALLBACK0(IntPtr context, IntPtr @event);
-
         [StructLayout(LayoutKind.Explicit, Size = 32)]
         private struct FWPM_NET_EVENT_SUBSCRIPTION0
         {
@@ -1277,29 +1310,56 @@ namespace IslandOS.UI
             [FieldOffset(8)]
             public uint flags;
 
-            [FieldOffset(16)]
+            [FieldOffset(12)]
             public Guid sessionKey;
         }
 
-        // Exact x64 layout of FWPM_NET_EVENT1 (header1 = 144 bytes, type @ 144, classifyDrop ptr @ 152).
-        [StructLayout(LayoutKind.Explicit, Size = 160)]
-        private struct FWPM_NET_EVENT1
+        [StructLayout(LayoutKind.Explicit, Size = 88)]
+        private struct FWPM_NET_EVENT_HEADER0
         {
+            [FieldOffset(0)]
+            public long timeStamp;
+
             [FieldOffset(8)]
-            public uint headerFlags;
+            public uint flags;
+
+            [FieldOffset(12)]
+            public int ipVersion;
+
+            [FieldOffset(16)]
+            public byte ipProtocol;
+
+            [FieldOffset(52)]
+            public ushort localPort;
+
+            [FieldOffset(54)]
+            public ushort remotePort;
+
+            [FieldOffset(56)]
+            public uint scopeId;
 
             [FieldOffset(64)]
             public FWP_BYTE_BLOB appId;
 
-            [FieldOffset(144)]
+            [FieldOffset(80)]
+            public IntPtr userId;
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 104)]
+        private struct FWPM_NET_EVENT0
+        {
+            [FieldOffset(0)]
+            public FWPM_NET_EVENT_HEADER0 header;
+
+            [FieldOffset(88)]
             public int type;
 
-            [FieldOffset(152)]
+            [FieldOffset(96)]
             public IntPtr classifyDrop;
         }
 
-        [StructLayout(LayoutKind.Explicit, Size = 32)]
-        private struct FWPM_NET_EVENT_CLASSIFY_DROP1
+        [StructLayout(LayoutKind.Explicit, Size = 16)]
+        private struct FWPM_NET_EVENT_CLASSIFY_DROP0
         {
             [FieldOffset(0)]
             public ulong filterId;
@@ -1307,6 +1367,9 @@ namespace IslandOS.UI
             [FieldOffset(8)]
             public ushort layerId;
         }
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate void FWPM_NET_EVENT_CALLBACK0(IntPtr context, IntPtr @event);
 
         [DllImport("fwpuclnt.dll", ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -1330,7 +1393,7 @@ namespace IslandOS.UI
             IntPtr engineHandle,
             IntPtr eventsHandle);
 
-        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint QueryDosDeviceW(
             string lpDeviceName,
@@ -1396,10 +1459,11 @@ namespace IslandOS.UI
         }
 
         public bool HasCatchAllFilters => _catchAllFilterIds.Count > 0;
-        public IReadOnlyList<ulong> CatchAllFilterIds => _catchAllFilterIds;
         public bool HasEssentialBaseFilters => _essentialBaseFilterIds.Count > 0;
         public bool HasEssentialDnsFilters => _essentialDnsFilterIds.Count > 0;
         public int ActiveAllowedAppCount => _allowedAppFilterIds.Count;
+        public IReadOnlyList<ulong> GetCatchAllFilterIds() => _catchAllFilterIds.ToArray();
+        public bool IsCatchAllFilterId(ulong filterId) => _catchAllFilterIds.Contains(filterId);
 
         public void Clear()
         {

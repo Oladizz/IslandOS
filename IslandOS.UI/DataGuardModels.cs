@@ -314,6 +314,93 @@ namespace IslandOS.UI
         public List<DataGuardBlockedEvent> BlockedEvents { get; set; } = new List<DataGuardBlockedEvent>();
     }
 
+    public sealed class DataGuardBlockedEvent
+    {
+        public string ExecutablePath { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public DateTime BlockedAtUtc { get; set; }
+        public DateTime LastBlockedUtc { get; set; }
+        public int BlockCount { get; set; } = 1;
+
+        public string Subtitle
+        {
+            get
+            {
+                string countLabel = BlockCount <= 1 ? "Blocked" : $"Blocked {BlockCount}x";
+                string fileName = "";
+                if (!string.IsNullOrWhiteSpace(ExecutablePath))
+                {
+                    int idx = ExecutablePath.LastIndexOfAny(new[] { '\\', '/' });
+                    fileName = idx >= 0 && idx + 1 < ExecutablePath.Length
+                        ? ExecutablePath.Substring(idx + 1)
+                        : ExecutablePath;
+                }
+
+                return string.IsNullOrWhiteSpace(fileName)
+                    ? countLabel
+                    : $"{fileName} \u2022 {countLabel}";
+            }
+        }
+
+        public string AllowAccessibleName => string.IsNullOrWhiteSpace(DisplayName)
+            ? "Allow blocked app"
+            : $"Allow {DisplayName}";
+    }
+
+    /// <summary>
+    /// Pure formatter for Data Guard header status text so user-facing controller messages
+    /// (UAC waits, UAC cancellations, skipped missing executables, and helper crashes)
+    /// are consistently surfaced in the UI.
+    /// </summary>
+    public static class DataGuardStatusFormatter
+    {
+        public const string DefaultOffMessage = "Off \u2014 all apps can use data.";
+
+        public static string FormatStatusText(DataGuardStatus status, int selectedAllowedAppsCount)
+        {
+            status ??= new DataGuardStatus();
+
+            if (status.IsBusy)
+            {
+                return string.IsNullOrWhiteSpace(status.Message)
+                    ? "Updating Data Guard rules..."
+                    : status.Message;
+            }
+
+            if (!string.IsNullOrWhiteSpace(status.LastError))
+            {
+                return !string.IsNullOrWhiteSpace(status.Message)
+                    ? status.Message
+                    : status.LastError;
+            }
+
+            if (status.IsEnabled)
+            {
+                if (!string.IsNullOrWhiteSpace(status.Message))
+                {
+                    return status.Message;
+                }
+
+                return selectedAllowedAppsCount == 0
+                    ? "Blocking all"
+                    : $"{status.AllowedAppCount} allowed";
+            }
+
+            string trimmedMessage = status.Message?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(trimmedMessage) &&
+                !string.Equals(trimmedMessage, DefaultOffMessage, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(trimmedMessage, "Data Guard is off.", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(trimmedMessage, "Off", StringComparison.OrdinalIgnoreCase))
+            {
+                return status.Message;
+            }
+
+            return selectedAllowedAppsCount > 0
+                ? $"Off \u00b7 {selectedAllowedAppsCount} selected"
+                : "Off";
+        }
+    }
+
     public readonly struct DataGuardValidationResult
     {
         public DataGuardValidationResult(bool isValid, string error = null)
