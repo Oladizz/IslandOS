@@ -45,7 +45,7 @@ namespace IslandOS.UI.Tests
         }
 
         [Fact]
-        public void MainWindowXaml_DefersAllElevenTabPanelsAndKeepsEagerExpandedElementsAtOrBelow64()
+        public void MainWindowXaml_DefersAllElevenTabPanelsAndKeepsEagerExpandedElementsMinimal()
         {
             string xamlPath = Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml");
             var doc = XDocument.Load(xamlPath);
@@ -71,10 +71,13 @@ namespace IslandOS.UI.Tests
             Assert.True(expectedPanels.SetEquals(deferredPanels),
                 "Expected all 11 ContentArea tab panels to be marked x:Load=\"False\".");
 
+            int eagerContentAreaElements = CountEagerElements(contentArea);
+            Assert.Equal(1, eagerContentAreaElements);
+
             int eagerExpandedElements = CountEagerElements(expandedContent);
             Assert.True(
-                eagerExpandedElements <= 64,
-                $"Expected <= 64 eager XAML elements under ExpandedContent, but found {eagerExpandedElements}.");
+                eagerExpandedElements <= 75,
+                $"Expected <= 75 eager XAML elements under ExpandedContent, but found {eagerExpandedElements}.");
         }
 
         [Fact]

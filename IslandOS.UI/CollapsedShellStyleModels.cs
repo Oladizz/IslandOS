@@ -36,15 +36,21 @@ namespace IslandOS.UI
             return averageLuminance <= DarkThreshold;
         }
 
-        public static double ComputeAverageLuminance(params (byte R, byte G, byte B)[] samples)
+        public static double ComputeAverageLuminance(ReadOnlySpan<(byte R, byte G, byte B)> samples)
         {
-            if (samples == null || samples.Length == 0) return 0.0;
+            if (samples.IsEmpty) return 0.0;
             double total = 0.0;
             for (int i = 0; i < samples.Length; i++)
             {
                 total += ComputeLuminance(samples[i].R, samples[i].G, samples[i].B);
             }
             return total / samples.Length;
+        }
+
+        public static double ComputeAverageLuminance(params (byte R, byte G, byte B)[] samples)
+        {
+            if (samples == null || samples.Length == 0) return 0.0;
+            return ComputeAverageLuminance(samples.AsSpan());
         }
     }
 }
