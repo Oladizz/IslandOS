@@ -214,15 +214,41 @@
                             </StackPanel>
                         </Button>
 
-                        <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" CornerRadius="6" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <Button x:Name="CollapsedPomodoroIndicator"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Visibility="Collapsed"
+                                Background="#33F59E0B"
+                                CornerRadius="6"
+                                Padding="6,1"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="CollapsedPomodoroIndicator_Click"
+                                ToolTipService.ToolTip="Focus timer active — open Pomodoro"
+                                AutomationProperties.Name="Focus timer active. Open Pomodoro module">
                             <TextBlock x:Name="CollapsedPomodoroText" Text="25:00" Foreground="#FBBF24" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
-                        </Border>
-                        <Border x:Name="CollapsedTaskIndicator" Visibility="Collapsed" Background="#33A855F7" CornerRadius="6" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
+                        </Button>
+                        <Button x:Name="CollapsedTaskIndicator"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Visibility="Collapsed"
+                                Background="#33A855F7"
+                                CornerRadius="6"
+                                Padding="6,1"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="CollapsedTaskIndicator_Click"
+                                ToolTipService.ToolTip="Pending tasks — open Tasks"
+                                AutomationProperties.Name="Pending tasks. Open Tasks module">
                             <StackPanel Orientation="Horizontal" Spacing="4">
                                 <FontIcon Glyph="&#xE73A;" FontSize="10" Foreground="#C084FC" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedTaskCount" Text="0" Foreground="#E9D5FF" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
-                        </Border>
+                        </Button>
                     </StackPanel>
 
                     <!-- Interactive Volume / Brightness OSD HUD (Exclusive, Centered) -->
