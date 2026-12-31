@@ -254,7 +254,7 @@ namespace IslandOS.Tests
         public void MainWindowXaml_AppliesLolaUnwrappedLayoutFocusRingTaskPlaceholderHoverMoreAndRectPill()
         {
             string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml")).Replace("\r\n", "\n");
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
             // Collapsed rectangular pill (8px radius) & DWM compact HWND mode
