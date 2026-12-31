@@ -59,7 +59,7 @@ namespace IslandOS.UI
     /// <summary>
     /// Inclusive physical-pixel screen rectangle for cursor hit-testing.
     /// </summary>
-    internal readonly record struct ScreenRect(
+    internal readonly record struct LayoutScreenRect(
         int Left,
         int Top,
         int Right,
@@ -139,7 +139,7 @@ namespace IslandOS.UI
                 : (canvasX, canvasY);
         }
 
-        public static ScreenRect ComputePaddedScreenRect(
+        public static LayoutScreenRect ComputePaddedScreenRect(
             int originX,
             int originY,
             double dipX,
@@ -156,7 +156,7 @@ namespace IslandOS.UI
             int wPx = Math.Max(0, (int)Math.Round(dipWidth * scale));
             int hPx = Math.Max(0, (int)Math.Round(dipHeight * scale));
 
-            return new ScreenRect(
+            return new LayoutScreenRect(
                 Left: xPx - padPx,
                 Top: yPx - padPx,
                 Right: xPx + wPx + padPx,
@@ -177,7 +177,7 @@ namespace IslandOS.UI
         {
             double scale = NormalizeDpiScale(dpiScale);
 
-            ScreenRect buttonRect = ComputePaddedScreenRect(
+            LayoutScreenRect buttonRect = ComputePaddedScreenRect(
                 originX,
                 originY,
                 buttonDipX,
@@ -199,7 +199,7 @@ namespace IslandOS.UI
                     var pop = openPopupBoundsDip[i];
                     if (pop.Width <= 0 || pop.Height <= 0) continue;
 
-                    ScreenRect popupRect = ComputePaddedScreenRect(
+                    LayoutScreenRect popupRect = ComputePaddedScreenRect(
                         originX,
                         originY,
                         pop.X,
@@ -221,7 +221,7 @@ namespace IslandOS.UI
             int menuRight = buttonRect.Right + (int)Math.Round(FallbackMenuRightPadDip * scale);
             int menuTop = buttonRect.Top;
             int menuBottom = buttonRect.Bottom + (int)Math.Round(FallbackMenuBottomExtendDip * scale);
-            var fallbackBridge = new ScreenRect(menuLeft, menuTop, menuRight, menuBottom);
+            var fallbackBridge = new LayoutScreenRect(menuLeft, menuTop, menuRight, menuBottom);
             return fallbackBridge.Contains(cursorX, cursorY);
         }
 
@@ -382,6 +382,29 @@ namespace IslandOS.UI
             double offsetY = (canvasY - activeMonitor.Y) / scale;
 
             return new CrossMonitorDragResult(activeMonitor, canvasX, canvasY, offsetX, offsetY);
+        }
+
+        public const double SpringDimensionSettleThresholdDip = 0.25;
+        public const double SpringRadiusSettleThresholdDip = 0.2;
+        public const double SpringVelocitySettleThresholdDipPerSecond = 2.5;
+
+        public static bool IsSpringSettled(
+            double currentWidth,
+            double targetWidth,
+            double velocityWidth,
+            double currentHeight,
+            double targetHeight,
+            double velocityHeight,
+            double currentRadius,
+            double targetRadius,
+            double velocityRadius)
+        {
+            return Math.Abs(targetWidth - currentWidth) < SpringDimensionSettleThresholdDip
+                && Math.Abs(velocityWidth) < SpringVelocitySettleThresholdDipPerSecond
+                && Math.Abs(targetHeight - currentHeight) < SpringDimensionSettleThresholdDip
+                && Math.Abs(velocityHeight) < SpringVelocitySettleThresholdDipPerSecond
+                && Math.Abs(targetRadius - currentRadius) < SpringRadiusSettleThresholdDip
+                && Math.Abs(velocityRadius) < SpringVelocitySettleThresholdDipPerSecond;
         }
 
         public static bool ShouldUseCompactHwnd(bool isExpanded, bool isNotificationShowing, bool isAnimating)

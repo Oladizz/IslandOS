@@ -276,7 +276,7 @@ namespace IslandOS.UI.Tests
             double dipH = 24;
             double padDip = 10;
 
-            ScreenRect rect = IslandLayoutMath.ComputePaddedScreenRect(
+            LayoutScreenRect rect = IslandLayoutMath.ComputePaddedScreenRect(
                 originX, originY, dipX, dipY, dipW, dipH, padDip, dpiScale);
 
             int padPx = (int)System.Math.Round(padDip * dpiScale);
@@ -313,9 +313,9 @@ namespace IslandOS.UI.Tests
                 (300, 42, 160, 140)
             };
 
-            ScreenRect expectedBtn = IslandLayoutMath.ComputePaddedScreenRect(
+            LayoutScreenRect expectedBtn = IslandLayoutMath.ComputePaddedScreenRect(
                 originX, originY, btnX, btnY, btnW, btnH, IslandLayoutMath.MoreTabsButtonPaddingDip, dpiScale);
-            ScreenRect expectedPopup = IslandLayoutMath.ComputePaddedScreenRect(
+            LayoutScreenRect expectedPopup = IslandLayoutMath.ComputePaddedScreenRect(
                 originX, originY, 300, 42, 160, 140, IslandLayoutMath.FlyoutPopupPaddingDip, dpiScale);
 
             // Inside button padded right edge -> true
