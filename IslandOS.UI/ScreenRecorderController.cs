@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -48,6 +47,27 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr OpenProcess(
+            uint dwDesiredAccess,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+            uint dwProcessId);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryFullProcessImageNameW(
+            IntPtr hProcess,
+            uint dwFlags,
+            [Out] char[] lpExeName,
+            ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
         {
@@ -59,6 +79,10 @@ namespace IslandOS.UI
 
         private const uint WDA_NONE = 0x00000000;
         private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+        private const int InitialPathBufferChars = 1024;
+        private const int MaxPathBufferChars = 32768;
 
         private readonly object _lock = new object();
         private CancellationTokenSource _pipeCts;
@@ -77,15 +101,36 @@ namespace IslandOS.UI
             catch { }
         }
 
-        public List<CapturableWindowInfo> EnumerateCapturableWindows(IntPtr ownHwnd)
+        public Task<List<CapturableWindowInfo>> EnumerateCapturableWindowsAsync(
+            IntPtr ownHwnd,
+            CancellationToken cancellationToken = default)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled<List<CapturableWindowInfo>>(cancellationToken);
+            }
+
+            return Task.Run(() => EnumerateCapturableWindows(ownHwnd, cancellationToken), cancellationToken);
+        }
+
+        public List<CapturableWindowInfo> EnumerateCapturableWindows(
+            IntPtr ownHwnd,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var results = new List<CapturableWindowInfo>();
+            var processNameCache = new Dictionary<uint, string>();
+            char[] pathBuffer = new char[InitialPathBufferChars];
             int currentPid = Environment.ProcessId;
 
             try
             {
                 EnumWindows((hWnd, _) =>
                 {
+                    if (cancellationToken.IsCancellationRequested)
+                        return false;
+
                     if (hWnd == IntPtr.Zero || hWnd == ownHwnd || !IsWindowVisible(hWnd))
                         return true;
 
@@ -107,13 +152,10 @@ namespace IslandOS.UI
                     GetWindowThreadProcessId(hWnd, out uint pid);
                     if (pid == (uint)currentPid) return true;
 
-                    string procName = "";
-                    try
-                    {
-                        using var p = Process.GetProcessById((int)pid);
-                        procName = p.ProcessName;
-                    }
-                    catch { }
+                    string procName = ResolveProcessNameCached(
+                        pid,
+                        processNameCache,
+                        p => TryGetProcessName(p, pathBuffer));
 
                     results.Add(new CapturableWindowInfo
                     {
@@ -124,10 +166,95 @@ namespace IslandOS.UI
                     return true;
                 }, IntPtr.Zero);
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch { }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             results.Sort((a, b) => string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase));
             return results;
+        }
+
+        internal static string ResolveProcessNameCached(
+            uint pid,
+            Dictionary<uint, string> cache,
+            Func<uint, string> lookupProcessName)
+        {
+            if (pid == 0 || lookupProcessName == null)
+            {
+                return "";
+            }
+
+            if (cache != null && cache.TryGetValue(pid, out string cached))
+            {
+                return cached;
+            }
+
+            string resolved = "";
+            try
+            {
+                resolved = lookupProcessName(pid) ?? "";
+            }
+            catch
+            {
+                resolved = "";
+            }
+
+            if (cache != null)
+            {
+                cache[pid] = resolved;
+            }
+
+            return resolved;
+        }
+
+        private static string TryGetProcessName(uint processId, char[] reusableBuffer)
+        {
+            if (processId == 0)
+            {
+                return "";
+            }
+
+            IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+            if (hProcess == IntPtr.Zero)
+            {
+                return "";
+            }
+
+            try
+            {
+                char[] buffer = (reusableBuffer != null && reusableBuffer.Length >= InitialPathBufferChars)
+                    ? reusableBuffer
+                    : new char[InitialPathBufferChars];
+                uint size = (uint)buffer.Length;
+                if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
+                {
+                    return Path.GetFileNameWithoutExtension(new string(buffer, 0, (int)size)) ?? "";
+                }
+
+                if (Marshal.GetLastWin32Error() == ERROR_INSUFFICIENT_BUFFER)
+                {
+                    buffer = new char[MaxPathBufferChars];
+                    size = (uint)buffer.Length;
+                    if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
+                    {
+                        return Path.GetFileNameWithoutExtension(new string(buffer, 0, (int)size)) ?? "";
+                    }
+                }
+
+                return "";
+            }
+            catch
+            {
+                return "";
+            }
+            finally
+            {
+                _ = CloseHandle(hProcess);
+            }
         }
 
         public (bool Ok, string OutputPath, string Error) StartRecording(IntPtr targetHwnd, uint fps = 30)

@@ -333,6 +333,9 @@ namespace IslandOS.UI
         private DispatcherTimer _recorderTimer;
         private List<CapturableWindowInfo> _capturableWindows = new();
         private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
+        private CancellationTokenSource _capturableWindowsRefreshCts;
+        private long _capturableWindowsRefreshVersion;
+        private bool _isStartingRecording = false;
         private bool _isRecordingActive = false;
         private bool _recDotPulseOn = true;
 
@@ -5454,6 +5457,7 @@ namespace IslandOS.UI
 
             try
             {
+                CancelCapturableWindowsRefresh();
                 _recorderTimer?.Stop();
                 _cameraOverlay?.Dispose();
                 _cameraOverlay = null;
@@ -8967,7 +8971,7 @@ namespace IslandOS.UI
             {
                 case 2: // Ctrl+Shift+R
                     if (_isRecordingActive) StopScreenRecording();
-                    else StartScreenRecording();
+                    else RunUiAction(nameof(StartScreenRecordingAsync), StartScreenRecordingAsync);
                     break;
                 case 3: // Ctrl+Shift+P
                     if (_isRecordingActive) ToggleRecorderPause();
@@ -8987,74 +8991,145 @@ namespace IslandOS.UI
             }
         }
 
-        private void RefreshCapturableWindows()
+        private void CancelCapturableWindowsRefresh()
         {
-            if (_recorderController == null || RecordWindowCombo == null) return;
-            _capturableWindows = _recorderController.EnumerateCapturableWindows(_hwnd);
-            RecordWindowCombo.ItemsSource = _capturableWindows;
-            if (_capturableWindows.Count > 0)
+            _capturableWindowsRefreshVersion++;
+            CancellationTokenSource cts = _capturableWindowsRefreshCts;
+            _capturableWindowsRefreshCts = null;
+            if (cts != null)
             {
-                int existingIdx = _capturableWindows.FindIndex(w => w.Hwnd == _selectedCaptureHwnd);
-                RecordWindowCombo.SelectedIndex = existingIdx >= 0 ? existingIdx : 0;
-                _selectedCaptureHwnd = _capturableWindows[RecordWindowCombo.SelectedIndex].Hwnd;
-            }
-            else
-            {
-                _selectedCaptureHwnd = IntPtr.Zero;
+                try
+                {
+                    cts.Cancel();
+                }
+                catch { }
+                cts.Dispose();
             }
         }
 
-        private void StartScreenRecording()
+        private async Task RefreshCapturableWindowsAsync()
         {
-            if (_recorderController == null || _isRecordingActive) return;
+            var controller = _recorderController;
+            if (controller == null || RecordWindowCombo == null || _isExiting) return;
 
-            IntPtr targetHwnd = IntPtr.Zero;
-            if (_recorderController.State.CaptureMode == RecorderCaptureMode.Window)
+            CancelCapturableWindowsRefresh();
+            long refreshVersion = _capturableWindowsRefreshVersion;
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _capturableWindowsRefreshCts = cts;
+            CancellationToken cancellationToken = cts.Token;
+
+            try
             {
-                if (_selectedCaptureHwnd == IntPtr.Zero)
+                var windows = await controller.EnumerateCapturableWindowsAsync(_hwnd, cancellationToken) ?? new List<CapturableWindowInfo>();
+                if (_isExiting ||
+                    _recorderController == null ||
+                    RecordWindowCombo == null ||
+                    cancellationToken.IsCancellationRequested ||
+                    refreshVersion != _capturableWindowsRefreshVersion ||
+                    _recorderController.State.CaptureMode != RecorderCaptureMode.Window)
                 {
-                    RefreshCapturableWindows();
+                    return;
                 }
-                if (_selectedCaptureHwnd == IntPtr.Zero)
+
+                _capturableWindows = windows;
+                RecordWindowCombo.ItemsSource = _capturableWindows;
+                if (_capturableWindows.Count > 0)
                 {
-                    if (RecordStatusText != null) RecordStatusText.Text = "No open window found — switched to Full Screen.";
-                    _recorderController.State.CaptureMode = RecorderCaptureMode.FullScreen;
+                    int existingIdx = _capturableWindows.FindIndex(w => w.Hwnd == _selectedCaptureHwnd);
+                    RecordWindowCombo.SelectedIndex = existingIdx >= 0 ? existingIdx : 0;
+                    _selectedCaptureHwnd = _capturableWindows[RecordWindowCombo.SelectedIndex].Hwnd;
                 }
                 else
                 {
-                    targetHwnd = _selectedCaptureHwnd;
+                    _selectedCaptureHwnd = IntPtr.Zero;
                 }
             }
-
-            // Hide IslandOS from the video capture so the compact Recording Pill stays usable on screen without appearing in the MP4.
-            ScreenRecorderController.SetExcludeFromCapture(_hwnd, true);
-
-            var (ok, outputPath, error) = _recorderController.StartRecording(targetHwnd, fps: 30);
-            if (!ok)
+            catch (OperationCanceledException)
             {
-                ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
-                if (RecordStatusText != null) RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Could not start recording." : error;
-                return;
+                // Superseded by a newer refresh, capture mode switch, or window shutdown.
             }
-
-            _isRecordingActive = true;
-            _recDotPulseOn = true;
-            if (RecPillTimerText != null)
+            catch
             {
-                RecPillTimerText.Text = "00:00";
-                AutomationProperties.SetName(RecPillTimerText, "Recording elapsed time 00:00");
+                // Ignore transient enumeration errors to keep the UI responsive.
             }
-
-            // Collapse dashboard into the compact Recording Controls Pill (pill will not expand while recording).
-            if (_isExpanded)
+            finally
             {
-                CollapseIsland();
+                if (ReferenceEquals(_capturableWindowsRefreshCts, cts))
+                {
+                    _capturableWindowsRefreshCts = null;
+                    cts.Dispose();
+                }
             }
+        }
 
-            UpdateWindowSwitcherVisibility(_isExpanded);
-            SyncRecorderToggleVisuals();
-            UpdateCollapsedState();
-            _recorderTimer?.Start();
+        private async Task StartScreenRecordingAsync()
+        {
+            if (_recorderController == null || _isRecordingActive || _isStartingRecording) return;
+
+            _isStartingRecording = true;
+            try
+            {
+                IntPtr targetHwnd = IntPtr.Zero;
+                if (_recorderController.State.CaptureMode == RecorderCaptureMode.Window)
+                {
+                    if (_selectedCaptureHwnd == IntPtr.Zero)
+                    {
+                        await RefreshCapturableWindowsAsync();
+                    }
+
+                    if (_isExiting || _recorderController == null || _isRecordingActive)
+                    {
+                        return;
+                    }
+
+                    if (_recorderController.State.CaptureMode == RecorderCaptureMode.Window)
+                    {
+                        if (_selectedCaptureHwnd == IntPtr.Zero)
+                        {
+                            if (RecordStatusText != null) RecordStatusText.Text = "No open window found — switched to Full Screen.";
+                            _recorderController.State.CaptureMode = RecorderCaptureMode.FullScreen;
+                        }
+                        else
+                        {
+                            targetHwnd = _selectedCaptureHwnd;
+                        }
+                    }
+                }
+
+                // Hide IslandOS from the video capture so the compact Recording Pill stays usable on screen without appearing in the MP4.
+                ScreenRecorderController.SetExcludeFromCapture(_hwnd, true);
+
+                var (ok, outputPath, error) = _recorderController.StartRecording(targetHwnd, fps: 30);
+                if (!ok)
+                {
+                    ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
+                    if (RecordStatusText != null) RecordStatusText.Text = string.IsNullOrWhiteSpace(error) ? "Could not start recording." : error;
+                    return;
+                }
+
+                _isRecordingActive = true;
+                _recDotPulseOn = true;
+                if (RecPillTimerText != null)
+                {
+                    RecPillTimerText.Text = "00:00";
+                    AutomationProperties.SetName(RecPillTimerText, "Recording elapsed time 00:00");
+                }
+
+                // Collapse dashboard into the compact Recording Controls Pill (pill will not expand while recording).
+                if (_isExpanded)
+                {
+                    CollapseIsland();
+                }
+
+                UpdateWindowSwitcherVisibility(_isExpanded);
+                SyncRecorderToggleVisuals();
+                UpdateCollapsedState();
+                _recorderTimer?.Start();
+            }
+            finally
+            {
+                _isStartingRecording = false;
+            }
         }
 
         private void StopScreenRecording(string unexpectedNativeError = null)
@@ -9554,7 +9629,7 @@ namespace IslandOS.UI
                     {
                         SetRecorderCaptureMode(cmd.CaptureMode.Value);
                     }
-                    StartScreenRecording();
+                    await StartScreenRecordingAsync();
                     feedback = _isRecordingActive ? "Recording started." : _recorderController.State.StatusMessage;
                     break;
 
@@ -9565,7 +9640,7 @@ namespace IslandOS.UI
 
                 case RecorderCommandAction.ToggleStartStop:
                     if (_isRecordingActive) StopScreenRecording();
-                    else StartScreenRecording();
+                    else await StartScreenRecordingAsync();
                     feedback = _isRecordingActive ? "Recording started." : _recorderController.State.StatusMessage;
                     break;
 
@@ -9696,7 +9771,11 @@ namespace IslandOS.UI
 
             if (isWindow)
             {
-                RefreshCapturableWindows();
+                RunUiAction(nameof(RefreshCapturableWindowsAsync), RefreshCapturableWindowsAsync);
+            }
+            else
+            {
+                CancelCapturableWindowsRefresh();
             }
         }
 
@@ -9711,7 +9790,7 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private void RecordStart_Click(object sender, RoutedEventArgs e) => StartScreenRecording();
+        private void RecordStart_Click(object sender, RoutedEventArgs e) => RunUiAction(nameof(RecordStart_Click), StartScreenRecordingAsync);
         private void RecPillStop_Click(object sender, RoutedEventArgs e) => StopScreenRecording();
         private void RecPillPause_Click(object sender, RoutedEventArgs e) => ToggleRecorderPause();
         private void RecPillMic_Click(object sender, RoutedEventArgs e) => ToggleRecorderMic();
@@ -9751,7 +9830,7 @@ namespace IslandOS.UI
 
         private void RecordModeScreen_Click(object sender, RoutedEventArgs e) => SetRecorderCaptureMode(RecorderCaptureMode.FullScreen);
         private void RecordModeWindow_Click(object sender, RoutedEventArgs e) => SetRecorderCaptureMode(RecorderCaptureMode.Window);
-        private void RecordRefreshWindows_Click(object sender, RoutedEventArgs e) => RefreshCapturableWindows();
+        private void RecordRefreshWindows_Click(object sender, RoutedEventArgs e) => RunUiAction(nameof(RecordRefreshWindows_Click), RefreshCapturableWindowsAsync);
 
         private void RecordWindowCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
@@ -11980,7 +12059,7 @@ namespace IslandOS.UI
                             {
                                 _selectedCaptureHwnd = appInfo.Hwnd;
                                 SetRecorderCaptureMode(RecorderCaptureMode.Window);
-                                StartScreenRecording();
+                                await StartScreenRecordingAsync();
                                 string winLabel = string.IsNullOrWhiteSpace(appInfo.WindowTitle) ? "active window" : appInfo.WindowTitle;
                                 reply = $"Recording {winLabel}.";
                             }
