@@ -6,7 +6,7 @@
             Background="#14161A"
             BorderBrush="#14FFFFFF"
             BorderThickness="1"
-            CornerRadius="12"
+            CornerRadius="8"
             Padding="14,9">
         <StackPanel Spacing="8">
             <Grid>

@@ -33,6 +33,11 @@ namespace IslandOS.UI
             return !isExpanded && !isNotificationShowing && !isAnimating;
         }
 
+        public static bool ShouldUseDwmSettledHwnd(bool isAnimating)
+        {
+            return !isAnimating;
+        }
+
         public static PillRegionBounds ComputePillRegionBounds(
             double widthDip,
             double heightDip,

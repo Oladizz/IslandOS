@@ -143,11 +143,15 @@ namespace IslandOS.Tests
             Assert.Contains("ScreenRecorderCommandParser.CliFlag", programCs);
             Assert.Contains("ScreenRecorderController.SendCliCommandAsync", programCs);
 
-            // Audio mode presets and Test NC button exist
-            Assert.Contains("x:Name=\"RecordAudioBothBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioSysOnlyBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioMicOnlyBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordAudioSilentBtn\"", xaml);
+            // Split Record source (Screen / Window) and Mic audio mode (Both / System / Mic / Silent) dropdowns + Test NC button
+            Assert.Contains("x:Name=\"RecordSourceMenuBtn\"", xaml);
+            Assert.Contains("x:Name=\"RecordModeMenuScreen\"", xaml);
+            Assert.Contains("x:Name=\"RecordModeMenuWindow\"", xaml);
+            Assert.Contains("x:Name=\"RecordMicModeMenuBtn\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioMenuBoth\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioMenuSysOnly\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioMenuMicOnly\"", xaml);
+            Assert.Contains("x:Name=\"RecordAudioMenuSilent\"", xaml);
             Assert.Contains("x:Name=\"RecordTestNcBtn\"", xaml);
 
             // Camera overlay strips Windows 11 DWM square outer border

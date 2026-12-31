@@ -119,6 +119,14 @@ namespace IslandOS.Tests
         }
 
         [Theory]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        public void ShouldUseDwmSettledHwnd_TrueOnlyWhenNotAnimating(bool isAnimating, bool expected)
+        {
+            Assert.Equal(expected, IslandLayoutMath.ShouldUseDwmSettledHwnd(isAnimating));
+        }
+
+        [Theory]
         [InlineData(50, 120)]    // Below minimum -> clamped to 120
         [InlineData(116, 120)]   // Boundary (116 + 4 = 120)
         [InlineData(250, 254)]   // Normal (+4 padding)

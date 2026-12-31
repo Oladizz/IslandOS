@@ -1562,7 +1562,7 @@ namespace IslandOS.UI
 
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
-                _targetRadius = 24;
+                _targetRadius = 8;
             }
             else if (_isNotificationShowing)
             {
@@ -1571,7 +1571,7 @@ namespace IslandOS.UI
                 double measuredH = NotificationBanner.DesiredSize.Height + 4;
                 _targetWidth = logicalW;
                 _targetHeight = Math.Clamp(measuredH, 72, 115);
-                _targetRadius = 22;
+                _targetRadius = 8;
             }
             else
             {
@@ -1640,7 +1640,7 @@ namespace IslandOS.UI
                 _currentHeight = _targetHeight;
                 _currentRadius = _targetRadius;
                 _velW = _velH = _velR = 0;
-                if (IslandLayoutMath.ShouldUseCompactHwnd(_isExpanded, _isNotificationShowing, _isAnimating))
+                if (IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
                 {
                     ApplyCompactCollapsedHwndIfSettled();
                 }
@@ -1687,7 +1687,7 @@ namespace IslandOS.UI
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
             StripDwmOuterFrame();
             InvalidateGdiRegionCache();
-            if (IslandLayoutMath.ShouldUseCompactHwnd(_isExpanded, _isNotificationShowing, _isAnimating))
+            if (IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
             {
                 ApplyCompactCollapsedHwndIfSettled();
             }
@@ -1836,7 +1836,7 @@ namespace IslandOS.UI
                 _velW = _velH = _velR = 0;
                 StopSpringAnimation();
                 ApplyTargetContainerLayout();
-                if (IslandLayoutMath.ShouldUseCompactHwnd(_isExpanded, _isNotificationShowing, _isAnimating))
+                if (IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
                 {
                     ApplyCompactCollapsedHwndIfSettled();
                     return;
@@ -1910,12 +1910,13 @@ namespace IslandOS.UI
         }
 
         /// <summary>
-        /// When the collapsed pill/line has settled, shrink the HWND to the exact pill bounds,
-        /// remove the 1-bit GDI clip region, and let Windows 11 DWM GPU-render smooth corners and crisp straight edges.
+        /// Whenever the pill, top line, notification banner, or expanded island has settled,
+        /// shrink the HWND to the exact bounds, remove the 1-bit GDI clip region, and let
+        /// Windows 11 DWM GPU-render smooth anti-aliased corners and crisp straight edges.
         /// </summary>
         private void ApplyCompactCollapsedHwndIfSettled()
         {
-            if (_hwnd == IntPtr.Zero || !IslandLayoutMath.ShouldUseCompactHwnd(_isExpanded, _isNotificationShowing, _isAnimating))
+            if (_hwnd == IntPtr.Zero || !IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
             {
                 return;
             }
@@ -2968,9 +2969,7 @@ namespace IslandOS.UI
             try
             {
                 // Enforce crisp square/rectangular geometry (Master UI concentric control radii: 7-8px)
-                double h = !double.IsNaN(btn.Height) ? btn.Height : 32;
-                double targetRadius = h <= 26 ? 7 : 8;
-                btn.CornerRadius = new CornerRadius(targetRadius);
+                btn.CornerRadius = new CornerRadius(6);
 
                 Windows.UI.Color baseColor = Windows.UI.Color.FromArgb(255, 29, 31, 36);
                 bool hasExplicitFill = false;
@@ -3058,7 +3057,7 @@ namespace IslandOS.UI
                 var tabColor = GetModuleAccentColor(tabTag);
 
                 tab.IsChecked = isSelected;
-                tab.CornerRadius = new CornerRadius(8);
+                tab.CornerRadius = new CornerRadius(6);
                 tab.Height = 30;
                 tab.MinWidth = 30;
 
@@ -7920,10 +7919,13 @@ namespace IslandOS.UI
             {
                 RecPillMicMeter.Visibility = s.MicEnabled ? Visibility.Visible : Visibility.Collapsed;
             }
-            if (RecordOptMicBtn != null && RecordOptMicIcon != null)
+            if (RecordOptMicGroup != null)
             {
-                RecordOptMicBtn.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                RecordOptMicBtn.BorderBrush = s.MicEnabled ? GetCachedBrush(0x3D, 0x10, 0xB9, 0x81) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+                RecordOptMicGroup.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                RecordOptMicGroup.BorderBrush = s.MicEnabled ? GetCachedBrush(0x3D, 0x10, 0xB9, 0x81) : GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+            }
+            if (RecordOptMicIcon != null)
+            {
                 RecordOptMicIcon.Glyph = s.MicEnabled ? "\uE720" : "\uEC54";
                 RecordOptMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 142, 149, 162);
             }
@@ -7984,12 +7986,12 @@ namespace IslandOS.UI
                 RecordOptCcIcon.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 142, 149, 162);
             }
 
-            // Quick Audio Mode Presets (Both / System Only / Mic Only / Silent)
+            // Audio Mode Dropdown Checkmarks (Both / System Only / Mic Only / Silent)
             var audioMode = _recorderController.GetCurrentAudioMode();
-            StyleAudioPresetBtn(RecordAudioBothBtn, audioMode == RecorderAudioMode.Both);
-            StyleAudioPresetBtn(RecordAudioSysOnlyBtn, audioMode == RecorderAudioMode.SystemOnly);
-            StyleAudioPresetBtn(RecordAudioMicOnlyBtn, audioMode == RecorderAudioMode.MicOnly);
-            StyleAudioPresetBtn(RecordAudioSilentBtn, audioMode == RecorderAudioMode.Silent);
+            if (RecordAudioMenuBoth != null) RecordAudioMenuBoth.IsChecked = audioMode == RecorderAudioMode.Both;
+            if (RecordAudioMenuSysOnly != null) RecordAudioMenuSysOnly.IsChecked = audioMode == RecorderAudioMode.SystemOnly;
+            if (RecordAudioMenuMicOnly != null) RecordAudioMenuMicOnly.IsChecked = audioMode == RecorderAudioMode.MicOnly;
+            if (RecordAudioMenuSilent != null) RecordAudioMenuSilent.IsChecked = audioMode == RecorderAudioMode.Silent;
         }
 
         private void StyleAudioPresetBtn(Button btn, bool active)
@@ -8297,16 +8299,13 @@ namespace IslandOS.UI
             _recorderController.State.CaptureMode = mode;
             bool isWindow = mode == RecorderCaptureMode.Window;
 
-            if (RecordModeScreenBtn != null)
+            if (RecordModeMenuScreen != null) RecordModeMenuScreen.IsChecked = !isWindow;
+            if (RecordModeMenuWindow != null) RecordModeMenuWindow.IsChecked = isWindow;
+            if (RecordWindowPickerRow != null) RecordWindowPickerRow.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
+            if (RecordStartBtn != null)
             {
-                StyleAudioPresetBtn(RecordModeScreenBtn, !isWindow);
+                ToolTipService.SetToolTip(RecordStartBtn, isWindow ? "Record window (Ctrl+Shift+R)" : "Record screen (Ctrl+Shift+R)");
             }
-            if (RecordModeWindowBtn != null)
-            {
-                StyleAudioPresetBtn(RecordModeWindowBtn, isWindow);
-            }
-            if (RecordWindowCombo != null) RecordWindowCombo.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
-            if (RecordRefreshWindowsBtn != null) RecordRefreshWindowsBtn.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
 
             if (isWindow)
             {
@@ -8333,6 +8332,32 @@ namespace IslandOS.UI
         private void RecPillSysAudio_Click(object sender, RoutedEventArgs e) => ToggleRecorderSystemAudio();
         private async void RecPillCam_Click(object sender, RoutedEventArgs e) => await ToggleRecorderCameraAsync();
         private void RecPillCc_Click(object sender, RoutedEventArgs e) => ToggleRecorderCaptions();
+
+        private void RecordModeMenu_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is ToggleMenuFlyoutItem item && item.Tag is string tag)
+            {
+                var mode = string.Equals(tag, "Window", StringComparison.OrdinalIgnoreCase)
+                    ? RecorderCaptureMode.Window
+                    : RecorderCaptureMode.FullScreen;
+                SetRecorderCaptureMode(mode);
+            }
+        }
+
+        private void RecordAudioModeMenu_Click(object sender, RoutedEventArgs e)
+        {
+            if (_recorderController == null) return;
+            if (sender is ToggleMenuFlyoutItem item && item.Tag is string tag &&
+                Enum.TryParse<RecorderAudioMode>(tag, ignoreCase: true, out var mode))
+            {
+                _recorderController.SetAudioMode(mode);
+                SyncRecorderToggleVisuals();
+                if (RecordStatusText != null)
+                {
+                    RecordStatusText.Text = FormatAudioModeStatus(mode);
+                }
+            }
+        }
 
         private void RecordModeScreen_Click(object sender, RoutedEventArgs e) => SetRecorderCaptureMode(RecorderCaptureMode.FullScreen);
         private void RecordModeWindow_Click(object sender, RoutedEventArgs e) => SetRecorderCaptureMode(RecorderCaptureMode.Window);
