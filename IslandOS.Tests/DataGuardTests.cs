@@ -1078,6 +1078,210 @@ namespace IslandOS.Tests
             Assert.Equal(@"C:\Program Files\Google\Chrome\Application\chrome.exe", snapshot.AllowedExecutablePaths[0]);
             Assert.True(snapshot.AllowEssentials);
         }
+
+        [Fact]
+        public void BuildAppList_CachesDirectoryScans_EnumeratesEachUniqueSafeDirectoryOnce()
+        {
+            const string suiteADir = @"C:\Apps\SuiteA";
+            const string suiteBDir = @"D:\Tools\SuiteB";
+            const string protectedDir = @"C:\Windows\System32";
+
+            string[] suiteAFiles =
+            {
+                $@"{suiteADir}\app1.exe",
+                $@"{suiteADir}\app2.exe",
+                $@"{suiteADir}\app3.exe",
+                $@"{suiteADir}\helper.exe",
+                $@"{suiteADir}\uninstall.exe"
+            };
+            string[] suiteBFiles =
+            {
+                $@"{suiteBDir}\tool1.exe",
+                $@"{suiteBDir}\tool2.exe",
+                $@"{suiteBDir}\updater.exe"
+            };
+
+            var savedApps = new List<DataGuardSavedApp>
+            {
+                new DataGuardSavedApp { DisplayName = "App One", ExecutablePath = $@"{suiteADir}\app1.exe", IsAllowed = true, IsUserAdded = true },
+                new DataGuardSavedApp { DisplayName = "Tool One", ExecutablePath = $@"{suiteBDir}\tool1.exe", IsAllowed = true, IsUserAdded = true }
+            };
+
+            var runningProcesses = new List<RunningAppProcessInfo>
+            {
+                new RunningAppProcessInfo { ProcessId = 100, ProcessName = "app1", ExecutablePath = $@"{suiteADir}\app1.exe", FileDescription = "App One" },
+                new RunningAppProcessInfo { ProcessId = 101, ProcessName = "app2", ExecutablePath = $@"{suiteADir}\app2.exe", FileDescription = "App Two" },
+                new RunningAppProcessInfo { ProcessId = 102, ProcessName = "app3", ExecutablePath = $@"{suiteADir}\app3.exe", FileDescription = "App Three" },
+                new RunningAppProcessInfo { ProcessId = 200, ProcessName = "tool1", ExecutablePath = $@"{suiteBDir}\tool1.exe", FileDescription = "Tool One" },
+                new RunningAppProcessInfo { ProcessId = 201, ProcessName = "tool2", ExecutablePath = $@"{suiteBDir}\tool2.exe", FileDescription = "Tool Two" },
+                new RunningAppProcessInfo { ProcessId = 300, ProcessName = "curl", ExecutablePath = $@"{protectedDir}\curl.exe", FileDescription = "curl" }
+            };
+
+            var enumerationCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            IEnumerable<string> Enumerate(string dir)
+            {
+                enumerationCounts[dir] = enumerationCounts.TryGetValue(dir, out int count) ? count + 1 : 1;
+                if (string.Equals(dir, suiteADir, StringComparison.OrdinalIgnoreCase)) return suiteAFiles;
+                if (string.Equals(dir, suiteBDir, StringComparison.OrdinalIgnoreCase)) return suiteBFiles;
+                return Array.Empty<string>();
+            }
+
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(savedApps, runningProcesses, Enumerate);
+
+            Assert.Equal(6, entries.Count);
+            Assert.Equal(2, enumerationCounts.Count);
+            Assert.Equal(1, enumerationCounts[suiteADir]);
+            Assert.Equal(1, enumerationCounts[suiteBDir]);
+            Assert.False(enumerationCounts.ContainsKey(protectedDir));
+
+            foreach (DataGuardAppEntry entry in entries)
+            {
+                List<string> expectedBundle = DataGuardAppResolver.ExpandExecutableBundle(
+                    entry.ExecutablePath,
+                    checkFileSystem: false,
+                    enumerateExeFiles: dir =>
+                        string.Equals(dir, suiteADir, StringComparison.OrdinalIgnoreCase) ? suiteAFiles :
+                        string.Equals(dir, suiteBDir, StringComparison.OrdinalIgnoreCase) ? suiteBFiles :
+                        Array.Empty<string>());
+
+                Assert.Equal(expectedBundle, entry.ResolvedExecutablePaths);
+                Assert.Equal(Math.Max(0, expectedBundle.Count - 1), entry.HelperCount);
+            }
+        }
+
+        [Fact]
+        public async Task RefreshAppsAsync_MatchesRefreshApps_AndHonorsCancellation()
+        {
+            using var controller = new DataGuardController();
+            var savedApps = new List<DataGuardSavedApp>
+            {
+                new DataGuardSavedApp
+                {
+                    DisplayName = "Alpha",
+                    ExecutablePath = @"D:\Apps\Alpha\alpha.exe",
+                    IsAllowed = true,
+                    IsUserAdded = true
+                },
+                new DataGuardSavedApp
+                {
+                    DisplayName = "Beta",
+                    ExecutablePath = @"D:\Apps\Beta\beta.exe",
+                    IsAllowed = false,
+                    IsUserAdded = false
+                }
+            };
+
+            List<DataGuardAppEntry> syncResult = controller.RefreshApps(savedApps);
+            List<DataGuardAppEntry> asyncResult = await controller.RefreshAppsAsync(savedApps);
+
+            Assert.Equal(syncResult.Count, asyncResult.Count);
+            for (int i = 0; i < syncResult.Count; i++)
+            {
+                Assert.Equal(syncResult[i].Id, asyncResult[i].Id);
+                Assert.Equal(syncResult[i].DisplayName, asyncResult[i].DisplayName);
+                Assert.Equal(syncResult[i].ExecutablePath, asyncResult[i].ExecutablePath);
+                Assert.Equal(syncResult[i].IsAllowed, asyncResult[i].IsAllowed);
+                Assert.Equal(syncResult[i].IsUserAdded, asyncResult[i].IsUserAdded);
+                Assert.Equal(syncResult[i].HelperCount, asyncResult[i].HelperCount);
+                Assert.Equal(syncResult[i].ResolvedExecutablePaths, asyncResult[i].ResolvedExecutablePaths);
+            }
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => controller.RefreshAppsAsync(savedApps, cts.Token));
+        }
+
+        [Fact]
+        public void BuildAppList_200ProcessFixture_DeduplicatesDirectoryScansAndSpeedsUpResolution()
+        {
+            const int directoryCount = 5;
+            const int appsPerDirectory = 4;
+            const int instancesPerApp = 8; // 5 * 4 * 8 = 160 app processes + 40 noise = 200 processes
+
+            var directoryFiles = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            var runningProcesses = new List<RunningAppProcessInfo>(200);
+            int pid = 1000;
+
+            for (int d = 0; d < directoryCount; d++)
+            {
+                string dir = $@"C:\Apps\SharedSuite{d}";
+                var files = new List<string>();
+                for (int a = 0; a < appsPerDirectory; a++)
+                {
+                    string exe = $@"{dir}\app_{a}.exe";
+                    files.Add(exe);
+                    for (int inst = 0; inst < instancesPerApp; inst++)
+                    {
+                        runningProcesses.Add(new RunningAppProcessInfo
+                        {
+                            ProcessId = pid++,
+                            ProcessName = $"app_{a}",
+                            ExecutablePath = exe,
+                            FileDescription = $"Suite {d} App {a}"
+                        });
+                    }
+                }
+                files.Add($@"{dir}\helper_common.exe");
+                files.Add($@"{dir}\uninstall.exe");
+                directoryFiles[dir] = files.ToArray();
+            }
+
+            string[] noiseNames = { "svchost", "conhost", "UsoClient", "TiWorker" };
+            for (int n = 0; n < 40; n++)
+            {
+                string name = noiseNames[n % noiseNames.Length];
+                runningProcesses.Add(new RunningAppProcessInfo
+                {
+                    ProcessId = pid++,
+                    ProcessName = name,
+                    ExecutablePath = $@"C:\Windows\System32\{name}.exe",
+                    FileDescription = name
+                });
+            }
+
+            Assert.Equal(200, runningProcesses.Count);
+
+            // Simulate realistic directory scan cost so wall-time speedup is measurable and deterministic.
+            static void SimulateDirectoryIo() => Thread.SpinWait(15_000);
+
+            int cachedEnumerations = 0;
+            var cachedWatch = System.Diagnostics.Stopwatch.StartNew();
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(
+                savedApps: null,
+                runningProcesses: runningProcesses,
+                enumerateExeFiles: dir =>
+                {
+                    Interlocked.Increment(ref cachedEnumerations);
+                    SimulateDirectoryIo();
+                    return directoryFiles.TryGetValue(dir, out string[] files) ? files : Array.Empty<string>();
+                });
+            cachedWatch.Stop();
+
+            int uncachedEnumerations = 0;
+            var uncachedWatch = System.Diagnostics.Stopwatch.StartNew();
+            foreach (DataGuardAppEntry entry in entries)
+            {
+                _ = DataGuardAppResolver.ExpandExecutableBundle(
+                    entry.ExecutablePath,
+                    checkFileSystem: false,
+                    enumerateExeFiles: dir =>
+                    {
+                        Interlocked.Increment(ref uncachedEnumerations);
+                        SimulateDirectoryIo();
+                        return directoryFiles.TryGetValue(dir, out string[] files) ? files : Array.Empty<string>();
+                    });
+            }
+            uncachedWatch.Stop();
+
+            Assert.Equal(directoryCount * appsPerDirectory, entries.Count);
+            Assert.Equal(directoryCount, cachedEnumerations);
+            Assert.Equal(directoryCount * appsPerDirectory, uncachedEnumerations);
+            Assert.True(cachedEnumerations < uncachedEnumerations);
+            Assert.True(
+                cachedWatch.ElapsedTicks < uncachedWatch.ElapsedTicks,
+                $"Expected cached BuildAppList ({cachedWatch.Elapsed.TotalMilliseconds:F2} ms, {cachedEnumerations} scans) to be faster than uncached expansion ({uncachedWatch.Elapsed.TotalMilliseconds:F2} ms, {uncachedEnumerations} scans).");
+        }
     }
 }
 

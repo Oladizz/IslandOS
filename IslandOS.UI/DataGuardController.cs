@@ -92,8 +92,56 @@ namespace IslandOS.UI
             return description;
         }
 
+        private static List<DataGuardSavedApp> SnapshotSavedApps(IEnumerable<DataGuardSavedApp> savedApps)
+        {
+            if (savedApps == null)
+            {
+                return null;
+            }
+
+            List<DataGuardSavedApp> snapshot = new List<DataGuardSavedApp>();
+            foreach (DataGuardSavedApp saved in savedApps)
+            {
+                if (saved == null)
+                {
+                    continue;
+                }
+
+                snapshot.Add(new DataGuardSavedApp
+                {
+                    DisplayName = saved.DisplayName,
+                    ExecutablePath = saved.ExecutablePath,
+                    IsAllowed = saved.IsAllowed,
+                    IsUserAdded = saved.IsUserAdded
+                });
+            }
+
+            return snapshot;
+        }
+
         public List<DataGuardAppEntry> RefreshApps(IEnumerable<DataGuardSavedApp> savedApps)
         {
+            return RefreshAppsCore(savedApps, CancellationToken.None);
+        }
+
+        public Task<List<DataGuardAppEntry>> RefreshAppsAsync(
+            IEnumerable<DataGuardSavedApp> savedApps,
+            CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled<List<DataGuardAppEntry>>(cancellationToken);
+            }
+
+            List<DataGuardSavedApp> savedSnapshot = SnapshotSavedApps(savedApps);
+            return Task.Run(() => RefreshAppsCore(savedSnapshot, cancellationToken), cancellationToken);
+        }
+
+        private static List<DataGuardAppEntry> RefreshAppsCore(
+            IEnumerable<DataGuardSavedApp> savedApps,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             List<RunningAppProcessInfo> runningProcesses = new List<RunningAppProcessInfo>();
 
             if (OperatingSystem.IsWindows())
@@ -108,53 +156,90 @@ namespace IslandOS.UI
                     processes = Array.Empty<Process>();
                 }
 
-                for (int i = 0; i < processes.Length; i++)
+                char[] pathBuffer = new char[InitialPathBufferChars];
+                HashSet<string> seenExecutableKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                try
                 {
-                    Process proc = processes[i];
-                    try
+                    for (int i = 0; i < processes.Length; i++)
                     {
-                        int pid = proc.Id;
-                        if (pid <= 4)
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        Process proc = processes[i];
+                        if (proc == null)
                         {
                             continue;
                         }
 
-                        string exePath = TryGetProcessImagePath(pid);
-                        if (string.IsNullOrWhiteSpace(exePath))
-                        {
-                            continue;
-                        }
-
-                        string description = GetCachedFileDescription(exePath);
-
-                        string procName = "";
                         try
                         {
-                            procName = proc.ProcessName ?? "";
+                            int pid = proc.Id;
+                            if (pid <= 4)
+                            {
+                                continue;
+                            }
+
+                            string exePath = TryGetProcessImagePath(pid, pathBuffer);
+                            if (string.IsNullOrWhiteSpace(exePath))
+                            {
+                                continue;
+                            }
+
+                            string procName = "";
+                            try
+                            {
+                                procName = proc.ProcessName ?? "";
+                            }
+                            catch
+                            {
+                            }
+
+                            if (DataGuardAppResolver.IsSystemNoiseProcess(procName, exePath))
+                            {
+                                continue;
+                            }
+
+                            string pathKey = DataGuardAppResolver.NormalizePathKey(exePath);
+                            if (string.IsNullOrEmpty(pathKey) || !seenExecutableKeys.Add(pathKey))
+                            {
+                                continue;
+                            }
+
+                            string description = GetCachedFileDescription(exePath);
+
+                            runningProcesses.Add(new RunningAppProcessInfo
+                            {
+                                ProcessId = pid,
+                                ProcessName = procName,
+                                ExecutablePath = exePath,
+                                FileDescription = description
+                            });
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch
                         {
+                            // Skip exited or protected processes cleanly.
                         }
-
-                        runningProcesses.Add(new RunningAppProcessInfo
+                        finally
                         {
-                            ProcessId = pid,
-                            ProcessName = procName,
-                            ExecutablePath = exePath,
-                            FileDescription = description
-                        });
+                            proc.Dispose();
+                            processes[i] = null;
+                        }
                     }
-                    catch
+                }
+                finally
+                {
+                    for (int i = 0; i < processes.Length; i++)
                     {
-                        // Skip exited or protected processes cleanly.
-                    }
-                    finally
-                    {
-                        proc.Dispose();
+                        processes[i]?.Dispose();
                     }
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return DataGuardAppResolver.BuildAppList(savedApps, runningProcesses);
         }
 
@@ -843,7 +928,7 @@ namespace IslandOS.UI
             return true;
         }
 
-        private static string TryGetProcessImagePath(int processId)
+        private static string TryGetProcessImagePath(int processId, char[] reusableBuffer = null)
         {
             IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, unchecked((uint)processId));
             if (hProcess == IntPtr.Zero)
@@ -853,7 +938,9 @@ namespace IslandOS.UI
 
             try
             {
-                char[] buffer = new char[InitialPathBufferChars];
+                char[] buffer = (reusableBuffer != null && reusableBuffer.Length >= InitialPathBufferChars)
+                    ? reusableBuffer
+                    : new char[InitialPathBufferChars];
                 uint size = (uint)buffer.Length;
                 if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
                 {
