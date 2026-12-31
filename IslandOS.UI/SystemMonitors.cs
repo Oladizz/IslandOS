@@ -1497,6 +1497,452 @@ namespace IslandOS.UI
         }
     }
 
+    public static class CapsLockMonitor
+    {
+        private const string WindowClassName = "IslandOS_CapsLockRawInputWindow";
+        private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+
+        private const uint WM_CLOSE = 0x0010;
+        private const uint WM_QUIT = 0x0012;
+        private const uint WM_INPUT = 0x00FF;
+
+        private const uint RID_INPUT = 0x10000003;
+        internal const uint RIM_TYPEKEYBOARD = 1;
+        private const uint RIDEV_REMOVE = 0x00000001;
+        private const uint RIDEV_INPUTSINK = 0x00000100;
+        private const ushort HID_USAGE_PAGE_GENERIC = 0x01;
+        private const ushort HID_USAGE_GENERIC_KEYBOARD = 0x06;
+        internal const ushort VK_CAPITAL = 0x14;
+        private const int ERROR_CLASS_ALREADY_EXISTS = 1410;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTDEVICE
+        {
+            public ushort usUsagePage;
+            public ushort usUsage;
+            public uint dwFlags;
+            public IntPtr hwndTarget;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTHEADER
+        {
+            public uint dwType;
+            public uint dwSize;
+            public IntPtr hDevice;
+            public IntPtr wParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWKEYBOARD
+        {
+            public ushort MakeCode;
+            public ushort Flags;
+            public ushort Reserved;
+            public ushort VKey;
+            public uint Message;
+            public uint ExtraInformation;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUT_KEYBOARD
+        {
+            public RAWINPUTHEADER Header;
+            public RAWKEYBOARD Keyboard;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WNDCLASSEX
+        {
+            public uint cbSize;
+            public uint style;
+            public IntPtr lpfnWndProc;
+            public int cbClsExtra;
+            public int cbWndExtra;
+            public IntPtr hInstance;
+            public IntPtr hIcon;
+            public IntPtr hCursor;
+            public IntPtr hbrBackground;
+            public string lpszMenuName;
+            public string lpszClassName;
+            public IntPtr hIconSm;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public int ptX;
+            public int ptY;
+            public uint lPrivate;
+        }
+
+        private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnregisterClass(string lpClassName, IntPtr hInstance);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWindowEx(
+            uint dwExStyle,
+            string lpClassName,
+            string lpWindowName,
+            uint dwStyle,
+            int x,
+            int y,
+            int nWidth,
+            int nHeight,
+            IntPtr hWndParent,
+            IntPtr hMenu,
+            IntPtr hInstance,
+            IntPtr lpParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr DefWindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern void PostQuitMessage(int nExitCode);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RegisterRawInputDevices(
+            [In] RAWINPUTDEVICE[] pRawInputDevices,
+            uint uiNumDevices,
+            uint cbSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetRawInputData(
+            IntPtr hRawInput,
+            uint uiCommand,
+            ref RAWINPUT_KEYBOARD pData,
+            ref uint pcbSize,
+            uint cbSizeHeader);
+
+        private static readonly object _syncRoot = new object();
+        private static readonly WndProcDelegate _wndProc = WindowProc;
+
+        private static Thread _thread;
+        private static ManualResetEventSlim _readyEvent;
+        private static IntPtr _hwnd = IntPtr.Zero;
+        private static uint _threadId;
+        private static bool _isRunning;
+        private static bool _stopRequested;
+
+        public static event Action CapsLockKeyEvent;
+
+        internal static bool ShouldDispatchCapsLock(uint rawInputType, ushort vKey)
+        {
+            return rawInputType == RIM_TYPEKEYBOARD && vKey == VK_CAPITAL;
+        }
+
+        public static void StartMonitoring()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+
+            lock (_syncRoot)
+            {
+                if (_isRunning || (_thread != null && _thread.IsAlive)) return;
+
+                _stopRequested = false;
+                _isRunning = true;
+                var readyEvent = new ManualResetEventSlim(false);
+                _readyEvent = readyEvent;
+
+                var thread = new Thread(() => RunMessageLoop(readyEvent))
+                {
+                    Name = "IslandOS.CapsLockMonitor",
+                    IsBackground = true,
+                    Priority = ThreadPriority.BelowNormal
+                };
+                _thread = thread;
+                thread.Start();
+            }
+        }
+
+        public static void StopMonitoring()
+        {
+            Thread threadToJoin;
+            ManualResetEventSlim readyEvent;
+            IntPtr hwndToClose;
+            uint threadIdToQuit;
+
+            lock (_syncRoot)
+            {
+                if (!_isRunning && _thread == null) return;
+                _stopRequested = true;
+                threadToJoin = _thread;
+                readyEvent = _readyEvent;
+                hwndToClose = _hwnd;
+                threadIdToQuit = _threadId;
+            }
+
+            if (readyEvent != null)
+            {
+                try { readyEvent.Wait(500); } catch { }
+            }
+
+            lock (_syncRoot)
+            {
+                hwndToClose = _hwnd;
+                threadIdToQuit = _threadId;
+            }
+
+            if (hwndToClose != IntPtr.Zero)
+            {
+                try { PostMessage(hwndToClose, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
+            }
+            if (threadIdToQuit != 0)
+            {
+                try { PostThreadMessage(threadIdToQuit, WM_QUIT, IntPtr.Zero, IntPtr.Zero); } catch { }
+            }
+
+            if (threadToJoin != null && threadToJoin != Thread.CurrentThread)
+            {
+                try { threadToJoin.Join(1000); } catch { }
+            }
+
+            lock (_syncRoot)
+            {
+                if (_thread == threadToJoin && (threadToJoin == null || !threadToJoin.IsAlive))
+                {
+                    _thread = null;
+                    _hwnd = IntPtr.Zero;
+                    _threadId = 0;
+                    _isRunning = false;
+                    try { _readyEvent?.Dispose(); } catch { }
+                    _readyEvent = null;
+                }
+            }
+        }
+
+        private static void RunMessageLoop(ManualResetEventSlim readyEvent)
+        {
+            IntPtr hInstance = IntPtr.Zero;
+            IntPtr hwnd = IntPtr.Zero;
+            bool classRegistered = false;
+            bool rawInputRegistered = false;
+
+            try
+            {
+                hInstance = GetModuleHandle(null);
+                uint tid = GetCurrentThreadId();
+
+                var wc = new WNDCLASSEX
+                {
+                    cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
+                    lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
+                    hInstance = hInstance,
+                    lpszClassName = WindowClassName
+                };
+
+                ushort atom = RegisterClassEx(ref wc);
+                if (atom != 0)
+                {
+                    classRegistered = true;
+                }
+                else if (Marshal.GetLastWin32Error() != ERROR_CLASS_ALREADY_EXISTS)
+                {
+                    return;
+                }
+
+                hwnd = CreateWindowEx(
+                    0,
+                    WindowClassName,
+                    string.Empty,
+                    0,
+                    0, 0, 0, 0,
+                    HWND_MESSAGE,
+                    IntPtr.Zero,
+                    hInstance,
+                    IntPtr.Zero);
+
+                if (hwnd == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                var rid = new RAWINPUTDEVICE[]
+                {
+                    new RAWINPUTDEVICE
+                    {
+                        usUsagePage = HID_USAGE_PAGE_GENERIC,
+                        usUsage = HID_USAGE_GENERIC_KEYBOARD,
+                        dwFlags = RIDEV_INPUTSINK,
+                        hwndTarget = hwnd
+                    }
+                };
+
+                rawInputRegistered = RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                if (!rawInputRegistered)
+                {
+                    return;
+                }
+
+                bool shouldRun;
+                lock (_syncRoot)
+                {
+                    _hwnd = hwnd;
+                    _threadId = tid;
+                    shouldRun = !_stopRequested;
+                }
+
+                readyEvent.Set();
+
+                if (!shouldRun)
+                {
+                    return;
+                }
+
+                while (true)
+                {
+                    int ret = GetMessage(out MSG msg, IntPtr.Zero, 0, 0);
+                    if (ret <= 0)
+                    {
+                        break;
+                    }
+                    TranslateMessage(ref msg);
+                    DispatchMessage(ref msg);
+                }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("CapsLockMonitor.RunMessageLoop failed", ex);
+            }
+            finally
+            {
+                if (rawInputRegistered)
+                {
+                    try
+                    {
+                        var removeRid = new RAWINPUTDEVICE[]
+                        {
+                            new RAWINPUTDEVICE
+                            {
+                                usUsagePage = HID_USAGE_PAGE_GENERIC,
+                                usUsage = HID_USAGE_GENERIC_KEYBOARD,
+                                dwFlags = RIDEV_REMOVE,
+                                hwndTarget = IntPtr.Zero
+                            }
+                        };
+                        RegisterRawInputDevices(removeRid, (uint)removeRid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                    }
+                    catch { }
+                }
+
+                if (hwnd != IntPtr.Zero)
+                {
+                    try { DestroyWindow(hwnd); } catch { }
+                }
+
+                if (classRegistered)
+                {
+                    try { UnregisterClass(WindowClassName, hInstance); } catch { }
+                }
+
+                lock (_syncRoot)
+                {
+                    if (_hwnd == hwnd) _hwnd = IntPtr.Zero;
+                    if (_thread == Thread.CurrentThread)
+                    {
+                        _threadId = 0;
+                        _isRunning = false;
+                        _thread = null;
+                    }
+                }
+
+                try { readyEvent.Set(); } catch { }
+            }
+        }
+
+        private static IntPtr WindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam)
+        {
+            if (uMsg == WM_CLOSE)
+            {
+                PostQuitMessage(0);
+                return IntPtr.Zero;
+            }
+
+            if (uMsg == WM_INPUT && lParam != IntPtr.Zero)
+            {
+                try
+                {
+                    var raw = default(RAWINPUT_KEYBOARD);
+                    uint size = (uint)Marshal.SizeOf<RAWINPUT_KEYBOARD>();
+                    uint headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
+                    uint read = GetRawInputData(lParam, RID_INPUT, ref raw, ref size, headerSize);
+                    if (read != uint.MaxValue && ShouldDispatchCapsLock(raw.Header.dwType, raw.Keyboard.VKey))
+                    {
+                        RaiseCapsLockKeyEventSafely();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    UiExceptionGuard.LogException("CapsLockMonitor.WindowProc WM_INPUT failed", ex);
+                }
+                return IntPtr.Zero;
+            }
+
+            return DefWindowProc(hWnd, uMsg, wParam, lParam);
+        }
+
+        private static void RaiseCapsLockKeyEventSafely()
+        {
+            var handler = CapsLockKeyEvent;
+            if (handler == null) return;
+
+            foreach (Delegate subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((Action)subscriber)();
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    UiExceptionGuard.LogException("CapsLockMonitor.CapsLockKeyEvent subscriber failed", ex);
+                }
+            }
+        }
+    }
+
 #if !ISLANDOS_NO_WINRT
     public static class BluetoothMonitor
     {

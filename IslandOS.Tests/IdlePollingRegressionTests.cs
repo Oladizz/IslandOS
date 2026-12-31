@@ -185,13 +185,74 @@ namespace IslandOS.Tests
             Assert.Contains("RegisterPowerSettingNotification", monitorsCs);
             Assert.Contains("DeviceWatcher", monitorsCs);
             Assert.Contains("CollectRamOnly", monitorsCs);
+            Assert.Contains("class CapsLockMonitor", monitorsCs);
+            Assert.Contains("WM_INPUT", monitorsCs);
+            Assert.Contains("RIDEV_INPUTSINK", monitorsCs);
+            Assert.Contains("RIDEV_REMOVE", monitorsCs);
+            Assert.Contains("HWND_MESSAGE", monitorsCs);
+            Assert.Contains("RIM_TYPEKEYBOARD", monitorsCs);
+            Assert.Contains("VK_CAPITAL", monitorsCs);
+
+            // Keyboard raw input must be offloaded out of MainWindow.xaml.cs into CapsLockMonitor
+            Assert.DoesNotContain("RIM_TYPEKEYBOARD", mainWindowCs);
+            Assert.DoesNotContain("RAWINPUT_KEYBOARD", mainWindowCs);
+            Assert.DoesNotContain("HID_USAGE_GENERIC_KEYBOARD", mainWindowCs);
+            Assert.DoesNotContain("RegisterCapsLockRawInput", mainWindowCs);
+            Assert.DoesNotContain("UnregisterCapsLockRawInput", mainWindowCs);
 
             Assert.Contains("WM_POWERBROADCAST", mainWindowCs);
-            Assert.Contains("WM_INPUT", mainWindowCs);
-            Assert.Contains("RIDEV_INPUTSINK", mainWindowCs);
+            Assert.Contains("CapsLockMonitor.CapsLockKeyEvent", mainWindowCs);
+            Assert.Contains("CapsLockMonitor.StartMonitoring()", mainWindowCs);
+            Assert.Contains("CapsLockMonitor.StopMonitoring()", mainWindowCs);
+            Assert.Contains("IdleTimerPolicy.ShouldMonitorCapsLock(", mainWindowCs);
             Assert.Contains("AudioVolumeController.StartMonitoring()", mainWindowCs);
             Assert.Contains("BluetoothMonitor.StartWatching()", mainWindowCs);
             Assert.Contains("CleanupHardwareMonitors()", mainWindowCs);
+        }
+
+        [Theory]
+        [InlineData(true, false, false, true)]
+        [InlineData(true, false, true, false)]
+        [InlineData(true, true, false, false)]
+        [InlineData(true, true, true, false)]
+        [InlineData(false, false, false, false)]
+        [InlineData(false, false, true, false)]
+        [InlineData(false, true, false, false)]
+        [InlineData(false, true, true, false)]
+        public void ShouldMonitorCapsLock_MatchesAllVisibilityAndHudCombinations(
+            bool showSystemHuds,
+            bool isHidden,
+            bool isExpanded,
+            bool expected)
+        {
+            Assert.Equal(expected, IdleTimerPolicy.ShouldMonitorCapsLock(showSystemHuds, isHidden, isExpanded));
+        }
+
+        [Theory]
+        [InlineData(false, false, false)] // HUDs off
+        [InlineData(true, true, false)]   // Hidden
+        [InlineData(true, false, true)]   // Expanded
+        public void CapsLockMonitoring_StopsRawKeyboardDeliveriesWhenAlertsCannotDisplay(
+            bool showSystemHuds,
+            bool isHidden,
+            bool isExpanded)
+        {
+            const int typingSeconds = 60;
+            const int keysPerSecond = 15;
+            int totalRawKeyboardDeliveries = 0;
+
+            for (int sec = 0; sec < typingSeconds; sec++)
+            {
+                for (int key = 0; key < keysPerSecond; key++)
+                {
+                    if (IdleTimerPolicy.ShouldMonitorCapsLock(showSystemHuds, isHidden, isExpanded))
+                    {
+                        totalRawKeyboardDeliveries++;
+                    }
+                }
+            }
+
+            Assert.Equal(0, totalRawKeyboardDeliveries);
         }
 
         [Theory]
