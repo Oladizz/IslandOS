@@ -11,6 +11,108 @@ using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
+    public interface IRecorderCameraOverlay : IDisposable
+    {
+        bool IsOpen { get; }
+        Task<(bool Ok, string Error)> StartAsync();
+    }
+
+    /// <summary>
+    /// Serializes camera overlay lifecycle transitions with a generation token so
+    /// concurrent toggles or a recording stop during async startup never leak an overlay.
+    /// </summary>
+    public sealed class RecorderCameraCoordinator
+    {
+        private int _generation;
+        private IRecorderCameraOverlay _activeOverlay;
+        private IRecorderCameraOverlay _pendingOverlay;
+
+        public bool IsOpen => _activeOverlay != null && _activeOverlay.IsOpen;
+
+        public void InvalidateAndDispose()
+        {
+            _generation++;
+            DisposeOverlay(ref _pendingOverlay);
+            DisposeOverlay(ref _activeOverlay);
+        }
+
+        public async Task<(bool Ok, bool Enabled, string Message, bool WasSuperseded)> SetEnabledAsync(
+            bool enable,
+            Func<IRecorderCameraOverlay> factory)
+        {
+            int myGeneration = ++_generation;
+
+            if (!enable)
+            {
+                DisposeOverlay(ref _pendingOverlay);
+                DisposeOverlay(ref _activeOverlay);
+                return (true, false, "Camera OFF", false);
+            }
+
+            if (_activeOverlay != null && _activeOverlay.IsOpen)
+            {
+                DisposeOverlay(ref _pendingOverlay);
+                return (true, true, "Camera ON", false);
+            }
+
+            DisposeOverlay(ref _pendingOverlay);
+
+            if (factory == null)
+            {
+                return (false, false, "Camera overlay unavailable.", false);
+            }
+
+            IRecorderCameraOverlay overlay = null;
+            try
+            {
+                overlay = factory();
+                _pendingOverlay = overlay;
+                var (ok, err) = await overlay.StartAsync();
+
+                if (ReferenceEquals(_pendingOverlay, overlay))
+                {
+                    _pendingOverlay = null;
+                }
+
+                if (myGeneration != _generation)
+                {
+                    try { overlay.Dispose(); } catch { }
+                    return (false, IsOpen, "", true);
+                }
+
+                if (!ok)
+                {
+                    try { overlay.Dispose(); } catch { }
+                    return (false, false, string.IsNullOrWhiteSpace(err) ? "Camera failed to start." : err, false);
+                }
+
+                DisposeOverlay(ref _activeOverlay);
+                _activeOverlay = overlay;
+                return (true, true, "Camera ON", false);
+            }
+            catch (Exception ex)
+            {
+                if (overlay != null && ReferenceEquals(_pendingOverlay, overlay))
+                {
+                    _pendingOverlay = null;
+                }
+                try { overlay?.Dispose(); } catch { }
+                if (myGeneration != _generation)
+                {
+                    return (false, IsOpen, "", true);
+                }
+                return (false, false, $"Camera error: {ex.Message}", false);
+            }
+        }
+
+        private static void DisposeOverlay(ref IRecorderCameraOverlay overlay)
+        {
+            var current = overlay;
+            overlay = null;
+            try { current?.Dispose(); } catch { }
+        }
+    }
+
     /// <summary>
     /// Coordinates the native Rust MP4/WASAPI/RNNoise screen recorder, window enumeration,
     /// and local user-scoped CLI command pipe (`IslandOS.exe --cmd "<command>"`).
@@ -85,11 +187,94 @@ namespace IslandOS.UI
         private const int MaxPathBufferChars = 32768;
 
         private readonly object _lock = new object();
+        private readonly Func<int> _isNativeRecording;
+        private readonly Func<string> _getNativeLastError;
+        private readonly Func<ulong> _getNativeElapsedMs;
         private CancellationTokenSource _pipeCts;
         private NamedPipeServerStream _pipeServer;
         private bool _disposed;
 
+        public ScreenRecorderController()
+            : this(
+                () => NativeInterop.islandos_recorder_is_recording(),
+                () => NativeInterop.GetRecorderLastError(),
+                () => NativeInterop.islandos_recorder_get_elapsed_ms())
+        {
+        }
+
+        internal ScreenRecorderController(
+            Func<int> isNativeRecording,
+            Func<string> getNativeLastError,
+            Func<ulong> getNativeElapsedMs)
+        {
+            _isNativeRecording = isNativeRecording ?? (() => NativeInterop.islandos_recorder_is_recording());
+            _getNativeLastError = getNativeLastError ?? (() => NativeInterop.GetRecorderLastError());
+            _getNativeElapsedMs = getNativeElapsedMs ?? (() => NativeInterop.islandos_recorder_get_elapsed_ms());
+        }
+
         public RecorderStateSnapshot State { get; } = new RecorderStateSnapshot();
+
+        public static bool TryValidateStartPreconditions(
+            bool isRecordingActive,
+            bool isMicTestRunning,
+            out string errorMessage)
+        {
+            if (isRecordingActive)
+            {
+                errorMessage = "A recording is already in progress.";
+                return false;
+            }
+
+            if (isMicTestRunning)
+            {
+                errorMessage = "Wait for the mic test to finish before starting a recording.";
+                return false;
+            }
+
+            errorMessage = "";
+            return true;
+        }
+
+        public static Task<string> DispatchPipeCommandAsync(
+            Func<Action, bool> tryEnqueue,
+            Func<Task<string>> executeCommandAsync)
+        {
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (tryEnqueue == null || executeCommandAsync == null)
+            {
+                tcs.TrySetResult("Error: UI dispatcher unavailable.");
+                return tcs.Task;
+            }
+
+            bool enqueued;
+            try
+            {
+                enqueued = tryEnqueue(async () =>
+                {
+                    try
+                    {
+                        string reply = await executeCommandAsync();
+                        tcs.TrySetResult(reply ?? "OK");
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult($"Error: {ex.Message}");
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetResult($"Error: {ex.Message}");
+                return tcs.Task;
+            }
+
+            if (!enqueued)
+            {
+                tcs.TrySetResult("Error: UI dispatcher unavailable.");
+            }
+
+            return tcs.Task;
+        }
 
         public static void SetExcludeFromCapture(IntPtr hwnd, bool exclude)
         {
@@ -473,7 +658,17 @@ namespace IslandOS.UI
             if (!State.IsRecording) return State.Elapsed;
             try
             {
-                ulong ms = NativeInterop.islandos_recorder_get_elapsed_ms();
+                if (_isNativeRecording() == 0)
+                {
+                    string err = _getNativeLastError();
+                    if (!string.IsNullOrWhiteSpace(err))
+                    {
+                        State.StatusMessage = err;
+                    }
+                    return State.Elapsed;
+                }
+
+                ulong ms = _getNativeElapsedMs();
                 State.Elapsed = TimeSpan.FromMilliseconds(ms);
             }
             catch { }
@@ -486,8 +681,8 @@ namespace IslandOS.UI
             string lastError = "";
             try
             {
-                isRecording = NativeInterop.islandos_recorder_is_recording() != 0;
-                lastError = NativeInterop.GetRecorderLastError();
+                isRecording = _isNativeRecording() != 0;
+                lastError = _getNativeLastError();
             }
             catch (Exception ex)
             {

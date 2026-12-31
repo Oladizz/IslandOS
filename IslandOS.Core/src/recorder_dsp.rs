@@ -418,6 +418,49 @@ impl RecordingClock {
     }
 }
 
+/// Separates fatal recording errors from non-fatal audio/microphone warnings
+/// so optional audio device warnings never overwrite or clear fatal errors.
+#[derive(Debug, Default, Clone)]
+pub struct RecorderDiagnostics {
+    last_error: String,
+    last_warning: String,
+}
+
+impl RecorderDiagnostics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_error(&mut self, msg: impl Into<String>) {
+        self.last_error = msg.into();
+    }
+
+    pub fn clear_error(&mut self) {
+        self.last_error.clear();
+    }
+
+    pub fn error(&self) -> &str {
+        &self.last_error
+    }
+
+    pub fn set_warning(&mut self, msg: impl Into<String>) {
+        self.last_warning = msg.into();
+    }
+
+    pub fn clear_warning(&mut self) {
+        self.last_warning.clear();
+    }
+
+    pub fn warning(&self) -> &str {
+        &self.last_warning
+    }
+
+    pub fn clear_all(&mut self) {
+        self.last_error.clear();
+        self.last_warning.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,6 +834,33 @@ mod tests {
         let fresh = vec![0.1, -0.2, 0.3];
         denoiser.process_chunk(&fresh, false, &mut out);
         assert_eq!(out, fresh);
+    fn recorder_diagnostics_keeps_warnings_separate_from_fatal_errors() {
+        let mut diag = RecorderDiagnostics::new();
+        assert!(diag.error().is_empty());
+        assert!(diag.warning().is_empty());
+
+        diag.set_error("Video encode error: E_FAIL");
+        diag.set_warning("Mic warning: AUDCLNT_E_DEVICE_INVALIDATED");
+
+        assert_eq!(diag.error(), "Video encode error: E_FAIL");
+        assert_eq!(diag.warning(), "Mic warning: AUDCLNT_E_DEVICE_INVALIDATED");
+
+        diag.clear_warning();
+        assert_eq!(diag.error(), "Video encode error: E_FAIL");
+        assert!(diag.warning().is_empty());
+
+        diag.set_warning("System audio device invalidated; reconnecting...");
+        diag.clear_error();
+        assert!(diag.error().is_empty());
+        assert_eq!(
+            diag.warning(),
+            "System audio device invalidated; reconnecting..."
+        );
+
+        diag.set_error("Failed to finalize MP4 file");
+        diag.clear_all();
+        assert!(diag.error().is_empty());
+        assert!(diag.warning().is_empty());
     }
 
     fn rms(samples: &[f32]) -> f32 {

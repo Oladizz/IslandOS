@@ -486,6 +486,189 @@ namespace IslandOS.Tests
             Assert.Contains("StartScreenRecordingAsync()", codeBehind);
             Assert.Contains("_capturableWindowsRefreshVersion", codeBehind);
             Assert.Contains("_isStartingRecording", codeBehind);
+        private sealed class FakeCameraOverlay : IRecorderCameraOverlay
+        {
+            private readonly TaskCompletionSource<(bool Ok, string Error)> _startTcs =
+                new TaskCompletionSource<(bool Ok, string Error)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public int DisposeCount { get; private set; }
+            public bool IsOpen { get; private set; }
+
+            public Task<(bool Ok, string Error)> StartAsync() => _startTcs.Task;
+
+            public void CompleteStart(bool ok, string error = "")
+            {
+                if (ok && DisposeCount == 0)
+                {
+                    IsOpen = true;
+                }
+                _startTcs.TrySetResult((ok, error));
+            }
+
+            public void Dispose()
+            {
+                DisposeCount++;
+                IsOpen = false;
+            }
+        }
+
+        [Fact]
+        public void NativeLivenessPolling_DetectsUnexpectedWorkerExitAndPreservesElapsed()
+        {
+            bool nativeActive = true;
+            string nativeError = "";
+            ulong nativeElapsedMs = 4500;
+
+            using var controller = new ScreenRecorderController(
+                isNativeRecording: () => nativeActive ? 1 : 0,
+                getNativeLastError: () => nativeError,
+                getNativeElapsedMs: () => nativeElapsedMs);
+
+            controller.State.IsRecording = true;
+
+            var aliveStatus = controller.PollNativeStatus();
+            Assert.True(aliveStatus.IsRecording);
+            Assert.Equal("", aliveStatus.LastError);
+
+            TimeSpan elapsedBeforeExit = controller.RefreshElapsed();
+            Assert.Equal(TimeSpan.FromMilliseconds(4500), elapsedBeforeExit);
+
+            // Simulate native worker exiting unexpectedly with an error (elapsed resets to 0 natively)
+            nativeActive = false;
+            nativeError = "Video encode error: E_FAIL";
+            nativeElapsedMs = 0;
+
+            var stoppedStatus = controller.PollNativeStatus();
+            Assert.False(stoppedStatus.IsRecording);
+            Assert.Equal("Video encode error: E_FAIL", stoppedStatus.LastError);
+
+            TimeSpan elapsedAfterExit = controller.RefreshElapsed();
+            Assert.Equal(TimeSpan.FromMilliseconds(4500), elapsedAfterExit);
+            Assert.Equal("Video encode error: E_FAIL", controller.State.StatusMessage);
+        }
+
+        [Fact]
+        public async Task CameraCoordinator_ConcurrentTogglesAndMidStartStop_DisposeStaleOverlays()
+        {
+            var coordinator = new RecorderCameraCoordinator();
+            var first = new FakeCameraOverlay();
+            var second = new FakeCameraOverlay();
+
+            // Start first toggle, then supersede with a second toggle before the first completes
+            Task<(bool Ok, bool Enabled, string Message, bool WasSuperseded)> firstTask =
+                coordinator.SetEnabledAsync(true, () => first);
+            Task<(bool Ok, bool Enabled, string Message, bool WasSuperseded)> secondTask =
+                coordinator.SetEnabledAsync(true, () => second);
+
+            // First overlay should already be disposed when superseded
+            Assert.True(first.DisposeCount >= 1);
+
+            first.CompleteStart(true);
+            second.CompleteStart(true);
+
+            var firstResult = await firstTask;
+            var secondResult = await secondTask;
+
+            Assert.True(firstResult.WasSuperseded);
+            Assert.True(secondResult.Ok);
+            Assert.True(secondResult.Enabled);
+            Assert.True(coordinator.IsOpen);
+            Assert.Equal(0, second.DisposeCount);
+
+            // Turn off camera cleanly and verify active overlay is disposed
+            var offResult = await coordinator.SetEnabledAsync(false, () => new FakeCameraOverlay());
+            Assert.True(offResult.Ok);
+            Assert.False(offResult.Enabled);
+            Assert.False(coordinator.IsOpen);
+            Assert.Equal(1, second.DisposeCount);
+
+            // Start a third overlay, then stop recording synchronously before StartAsync finishes
+            var third = new FakeCameraOverlay();
+            var thirdTask = coordinator.SetEnabledAsync(true, () => third);
+            coordinator.InvalidateAndDispose();
+            Assert.True(third.DisposeCount >= 1);
+
+            third.CompleteStart(true);
+            var thirdResult = await thirdTask;
+
+            Assert.True(thirdResult.WasSuperseded);
+            Assert.False(coordinator.IsOpen);
+            Assert.False(third.IsOpen);
+        }
+
+        [Fact]
+        public void StartPreconditions_RejectsStartWhileMicTestOrRecordingIsRunning()
+        {
+            Assert.False(ScreenRecorderController.TryValidateStartPreconditions(
+                isRecordingActive: false,
+                isMicTestRunning: true,
+                out string micTestError));
+            Assert.Contains("mic test", micTestError, StringComparison.OrdinalIgnoreCase);
+
+            Assert.False(ScreenRecorderController.TryValidateStartPreconditions(
+                isRecordingActive: true,
+                isMicTestRunning: false,
+                out string activeRecError));
+            Assert.False(string.IsNullOrWhiteSpace(activeRecError));
+
+            Assert.True(ScreenRecorderController.TryValidateStartPreconditions(
+                isRecordingActive: false,
+                isMicTestRunning: false,
+                out string noError));
+            Assert.Equal("", noError);
+        }
+
+        [Fact]
+        public async Task DispatchPipeCommandAsync_CompletesWithErrorWhenDispatcherRejectsWork()
+        {
+            string rejectedReply = await ScreenRecorderController.DispatchPipeCommandAsync(
+                tryEnqueue: _ => false,
+                executeCommandAsync: () => Task.FromResult("SHOULD_NOT_RUN"));
+            Assert.StartsWith("Error:", rejectedReply, StringComparison.Ordinal);
+
+            string okReply = await ScreenRecorderController.DispatchPipeCommandAsync(
+                tryEnqueue: action =>
+                {
+                    action();
+                    return true;
+                },
+                executeCommandAsync: () => Task.FromResult("Recording started."));
+            Assert.Equal("Recording started.", okReply);
+
+            string exceptionReply = await ScreenRecorderController.DispatchPipeCommandAsync(
+                tryEnqueue: action =>
+                {
+                    action();
+                    return true;
+                },
+                executeCommandAsync: () => Task.FromException<string>(new InvalidOperationException("boom")));
+            Assert.Equal("Error: boom", exceptionReply);
+        }
+
+        [Fact]
+        public void RecorderGuardsWiring_EnforcesPostAwaitDisposalMicTestCheckPipeDispatchAndWarningSeparation()
+        {
+            string root = GetRepoRoot();
+            string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string recorderRs = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "src", "recorder.rs"));
+
+            // CameraOverlayWindow rechecks _disposed after FindAllAsync and InitializeAsync
+            int findIdx = camCs.IndexOf("FindAllAsync()", StringComparison.Ordinal);
+            int initIdx = camCs.IndexOf("InitializeAsync(settings)", StringComparison.Ordinal);
+            Assert.True(findIdx > 0 && initIdx > findIdx);
+            Assert.Contains("if (_disposed)", camCs.Substring(findIdx, initIdx - findIdx));
+            Assert.Contains("if (_disposed)", camCs.Substring(initIdx, 300));
+
+            // MainWindow guards StartScreenRecording against _isMicTestRunning and checks TryEnqueue via DispatchPipeCommandAsync
+            Assert.Contains("TryValidateStartPreconditions(_isRecordingActive, _isMicTestRunning", codeBehind);
+            Assert.Contains("DispatchPipeCommandAsync(", codeBehind);
+            Assert.Contains("_cameraOverlayCoordinator.InvalidateAndDispose()", codeBehind);
+
+            // Rust recorder separates non-fatal mic warnings from fatal errors and does not swallow GetNextPacketSize()
+            Assert.Contains("islandos_recorder_get_last_warning", recorderRs);
+            Assert.Contains("set_last_warning(format!(\"Mic warning: {err}\"))", recorderRs);
+            Assert.DoesNotContain("GetNextPacketSize().unwrap_or(0)", recorderRs);
         }
     }
 }
