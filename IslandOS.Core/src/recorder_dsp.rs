@@ -279,6 +279,145 @@ pub fn pack_u64_attr(high: u32, low: u32) -> u64 {
     ((high as u64) << 32) | (low as u64)
 }
 
+/// Decision for how a video capture tick should populate the capture bitmap
+/// and whether to overlay the mouse cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCaptureAction {
+    /// Full-screen mode: capture primary desktop from `(0, 0)` and draw cursor.
+    CapturePrimaryDesktop,
+    /// Window mode and target window capture succeeded: draw cursor at window origin.
+    UseCapturedWindowFrame,
+    /// Window mode and capture failed, but a previous valid frame exists in `mem_dc`:
+    /// reuse that frame without drawing cursor or falling back to the desktop.
+    ReusePreviousFrame,
+    /// Window mode and capture failed with no prior frame: zero-fill DIB to black
+    /// and skip cursor overlay.
+    EmitBlankBlackFrame,
+}
+
+/// Selects how to populate the video frame for a capture tick without ever falling back
+/// to the primary desktop when recording a specific window.
+pub fn select_capture_action(
+    is_window_mode: bool,
+    window_captured: bool,
+    has_previous_frame: bool,
+) -> WindowCaptureAction {
+    if !is_window_mode {
+        WindowCaptureAction::CapturePrimaryDesktop
+    } else if window_captured {
+        WindowCaptureAction::UseCapturedWindowFrame
+    } else if has_previous_frame {
+        WindowCaptureAction::ReusePreviousFrame
+    } else {
+        WindowCaptureAction::EmitBlankBlackFrame
+    }
+}
+
+/// Converts a `Duration` to Media Foundation 100-nanosecond units.
+#[inline]
+pub fn duration_to_100ns(d: std::time::Duration) -> i64 {
+    let ticks = d.as_nanos() / 100;
+    ticks.min(i64::MAX as u128) as i64
+}
+
+/// Tracks active (unpaused) recording duration and computes strictly monotonic
+/// video PTS/durations and audio-frame-aligned audio PTS/durations.
+#[derive(Debug, Clone)]
+pub struct RecordingClock {
+    nominal_frame_dur_100ns: i64,
+    active_elapsed: std::time::Duration,
+    last_active_at: Option<std::time::Duration>,
+    paused: bool,
+    last_video_pts_100ns: Option<i64>,
+    written_audio_frames: u64,
+}
+
+impl RecordingClock {
+    pub fn new(fps: u32) -> Self {
+        let safe_fps = fps.max(1) as i64;
+        let nominal_frame_dur_100ns = (10_000_000i64 / safe_fps).max(1);
+        Self {
+            nominal_frame_dur_100ns,
+            active_elapsed: std::time::Duration::ZERO,
+            last_active_at: None,
+            paused: false,
+            last_video_pts_100ns: None,
+            written_audio_frames: 0,
+        }
+    }
+
+    /// Marks the current tick as paused so elapsed time during pause is excluded.
+    pub fn on_pause_tick(&mut self) {
+        self.paused = true;
+        self.last_active_at = None;
+    }
+
+    /// Advances the active clock to `now_since_start` and returns
+    /// `(video_pts_100ns, frame_dur_100ns, active_elapsed_ms)`.
+    pub fn advance_video_frame(&mut self, now_since_start: std::time::Duration) -> (i64, i64, u64) {
+        if self.last_video_pts_100ns.is_none() {
+            self.paused = false;
+            self.last_active_at = Some(now_since_start);
+            self.last_video_pts_100ns = Some(0);
+            return (0, self.nominal_frame_dur_100ns, 0);
+        }
+
+        if self.paused || self.last_active_at.is_none() {
+            // Resuming after a pause: advance by one nominal frame interval so the
+            // resumed frame is strictly after the pre-pause frame without including
+            // the paused interval.
+            self.paused = false;
+            self.last_active_at = Some(now_since_start);
+            let step = std::time::Duration::from_nanos((self.nominal_frame_dur_100ns as u64) * 100);
+            self.active_elapsed = self.active_elapsed.saturating_add(step);
+        } else if let Some(prev_at) = self.last_active_at {
+            let delta = now_since_start.saturating_sub(prev_at);
+            self.last_active_at = Some(now_since_start);
+            self.active_elapsed = self.active_elapsed.saturating_add(delta);
+        }
+
+        let prev_pts = self.last_video_pts_100ns.unwrap_or(0);
+        let raw_pts = duration_to_100ns(self.active_elapsed);
+        let pts = raw_pts.max(prev_pts.saturating_add(1));
+        let dur = (pts - prev_pts).max(1);
+        self.last_video_pts_100ns = Some(pts);
+        let elapsed_ms = (self.active_elapsed.as_millis()).min(u64::MAX as u128) as u64;
+        (pts, dur, elapsed_ms)
+    }
+
+    /// Computes how many audio frames to write on this tick so audio stays aligned
+    /// with active elapsed time even when video capture slows down.
+    pub fn audio_frames_for_tick(&self, sample_rate: u32, min_frames: usize, max_frames: usize) -> usize {
+        let sr = sample_rate.max(1) as u128;
+        let active_plus_one_frame_100ns =
+            (duration_to_100ns(self.active_elapsed) + self.nominal_frame_dur_100ns).max(0) as u128;
+        let target_total_frames = ((active_plus_one_frame_100ns * sr) / 10_000_000u128) as u64;
+        let needed = target_total_frames.saturating_sub(self.written_audio_frames) as usize;
+        needed.clamp(min_frames.max(1), max_frames.max(min_frames.max(1)))
+    }
+
+    /// Advances the written audio frame counter by `frame_count` and returns
+    /// `(audio_pts_100ns, audio_dur_100ns)` derived from exact written frame counts.
+    pub fn next_audio_sample_timing(&mut self, frame_count: usize, sample_rate: u32) -> (i64, i64) {
+        let sr = (sample_rate.max(1)) as i128;
+        let start_frames = self.written_audio_frames as i128;
+        let end_frames = start_frames + (frame_count as i128);
+        let pts = ((start_frames * 10_000_000i128) / sr) as i64;
+        let end_pts = ((end_frames * 10_000_000i128) / sr) as i64;
+        let dur = (end_pts - pts).max(1);
+        self.written_audio_frames = end_frames as u64;
+        (pts, dur)
+    }
+
+    pub fn active_elapsed_ms(&self) -> u64 {
+        (self.active_elapsed.as_millis()).min(u64::MAX as u128) as u64
+    }
+
+    pub fn written_audio_frames(&self) -> u64 {
+        self.written_audio_frames
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +554,91 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!((out[0] - 0.5).abs() < 0.001);
         assert!((out[1] + 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn recording_clock_tracks_monotonic_pts_across_slow_captures_and_pause_gaps() {
+        use std::time::Duration;
+
+        let mut clock = RecordingClock::new(30);
+
+        // First frame at t = 0
+        let (pts0, dur0, ms0) = clock.advance_video_frame(Duration::from_millis(0));
+        assert_eq!(pts0, 0);
+        assert_eq!(dur0, 333_333);
+        assert_eq!(ms0, 0);
+
+        // Normal 33ms frame
+        let (pts1, dur1, ms1) = clock.advance_video_frame(Duration::from_millis(33));
+        assert_eq!(pts1, 330_000);
+        assert_eq!(dur1, 330_000);
+        assert_eq!(ms1, 33);
+
+        // Slow capture: 150ms elapsed since previous frame (t = 183ms)
+        let (pts2, dur2, ms2) = clock.advance_video_frame(Duration::from_millis(183));
+        assert_eq!(pts2, 1_830_000);
+        assert_eq!(dur2, 1_500_000);
+        assert_eq!(ms2, 183);
+
+        // Audio frame target expands to cover the 150ms slow capture without drifting behind video
+        let (a_pts0, a_dur0) = clock.next_audio_sample_timing(1600, RECORDER_SAMPLE_RATE);
+        assert_eq!(a_pts0, 0);
+        assert_eq!(a_dur0, 333_333);
+        let frames_needed = clock.audio_frames_for_tick(RECORDER_SAMPLE_RATE, 1600, RECORDER_SAMPLE_RATE as usize);
+        assert!(frames_needed > 1600, "Expected expanded audio slice after slow capture, got {frames_needed}");
+        let (a_pts1, a_dur1) = clock.next_audio_sample_timing(frames_needed, RECORDER_SAMPLE_RATE);
+        assert_eq!(a_pts1, 333_333);
+        assert!(a_dur1 > 333_333);
+
+        // Pause for 5 seconds
+        clock.on_pause_tick();
+        clock.on_pause_tick();
+
+        // Resume at t = 5183ms: pause gap must be excluded from active elapsed time and PTS
+        let (pts3, dur3, ms3) = clock.advance_video_frame(Duration::from_millis(5_183));
+        assert!(pts3 > pts2, "PTS must be strictly increasing across pause resume");
+        assert_eq!(dur3, 333_333);
+        assert!(ms3 < 250, "Paused 5s gap must not inflate active elapsed_ms (got {ms3})");
+
+        // Zero-delta tick still advances PTS strictly monotonically
+        let (pts4, dur4, _ms4) = clock.advance_video_frame(Duration::from_millis(5_183));
+        assert!(pts4 > pts3);
+        assert_eq!(dur4, 1);
+    }
+
+    #[test]
+    fn select_capture_action_never_falls_back_to_desktop_in_window_mode() {
+        // Full-screen mode always captures primary desktop
+        assert_eq!(
+            select_capture_action(false, false, false),
+            WindowCaptureAction::CapturePrimaryDesktop
+        );
+        assert_eq!(
+            select_capture_action(false, true, true),
+            WindowCaptureAction::CapturePrimaryDesktop
+        );
+
+        // Window mode with successful capture uses captured window frame
+        assert_eq!(
+            select_capture_action(true, true, false),
+            WindowCaptureAction::UseCapturedWindowFrame
+        );
+        assert_eq!(
+            select_capture_action(true, true, true),
+            WindowCaptureAction::UseCapturedWindowFrame
+        );
+
+        // Window mode with failed capture reuses previous frame when available
+        assert_eq!(
+            select_capture_action(true, false, true),
+            WindowCaptureAction::ReusePreviousFrame
+        );
+
+        // Window mode with failed capture and no prior frame emits blank black frame
+        assert_eq!(
+            select_capture_action(true, false, false),
+            WindowCaptureAction::EmitBlankBlackFrame
+        );
     }
 
     fn rms(samples: &[f32]) -> f32 {
