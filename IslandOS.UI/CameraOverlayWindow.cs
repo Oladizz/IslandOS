@@ -143,6 +143,7 @@ namespace IslandOS.UI
         private SubclassProc _subclassProc;
         private bool _isSubclassed;
         private MediaCapture _mediaCapture;
+        private MediaSource _mediaSource;
         private MediaPlayer _mediaPlayer;
         private MediaPlayerElement _playerElement;
         private bool _isDragging;
@@ -189,12 +190,13 @@ namespace IslandOS.UI
                     return (false, "Camera has no active video stream.");
                 }
 
+                _mediaSource = MediaSource.CreateFromMediaFrameSource(videoSource);
                 _mediaPlayer = new MediaPlayer
                 {
                     AutoPlay = true,
                     IsMuted = true,
                     RealTimePlayback = true,
-                    Source = MediaSource.CreateFromMediaFrameSource(videoSource)
+                    Source = _mediaSource
                 };
 
                 _playerElement = new MediaPlayerElement
@@ -405,8 +407,19 @@ namespace IslandOS.UI
 
             try
             {
-                _mediaPlayer?.Dispose();
-                _mediaPlayer = null;
+                if (_mediaPlayer != null)
+                {
+                    _mediaPlayer.Source = null;
+                    _mediaPlayer.Dispose();
+                    _mediaPlayer = null;
+                }
+            }
+            catch { }
+
+            try
+            {
+                _mediaSource?.Dispose();
+                _mediaSource = null;
             }
             catch { }
 
