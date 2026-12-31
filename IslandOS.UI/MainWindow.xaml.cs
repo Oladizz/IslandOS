@@ -310,6 +310,7 @@ namespace IslandOS.UI
 
         // Notification Banner State
         private bool _isNotificationShowing = false;
+        private string _notificationTargetTab = null;
         private int _notificationVersion = 0;
         private DispatcherTimer _notificationAutoHideTimer;
         private bool _isNotificationBannerHovered = false;
@@ -1097,7 +1098,7 @@ namespace IslandOS.UI
             catch { }
         }
 
-        public void ShowNotificationBanner(string appName, string title, string body, string glyph = "\uE7E7")
+        public void ShowNotificationBanner(string appName, string title, string body, string glyph = "\uE7E7", string targetTab = null)
         {
             if (!_autoNotificationExpand) return;
 
@@ -1120,6 +1121,7 @@ namespace IslandOS.UI
 
                 _contentTransitionVersion++;
                 _isNotificationShowing = true;
+                _notificationTargetTab = string.IsNullOrWhiteSpace(targetTab) ? null : targetTab;
                 _isNotificationBannerHovered = false;
                 _isNotificationBannerFocused = false;
                 _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
@@ -1183,6 +1185,7 @@ namespace IslandOS.UI
         {
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _notificationTargetTab = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
             NotificationBanner.Visibility = Visibility.Collapsed;
@@ -1253,13 +1256,15 @@ namespace IslandOS.UI
 
         private void ActivateNotificationBanner(IslandActivationSource activationSource)
         {
+            string targetTab = ResolveCollapsedTargetTab();
             _notificationVersion++;
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _notificationTargetTab = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
             NotificationBanner.Visibility = Visibility.Collapsed;
-            ExpandIsland(activationSource: activationSource);
+            ExpandIsland(targetTab, activationSource);
         }
 
         private void NotificationBannerActionButton_Click(object sender, RoutedEventArgs e)
@@ -2442,6 +2447,7 @@ namespace IslandOS.UI
             _isExpanded = true;
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _notificationTargetTab = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
             _lastExpandTick = Environment.TickCount64;
@@ -2551,12 +2557,26 @@ namespace IslandOS.UI
             }
         }
 
+        private string ResolveCollapsedTargetTab()
+        {
+            return CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: _isNotificationShowing,
+                notificationTargetTab: _notificationTargetTab,
+                isVoiceListeningActive: _isVoiceListeningActive,
+                isOsdHudActive: _isOsdHudActive,
+                isDeviceAlertActive: _isDeviceAlertActive,
+                deviceAlertTargetTab: _deviceAlertTargetTab,
+                isBatteryAlertActive: _isBatteryAlertActive,
+                isMediaActive: _isMediaActive,
+                isTimerRunning: _isTimerRunning);
+        }
+
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _cursorOutsideStartTick = 0;
             if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive && !_isRecordingActive)
             {
-                ExpandIsland(activationSource: IslandActivationSource.PointerHover);
+                ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
             }
         }
 
@@ -2628,14 +2648,7 @@ namespace IslandOS.UI
                     ? IslandActivationSource.KeyboardHotkey
                     : IslandActivationSource.PointerClick;
 
-                if (_isDeviceAlertActive)
-                    ExpandIsland(_deviceAlertTargetTab, source);
-                else if (_isMediaActive)
-                    ExpandIsland("Media", source);
-                else if (_isOsdHudActive)
-                    ExpandIsland("System", source);
-                else
-                    ExpandIsland(activationSource: source);
+                ExpandIsland(ResolveCollapsedTargetTab(), source);
             }
         }
 
@@ -2702,7 +2715,7 @@ namespace IslandOS.UI
             else if (sender == CollapsedContent && !_isExpanded)
             {
                 _suppressNextCollapsedClick = true;
-                ExpandIsland(_isDeviceAlertActive ? _deviceAlertTargetTab : null);
+                ExpandIsland(ResolveCollapsedTargetTab());
             }
         }
 
@@ -2720,6 +2733,16 @@ namespace IslandOS.UI
         {
             if (_isRecordingActive) return;
             ExpandIsland("Settings");
+        }
+
+        private void CollapsedPomodoroIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("Pomodoro");
+        }
+
+        private void CollapsedTaskIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("Tasks");
         }
 
         private void CollapsedContent_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -2793,14 +2816,14 @@ namespace IslandOS.UI
             {
                 _instance._isHidden = false;
                 _instance._appWindow.Show();
-                _instance.ExpandIsland(activationSource: activationSource);
+                _instance.ExpandIsland(_instance.ResolveCollapsedTargetTab(), activationSource);
                 _instance.SyncAudioWaveformState();
             }
             else
             {
                 if (!_instance._isExpanded)
                 {
-                    _instance.ExpandIsland(activationSource: activationSource);
+                    _instance.ExpandIsland(_instance.ResolveCollapsedTargetTab(), activationSource);
                 }
                 else
                 {
@@ -4376,7 +4399,7 @@ namespace IslandOS.UI
                     {
                         task.Notified = true;
                         SaveTasks();
-                        ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
+                        ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A", "Tasks");
                     }
                 }
                 if (refreshTaskTimes)
@@ -4723,7 +4746,7 @@ namespace IslandOS.UI
                 string trackKey = $"{title}|{artist}";
                 if (_isMediaPlaying && !string.IsNullOrEmpty(_lastMediaTrackKey) && _lastMediaTrackKey != trackKey && !_isExpanded)
                 {
-                    ShowNotificationBanner("NOW PLAYING", title, artist, "\uE189");
+                    ShowNotificationBanner("NOW PLAYING", title, artist, "\uE189", "Media");
                 }
                 if (_isMediaActive) _lastMediaTrackKey = trackKey;
 
@@ -7509,7 +7532,7 @@ namespace IslandOS.UI
 
                 if (notify)
                 {
-                    ShowNotificationBanner("FOCUS TIMER", "Focus session complete", $"Time for a {_customBreakMinutes}-minute break.", "\uE916");
+                    ShowNotificationBanner("FOCUS TIMER", "Focus session complete", $"Time for a {_customBreakMinutes}-minute break.", "\uE916", "Pomodoro");
                 }
             }
             else
@@ -7520,7 +7543,7 @@ namespace IslandOS.UI
 
                 if (notify)
                 {
-                    ShowNotificationBanner("FOCUS TIMER", "Break finished", $"Ready for your next {_customFocusMinutes}-minute session.", "\uE916");
+                    ShowNotificationBanner("FOCUS TIMER", "Break finished", $"Ready for your next {_customFocusMinutes}-minute session.", "\uE916", "Pomodoro");
                 }
             }
             SyncFocusCountdownVisuals();
@@ -8087,7 +8110,7 @@ namespace IslandOS.UI
                     : $"Saved with warning: {error}";
                 ShowNotificationBanner("RECORDING SAVED", Path.GetFileName(outputPath),
                     generateCaptions ? "Generating offline TinyASR captions (.srt)..." : "Saved to Videos\\IslandOS",
-                    "\uE7C8");
+                    "\uE7C8", "Record");
 
                 if (generateCaptions)
                 {
@@ -8116,7 +8139,7 @@ namespace IslandOS.UI
                     }
                     if (ok && !string.IsNullOrWhiteSpace(srtPath))
                     {
-                        ShowNotificationBanner("CAPTIONS READY", Path.GetFileName(srtPath), "Offline TinyASR subtitles saved beside MP4", "\uED1E");
+                        ShowNotificationBanner("CAPTIONS READY", Path.GetFileName(srtPath), "Offline TinyASR subtitles saved beside MP4", "\uED1E", "Record");
                     }
                 });
             }
@@ -9589,7 +9612,8 @@ namespace IslandOS.UI
                     "UPDATE READY",
                     $"IslandOS v{snapshot.AvailableVersion} downloaded",
                     "Click Update in pill or Settings to restart & install",
-                    "\uE896");
+                    "\uE896",
+                    "Settings");
             }
         }
 
@@ -10194,7 +10218,7 @@ namespace IslandOS.UI
         {
             if (_isRecordingActive)
             {
-                ShowNotificationBanner("VOICE PAUSED", "Recording active", "Stop screen recording to use live dictation", "\uE720");
+                ShowNotificationBanner("VOICE PAUSED", "Recording active", "Stop screen recording to use live dictation", "\uE720", "Voice");
                 return;
             }
 
@@ -10505,7 +10529,7 @@ namespace IslandOS.UI
             if (!ok)
             {
                 SetVoiceTranscript(message);
-                ShowNotificationBanner("LOLA", "Could not start mic", message, "\uE720");
+                ShowNotificationBanner("LOLA", "Could not start mic", message, "\uE720", "Voice");
                 UpdateVoiceUi(_tinyAsrService.GetSnapshot());
                 return;
             }
@@ -10605,7 +10629,7 @@ namespace IslandOS.UI
                 {
                     SetVoiceTranscript($"Mic error: {nativeErr}");
                     if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
-                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720");
+                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720", "Voice");
                 }
             }
         }
@@ -10721,7 +10745,7 @@ namespace IslandOS.UI
                 }
                 string macroReply = $"{macro.Name}: {string.Join(" · ", stepReplies)}";
                 SetVoiceTranscript(macroReply);
-                if (!_isExpanded) ShowNotificationBanner("LOLA", macro.Name, string.Join(" · ", stepReplies), "\uE720");
+                if (!_isExpanded) ShowNotificationBanner("LOLA", macro.Name, string.Join(" · ", stepReplies), "\uE720", "Voice");
                 return macroReply;
             }
 
@@ -10748,7 +10772,7 @@ namespace IslandOS.UI
                     {
                         string suggestReply = $"Did you mean \"{fuzzy.CanonicalCommand}\"? Click the person icon to save it as an alias.";
                         SetVoiceTranscript(suggestReply);
-                        if (!_isExpanded) ShowNotificationBanner("LOLA", "Did you mean?", fuzzy.CanonicalCommand, "\uE720");
+                        if (!_isExpanded) ShowNotificationBanner("LOLA", "Did you mean?", fuzzy.CanonicalCommand, "\uE720", "Voice");
                         return suggestReply;
                     }
                 }
@@ -10760,7 +10784,7 @@ namespace IslandOS.UI
             {
                 reply = $"Heard \"{rawTrimmed}\" — try: record this, allow this, study mode, take a screenshot, or \"help\".";
                 SetVoiceTranscript(reply);
-                if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", rawTrimmed, "\uE720");
+                if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", rawTrimmed, "\uE720", "Voice");
                 return reply;
             }
 
@@ -10868,7 +10892,7 @@ namespace IslandOS.UI
                             catch { }
                             string fileName = Path.GetFileName(shot.FilePath);
                             reply = $"Saved {fileName} & copied to clipboard.";
-                            ShowNotificationBanner("SCREENSHOT SAVED", fileName, "Copied to clipboard", "\uE722");
+                            ShowNotificationBanner("SCREENSHOT SAVED", fileName, "Copied to clipboard", "\uE722", "Clipboard");
                         }
                         break;
                     }
@@ -11409,7 +11433,7 @@ namespace IslandOS.UI
                 SetVoiceTranscript(finalReply);
                 if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot)
                 {
-                    ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720");
+                    ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720", "Voice");
                 }
             }
             return finalReply;
