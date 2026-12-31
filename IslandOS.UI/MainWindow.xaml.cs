@@ -366,6 +366,7 @@ namespace IslandOS.UI
         // Screen Recorder State (Phase 1)
         private ScreenRecorderController _recorderController;
         private readonly RecorderCameraCoordinator _cameraOverlayCoordinator = new RecorderCameraCoordinator();
+        private IRecorderCameraOverlay _cameraOverlay => _cameraOverlayCoordinator.ActiveOverlay;
         private DispatcherTimer _recorderTimer;
         private List<CapturableWindowInfo> _capturableWindows = new();
         private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
@@ -10674,7 +10675,7 @@ namespace IslandOS.UI
                     package.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
                     Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
                     Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
-                    try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
+                    try { _clipboardSequenceTracker.MarkSuppressed(GetClipboardSequenceNumber()); } catch { }
                 }
                 catch (FileNotFoundException)
                 {
