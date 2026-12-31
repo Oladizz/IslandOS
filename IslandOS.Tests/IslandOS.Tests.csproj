@@ -6,6 +6,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>IslandOS.Tests</RootNamespace>
+    <DefineConstants>$(DefineConstants);ISLANDOS_NO_WINRT</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,6 +37,7 @@
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
     <Compile Include="..\IslandOS.UI\NativeInterop.cs" Link="NativeInterop.cs" />
+    <Compile Include="..\IslandOS.UI\NetworkEnumerationCoordinators.cs" Link="NetworkEnumerationCoordinators.cs" />
     <Compile Include="..\IslandOS.UI\PersistenceModels.cs" Link="PersistenceModels.cs" />
     <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
     <Compile Include="..\IslandOS.UI\RecordingInteractionPolicy.cs" Link="RecordingInteractionPolicy.cs" />
@@ -43,9 +45,11 @@
     <Compile Include="..\IslandOS.UI\ScreenshotPathHelper.cs" Link="ScreenshotPathHelper.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\SingleInstanceLock.cs" Link="SingleInstanceLock.cs" />
+    <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
     <Compile Include="..\IslandOS.UI\TinyAsrService.cs" Link="TinyAsrService.cs" />
     <Compile Include="..\IslandOS.UI\TinyAsrPolicy.cs" Link="TinyAsrPolicy.cs" />
+    <Compile Include="..\IslandOS.UI\UiExceptionGuard.cs" Link="UiExceptionGuard.cs" />
     <Compile Include="..\IslandOS.UI\VoiceAssistantModels.cs" Link="VoiceAssistantModels.cs" />
     <Compile Include="..\IslandOS.UI\VoicePersonalization.cs" Link="VoicePersonalization.cs" />
     <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />

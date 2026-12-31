@@ -67,6 +67,9 @@ namespace IslandOS.UI
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
 
+        private readonly object _sampleLock = new object();
+        private int _sampleEpoch;
+
         private ulong _prevIdle;
         private ulong _prevKernel;
         private ulong _prevUser;
@@ -77,22 +80,24 @@ namespace IslandOS.UI
         private long _prevNetTick;
         private bool _hasNetSample;
 
-        public long FullCollectCount { get; private set; }
-        public long RamOnlyCollectCount { get; private set; }
+        private long _fullCollectCount;
+        private long _ramOnlyCollectCount;
+
+        public long FullCollectCount => Volatile.Read(ref _fullCollectCount);
+        public long RamOnlyCollectCount => Volatile.Read(ref _ramOnlyCollectCount);
 
         public void ResetSamples()
         {
-            _hasCpuSample = false;
-            _hasNetSample = false;
+            lock (_sampleLock)
+            {
+                _hasCpuSample = false;
+                _hasNetSample = false;
+                _sampleEpoch++;
+            }
         }
 
-        /// <summary>
-        /// Lightweight RAM-only probe using GlobalMemoryStatusEx (no CPU delta, no NIC scan).
-        /// Safe for low-frequency collapsed idle checks.
-        /// </summary>
-        public RamMetricsSnapshot CollectRamOnly()
+        private static RamMetricsSnapshot ReadRamMetricsSnapshot()
         {
-            RamOnlyCollectCount++;
             try
             {
                 var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
@@ -112,15 +117,31 @@ namespace IslandOS.UI
         }
 
         /// <summary>
+        /// Lightweight RAM-only probe using GlobalMemoryStatusEx (no CPU delta, no NIC scan).
+        /// Safe for low-frequency collapsed idle checks.
+        /// </summary>
+        public RamMetricsSnapshot CollectRamOnly()
+        {
+            Interlocked.Increment(ref _ramOnlyCollectCount);
+            return ReadRamMetricsSnapshot();
+        }
+
+        /// <summary>
         /// Full system telemetry (RAM, CPU, uptime, NIC throughput & status).
         /// Should only be invoked while the expanded System tab is actively visible.
+        /// Thread-safe for background execution alongside concurrent ResetSamples / CollectRamOnly calls.
         /// </summary>
         public SystemMetricsSnapshot Collect()
         {
-            FullCollectCount++;
-            var ram = CollectRamOnly();
-            // Do not double-count Collect() as a separate idle RAM probe
-            RamOnlyCollectCount--;
+            Interlocked.Increment(ref _fullCollectCount);
+
+            int startEpoch;
+            lock (_sampleLock)
+            {
+                startEpoch = _sampleEpoch;
+            }
+
+            var ram = ReadRamMetricsSnapshot();
 
             var snap = new SystemMetricsSnapshot
             {
@@ -139,23 +160,29 @@ namespace IslandOS.UI
                     ulong kernel = kernelFt.ToUInt64();
                     ulong user = userFt.ToUInt64();
 
-                    if (_hasCpuSample)
+                    lock (_sampleLock)
                     {
-                        ulong dIdle = idle - _prevIdle;
-                        ulong dKernel = kernel - _prevKernel;
-                        ulong dUser = user - _prevUser;
-                        ulong total = dKernel + dUser;
-                        if (total > 0)
+                        if (_sampleEpoch == startEpoch)
                         {
-                            double busy = (double)(total - dIdle) / total * 100.0;
-                            snap.CpuPercent = (int)Math.Clamp(Math.Round(busy), 0, 100);
+                            if (_hasCpuSample)
+                            {
+                                ulong dIdle = idle - _prevIdle;
+                                ulong dKernel = kernel - _prevKernel;
+                                ulong dUser = user - _prevUser;
+                                ulong total = dKernel + dUser;
+                                if (total > 0)
+                                {
+                                    double busy = (double)(total - dIdle) / total * 100.0;
+                                    snap.CpuPercent = (int)Math.Clamp(Math.Round(busy), 0, 100);
+                                }
+                            }
+
+                            _prevIdle = idle;
+                            _prevKernel = kernel;
+                            _prevUser = user;
+                            _hasCpuSample = true;
                         }
                     }
-
-                    _prevIdle = idle;
-                    _prevKernel = kernel;
-                    _prevUser = user;
-                    _hasCpuSample = true;
                 }
             }
             catch { }
@@ -212,20 +239,26 @@ namespace IslandOS.UI
                 }
 
                 long nowTick = Environment.TickCount64;
-                if (_hasNetSample && nowTick > _prevNetTick)
+                lock (_sampleLock)
                 {
-                    double dtSec = (nowTick - _prevNetTick) / 1000.0;
-                    if (dtSec > 0.05 && dtSec < 10.0)
+                    if (_sampleEpoch == startEpoch)
                     {
-                        snap.NetDownBytesPerSec = Math.Max(0, (totalRecv - _prevBytesRecv) / dtSec);
-                        snap.NetUpBytesPerSec = Math.Max(0, (totalSent - _prevBytesSent) / dtSec);
+                        if (_hasNetSample && nowTick > _prevNetTick)
+                        {
+                            double dtSec = (nowTick - _prevNetTick) / 1000.0;
+                            if (dtSec > 0.05 && dtSec < 10.0)
+                            {
+                                snap.NetDownBytesPerSec = Math.Max(0, (totalRecv - _prevBytesRecv) / dtSec);
+                                snap.NetUpBytesPerSec = Math.Max(0, (totalSent - _prevBytesSent) / dtSec);
+                            }
+                        }
+
+                        _prevBytesRecv = totalRecv;
+                        _prevBytesSent = totalSent;
+                        _prevNetTick = nowTick;
+                        _hasNetSample = true;
                     }
                 }
-
-                _prevBytesRecv = totalRecv;
-                _prevBytesSent = totalSent;
-                _prevNetTick = nowTick;
-                _hasNetSample = true;
             }
             catch { }
 
