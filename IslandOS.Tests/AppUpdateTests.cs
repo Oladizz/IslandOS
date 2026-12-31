@@ -270,7 +270,8 @@ namespace IslandOS.Tests
 
                 using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
                 {
-                    UpdatesDirectoryOverride = tempDir
+                    UpdatesDirectoryOverride = tempDir,
+                    SignatureVerifyOverride = _ => true
                 };
                 svc.SetPendingUpdateForTest(new PendingUpdateState
                 {
@@ -377,7 +378,8 @@ namespace IslandOS.Tests
                 using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
                 {
                     UpdatesDirectoryOverride = tempDir,
-                    ProcessStartOverride = _ => false
+                    ProcessStartOverride = _ => false,
+                    SignatureVerifyOverride = _ => true
                 };
                 svc.SetPendingUpdateForTest(new PendingUpdateState
                 {
@@ -874,6 +876,350 @@ namespace IslandOS.Tests
             int updateLatestIndex = workflow.IndexOf("gh release upload latest update.json --clobber", StringComparison.Ordinal);
             Assert.True(createVersionedIndex >= 0, "Expected versioned release creation command.");
             Assert.True(updateLatestIndex > createVersionedIndex, "latest/update.json must be updated only after the versioned release succeeds.");
+        }
+
+        [Fact]
+        public void ManifestUrl_TargetsLatestImmutableReleaseRedirect()
+        {
+            Assert.Equal(
+                "https://github.com/Oladizz/IslandOS/releases/latest/download/update.json",
+                AppUpdatePolicy.ManifestUrl);
+        }
+
+        [Theory]
+        [InlineData("CN=Oladizz, O=Oladizz, C=US", "AABBCCDD", null, true)]
+        [InlineData("CN=IslandOS, L=Seattle, C=US", "AABBCCDD", null, true)]
+        [InlineData("CN=\"Oladizz\", O=Example", "AABBCCDD", null, true)]
+        [InlineData("CN=Oladizz, O=Oladizz", "AA:BB:CC:DD", "aabbccdd", true)]
+        [InlineData("CN=Oladizz, O=Oladizz", "AABBCCDD", "11223344", false)]
+        [InlineData("CN=OladizzEvil, C=US", "AABBCCDD", null, false)]
+        [InlineData("CN=Attacker, OU=Oladizz, C=US", "AABBCCDD", null, false)]
+        [InlineData("", "AABBCCDD", null, false)]
+        public void IsTrustedSignerCertificate_ValidatesPublisherRdnAndOptionalThumbprint(
+            string subject,
+            string thumbprint,
+            string expectedThumbprint,
+            bool expected)
+        {
+            Assert.Equal(expected, AppUpdatePolicy.IsTrustedSignerCertificate(subject, thumbprint, expectedThumbprint));
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_SignatureVerificationFailsWithMatchingSha256_DiscardsDownloadAndFails()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("unsigned-installer-with-valid-sha256");
+                string matchingSha = ComputeSha256Hex(installerBytes);
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/v1.0.50/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.50"",
+                    ""sha256"": ""{matchingSha}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir,
+                    SignatureVerifyOverride = _ => false,
+                    HttpGetOverride = (url, ct) =>
+                    {
+                        if (url == AppUpdatePolicy.ManifestUrl)
+                        {
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                            {
+                                Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                            });
+                        }
+
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new ByteArrayContent(installerBytes)
+                        });
+                    }
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: true);
+
+                Assert.Equal(UpdateStage.Failed, status.Stage);
+                Assert.Contains("signature", status.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Empty(Directory.GetFiles(tempDir));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_ValidSha256AndSignature_StagesPendingUpdate()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("signed-installer-payload");
+                string matchingSha = ComputeSha256Hex(installerBytes);
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/v1.0.51/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.51"",
+                    ""sha256"": ""{matchingSha}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir,
+                    SignatureVerifyOverride = _ => true,
+                    HttpGetOverride = (url, ct) =>
+                    {
+                        if (url == AppUpdatePolicy.ManifestUrl)
+                        {
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                            {
+                                Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                            });
+                        }
+
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new ByteArrayContent(installerBytes)
+                        });
+                    }
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: true);
+
+                Assert.Equal(UpdateStage.ReadyToInstall, status.Stage);
+                Assert.Equal("1.0.51", status.AvailableVersion);
+                Assert.True(File.Exists(Path.Combine(tempDir, "IslandOS-Setup-1.0.51.exe")));
+                Assert.True(File.Exists(Path.Combine(tempDir, "pending-update.json")));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void LoadExistingPendingState_SignatureVerificationFailsWithMatchingSha256_CleansUpAndStaysIdle()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("tampered-unsigned-pending-installer");
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.52.exe");
+                File.WriteAllBytes(installerPath, installerBytes);
+                string matchingSha = ComputeSha256Hex(installerBytes);
+
+                string pendingJson = System.Text.Json.JsonSerializer.Serialize(new PendingUpdateState
+                {
+                    Version = "1.0.52",
+                    Sha256 = matchingSha,
+                    InstallerPath = installerPath,
+                    DownloadedAtUtc = DateTime.UtcNow
+                });
+                File.WriteAllText(Path.Combine(tempDir, "pending-update.json"), pendingJson);
+
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir,
+                    SignatureVerifyOverride = _ => false
+                };
+
+                svc.LoadExistingPendingState();
+
+                Assert.Equal(UpdateStage.Idle, svc.CurrentStatus.Stage);
+                Assert.False(File.Exists(installerPath));
+                Assert.False(File.Exists(Path.Combine(tempDir, "pending-update.json")));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void TryLaunchPendingUpdateNow_SignatureVerificationFailsWithMatchingSha256_RefusesLaunchAndCleansUp()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("unsigned-installer-bytes");
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.53.exe");
+                File.WriteAllBytes(installerPath, installerBytes);
+                string matchingSha = ComputeSha256Hex(installerBytes);
+
+                bool processStarted = false;
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir,
+                    SignatureVerifyOverride = _ => false,
+                    ProcessStartOverride = _ =>
+                    {
+                        processStarted = true;
+                        return true;
+                    }
+                };
+                svc.SetPendingUpdateForTest(new PendingUpdateState
+                {
+                    Version = "1.0.53",
+                    Sha256 = matchingSha,
+                    InstallerPath = installerPath
+                });
+
+                bool started = svc.TryLaunchPendingUpdateNow(out string err);
+
+                Assert.False(started);
+                Assert.False(processStarted);
+                Assert.Contains("signature", err, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(UpdateStage.Idle, svc.CurrentStatus.Stage);
+                Assert.False(File.Exists(installerPath));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void TryApplyPendingUpdateOnLaunchCore_SignatureVerificationFailsWithMatchingSha256_RefusesLaunchAndCleansUp()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("unsigned-launch-installer");
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.54.exe");
+                File.WriteAllBytes(installerPath, installerBytes);
+                string matchingSha = ComputeSha256Hex(installerBytes);
+
+                string pendingJson = System.Text.Json.JsonSerializer.Serialize(new PendingUpdateState
+                {
+                    Version = "1.0.54",
+                    Sha256 = matchingSha,
+                    InstallerPath = installerPath,
+                    DownloadedAtUtc = DateTime.UtcNow
+                });
+                File.WriteAllText(Path.Combine(tempDir, "pending-update.json"), pendingJson);
+
+                bool launched = false;
+                bool result = AppUpdateService.TryApplyPendingUpdateOnLaunchCore(
+                    tempDir,
+                    new Version(1, 0, 40, 0),
+                    signatureVerifier: _ => false,
+                    startOverride: _ =>
+                    {
+                        launched = true;
+                        return true;
+                    });
+
+                Assert.False(result);
+                Assert.False(launched);
+                Assert.False(File.Exists(installerPath));
+                Assert.False(File.Exists(Path.Combine(tempDir, "pending-update.json")));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void TryApplyPendingUpdateOnLaunchCore_ValidSha256AndSignature_LaunchesInstaller()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("signed-launch-installer");
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.55.exe");
+                File.WriteAllBytes(installerPath, installerBytes);
+                string matchingSha = ComputeSha256Hex(installerBytes);
+
+                string pendingJson = System.Text.Json.JsonSerializer.Serialize(new PendingUpdateState
+                {
+                    Version = "1.0.55",
+                    Sha256 = matchingSha,
+                    InstallerPath = installerPath,
+                    DownloadedAtUtc = DateTime.UtcNow
+                });
+                File.WriteAllText(Path.Combine(tempDir, "pending-update.json"), pendingJson);
+
+                ProcessStartInfo launchedPsi = null;
+                bool result = AppUpdateService.TryApplyPendingUpdateOnLaunchCore(
+                    tempDir,
+                    new Version(1, 0, 40, 0),
+                    signatureVerifier: _ => true,
+                    startOverride: psi =>
+                    {
+                        launchedPsi = psi;
+                        return true;
+                    });
+
+                Assert.True(result);
+                Assert.NotNull(launchedPsi);
+                Assert.Equal(installerPath, launchedPsi.FileName);
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void VerifyAuthenticodeSignature_UnsignedFile_ReturnsFalse()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                string unsignedFile = Path.Combine(tempDir, "unsigned.exe");
+                File.WriteAllBytes(unsignedFile, Encoding.UTF8.GetBytes("not-a-signed-pe"));
+                Assert.False(AppUpdateService.VerifyAuthenticodeSignature(unsignedFile));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void BuildWorkflowAndInstaller_EnforceCodeSigningChecksumsAndSlsaAttestations()
+        {
+            string root = GetRepoRoot();
+            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
+            string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "build.yml"));
+
+            // Inno Setup signs both installer and uninstaller.
+            Assert.Contains("SignTool=signtool", iss);
+            Assert.Contains("SignedUninstaller=yes", iss);
+
+            // Release job permissions include OIDC + attestations.
+            Assert.Contains("id-token: write", workflow);
+            Assert.Contains("attestations: write", workflow);
+
+            // Signing, verification, SHA256SUMS.txt, and SLSA attestations are wired in order.
+            int prepareIdx = workflow.IndexOf("Prepare Code Signing Certificate", StringComparison.Ordinal);
+            int signBinariesIdx = workflow.IndexOf("Sign Application Binaries", StringComparison.Ordinal);
+            int innoIdx = workflow.IndexOf("Build Setup Wizard (Inno Setup)", StringComparison.Ordinal);
+            int verifySigIdx = workflow.IndexOf("Verify Authenticode Signatures", StringComparison.Ordinal);
+            int packageIdx = workflow.IndexOf("Package Standalone Zip & Generate Update Manifest", StringComparison.Ordinal);
+            int attestIdx = workflow.IndexOf("actions/attest-build-provenance", StringComparison.Ordinal);
+            int publishIdx = workflow.IndexOf("Publish Versioned Release", StringComparison.Ordinal);
+
+            Assert.True(prepareIdx >= 0, "Expected code-signing certificate preparation step.");
+            Assert.True(signBinariesIdx > prepareIdx, "Application binaries must be signed after certificate prep.");
+            Assert.True(innoIdx > signBinariesIdx, "Inno Setup must build after application binaries are signed.");
+            Assert.True(verifySigIdx > innoIdx, "Signature verification must run after Inno Setup builds the installer.");
+            Assert.True(packageIdx > verifySigIdx, "Zip packaging must run after signature verification.");
+            Assert.True(attestIdx > packageIdx, "SLSA provenance attestation must run after packaging.");
+            Assert.True(publishIdx > attestIdx, "Release publishing must run after provenance attestation.");
+
+            Assert.Contains("WINDOWS_SIGNING_CERT_BASE64", workflow);
+            Assert.Contains("/Ssigntool=", workflow);
+            Assert.Contains("verify /pa /v", workflow);
+            Assert.Contains("IslandOS-Release\\IslandOS.exe", workflow);
+            Assert.Contains("IslandOS-Release\\islandos_core.dll", workflow);
+            Assert.Contains("IslandOS-Installer\\IslandOS-Setup.exe", workflow);
+            Assert.Contains("SHA256SUMS.txt", workflow);
         }
     }
 }

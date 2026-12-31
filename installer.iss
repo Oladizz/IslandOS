@@ -32,6 +32,8 @@ PrivilegesRequired=lowest
 SetupIconFile=IslandOS.UI\Assets\IslandOS.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=yes
+SignTool=signtool
+SignedUninstaller=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

@@ -48,8 +48,10 @@ namespace IslandOS.UI
     {
         public const string Owner = "Oladizz";
         public const string Repo = "IslandOS";
-        public const string ManifestUrl = "https://github.com/Oladizz/IslandOS/releases/download/latest/update.json";
+        public const string ManifestUrl = "https://github.com/Oladizz/IslandOS/releases/latest/download/update.json";
         public const string TrustedDownloadPathPrefix = "/Oladizz/IslandOS/releases/download/";
+        public const string ExpectedPublisherName = "Oladizz";
+        public const string ExpectedSignerThumbprint = "";
         public const string InnoAppId = "{D142981E-4B07-4C78-9B9D-14C78160B5B1}";
         public const string PostUpdateRelaunchArg = "--post-update";
 
@@ -215,6 +217,121 @@ namespace IslandOS.UI
         public static string BuildInstallerFileName(Version v)
         {
             return string.Format(CultureInfo.InvariantCulture, "IslandOS-Setup-{0}.exe", FormatVersion(v));
+        }
+
+        /// <summary>
+        /// Validates that an Authenticode signer certificate belongs to the expected IslandOS publisher,
+        /// and matches the pinned certificate thumbprint when configured.
+        /// </summary>
+        public static bool IsTrustedSignerCertificate(string subject, string thumbprint, string expectedThumbprint = null)
+        {
+            string pinnedThumbprint = string.IsNullOrWhiteSpace(expectedThumbprint)
+                ? ExpectedSignerThumbprint
+                : expectedThumbprint;
+
+            if (!string.IsNullOrWhiteSpace(pinnedThumbprint))
+            {
+                string normalizedExpected = NormalizeThumbprint(pinnedThumbprint);
+                string normalizedActual = NormalizeThumbprint(thumbprint);
+                if (string.IsNullOrEmpty(normalizedExpected) ||
+                    !string.Equals(normalizedActual, normalizedExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(subject))
+            {
+                return false;
+            }
+
+            return SubjectHasExpectedPublisherRdn(subject);
+        }
+
+        private static string NormalizeThumbprint(string thumbprint)
+        {
+            if (string.IsNullOrWhiteSpace(thumbprint)) return "";
+            var chars = new char[thumbprint.Length];
+            int count = 0;
+            foreach (char c in thumbprint)
+            {
+                if (char.IsWhiteSpace(c) || c == ':') continue;
+                chars[count++] = char.ToUpperInvariant(c);
+            }
+            return new string(chars, 0, count);
+        }
+
+        private static bool SubjectHasExpectedPublisherRdn(string subject)
+        {
+            int i = 0;
+            int len = subject.Length;
+            while (i < len)
+            {
+                while (i < len && (subject[i] == ' ' || subject[i] == ',' || subject[i] == ';')) i++;
+                if (i >= len) break;
+
+                int keyStart = i;
+                while (i < len && subject[i] != '=' && subject[i] != ',' && subject[i] != ';') i++;
+                if (i >= len || subject[i] != '=')
+                {
+                    while (i < len && subject[i] != ',' && subject[i] != ';') i++;
+                    continue;
+                }
+
+                string key = subject.Substring(keyStart, i - keyStart).Trim();
+                i++; // skip '='
+
+                while (i < len && subject[i] == ' ') i++;
+
+                string value;
+                if (i < len && subject[i] == '"')
+                {
+                    i++; // skip opening quote
+                    var sb = new System.Text.StringBuilder();
+                    while (i < len)
+                    {
+                        if (subject[i] == '"' && i + 1 < len && subject[i + 1] == '"')
+                        {
+                            sb.Append('"');
+                            i += 2;
+                            continue;
+                        }
+                        if (subject[i] == '"')
+                        {
+                            i++;
+                            break;
+                        }
+                        sb.Append(subject[i++]);
+                    }
+                    value = sb.ToString().Trim();
+                    while (i < len && subject[i] != ',' && subject[i] != ';') i++;
+                }
+                else
+                {
+                    var sb = new System.Text.StringBuilder();
+                    while (i < len && subject[i] != ',' && subject[i] != ';')
+                    {
+                        if (subject[i] == '\\' && i + 1 < len)
+                        {
+                            sb.Append(subject[i + 1]);
+                            i += 2;
+                            continue;
+                        }
+                        sb.Append(subject[i++]);
+                    }
+                    value = sb.ToString().Trim();
+                }
+
+                if ((string.Equals(key, "CN", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(key, "O", StringComparison.OrdinalIgnoreCase)) &&
+                    (string.Equals(value, ExpectedPublisherName, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(value, Repo, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 }

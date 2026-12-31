@@ -4,7 +4,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -44,6 +46,7 @@ namespace IslandOS.UI
         internal string UpdatesDirectoryOverride { get; set; }
         internal Func<string, CancellationToken, Task<HttpResponseMessage>> HttpGetOverride { get; set; }
         internal Func<ProcessStartInfo, bool> ProcessStartOverride { get; set; }
+        internal Func<string, bool> SignatureVerifyOverride { get; set; }
 
         public event Action<UpdateStatusSnapshot> StatusChanged;
 
@@ -192,16 +195,34 @@ namespace IslandOS.UI
                 if (!DetectInstalledCopy()) return false;
                 if (!ReadAutoUpdateSettingFromDisk()) return false;
 
-                var pending = ReadPendingStateFromDisk();
-                var currentVersion = GetCurrentAppVersion();
+                return TryApplyPendingUpdateOnLaunchCore(
+                    GetUpdatesDirectory(),
+                    GetCurrentAppVersion(),
+                    VerifyAuthenticodeSignature,
+                    startOverride: null);
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
+        internal static bool TryApplyPendingUpdateOnLaunchCore(
+            string updatesDir,
+            Version currentVersion,
+            Func<string, bool> signatureVerifier,
+            Func<ProcessStartInfo, bool> startOverride)
+        {
+            try
+            {
+                var pending = ReadPendingStateFromDisk(updatesDir);
                 if (pending == null) return false;
 
                 // Clean up stale installers if we are already on that version or newer.
                 if (AppUpdatePolicy.TryParseVersion(pending.Version, out var pv) &&
                     !AppUpdatePolicy.IsNewer(currentVersion, pv))
                 {
-                    CleanupStaleUpdates(pending.InstallerPath);
+                    CleanupStaleUpdates(pending.InstallerPath, updatesDir);
                     return false;
                 }
 
@@ -216,21 +237,22 @@ namespace IslandOS.UI
 
                 if (!File.Exists(pending.InstallerPath))
                 {
-                    CleanupStaleUpdates(null);
+                    CleanupStaleUpdates(null, updatesDir);
                     return false;
                 }
 
-                if (!VerifyFileSha256(pending.InstallerPath, pending.Sha256))
+                if (!VerifyFileSha256(pending.InstallerPath, pending.Sha256) ||
+                    !(signatureVerifier ?? VerifyAuthenticodeSignature)(pending.InstallerPath))
                 {
-                    CleanupStaleUpdates(pending.InstallerPath);
+                    CleanupStaleUpdates(pending.InstallerPath, updatesDir);
                     return false;
                 }
 
                 // Persist attempt count BEFORE launching so a failed installer can never cause a restart loop.
                 pending.LaunchInstallAttempts++;
-                WritePendingStateToDisk(pending);
+                WritePendingStateToDisk(pending, updatesDir);
 
-                return LaunchInstallerProcess(pending.InstallerPath, relaunchAfterInstall: true);
+                return LaunchInstallerProcess(pending.InstallerPath, relaunchAfterInstall: true, startOverride);
             }
             catch
             {
@@ -259,7 +281,7 @@ namespace IslandOS.UI
             return true;
         }
 
-        private void LoadExistingPendingState()
+        internal void LoadExistingPendingState()
         {
             try
             {
@@ -277,19 +299,26 @@ namespace IslandOS.UI
 
                     if (IsInstalledCopy &&
                         !string.IsNullOrWhiteSpace(pending.InstallerPath) &&
-                        File.Exists(pending.InstallerPath) &&
-                        VerifyFileSha256(pending.InstallerPath, pending.Sha256))
+                        File.Exists(pending.InstallerPath))
                     {
-                        _pending = pending;
-                        PublishStatus(new UpdateStatusSnapshot
+                        if (VerifyFileSha256(pending.InstallerPath, pending.Sha256) &&
+                            VerifyInstallerSignature(pending.InstallerPath))
                         {
-                            Stage = UpdateStage.ReadyToInstall,
-                            CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
-                            AvailableVersion = AppUpdatePolicy.FormatVersion(pv),
-                            Message = $"v{AppUpdatePolicy.FormatVersion(pv)} ready — restart to update",
-                            DownloadPercent = 100,
-                            IsInstalledCopy = IsInstalledCopy
-                        });
+                            _pending = pending;
+                            PublishStatus(new UpdateStatusSnapshot
+                            {
+                                Stage = UpdateStage.ReadyToInstall,
+                                CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
+                                AvailableVersion = AppUpdatePolicy.FormatVersion(pv),
+                                Message = $"v{AppUpdatePolicy.FormatVersion(pv)} ready — restart to update",
+                                DownloadPercent = 100,
+                                IsInstalledCopy = IsInstalledCopy
+                            });
+                        }
+                        else
+                        {
+                            CleanupStaleUpdates(pending.InstallerPath, updatesDir);
+                        }
                     }
                 }
             }
@@ -403,7 +432,8 @@ namespace IslandOS.UI
                 if (_pending != null &&
                     string.Equals(_pending.Sha256, manifest.Sha256, StringComparison.OrdinalIgnoreCase) &&
                     File.Exists(_pending.InstallerPath) &&
-                    VerifyFileSha256(_pending.InstallerPath, manifest.Sha256))
+                    VerifyFileSha256(_pending.InstallerPath, manifest.Sha256) &&
+                    VerifyInstallerSignature(_pending.InstallerPath))
                 {
                     PublishStatus(new UpdateStatusSnapshot
                     {
@@ -449,6 +479,20 @@ namespace IslandOS.UI
                         CurrentVersion = currentVerText,
                         AvailableVersion = remoteVerText,
                         Message = "Update checksum mismatch — download discarded.",
+                        IsInstalledCopy = true
+                    });
+                    return CurrentStatus;
+                }
+
+                if (!VerifyInstallerSignature(tempPath))
+                {
+                    TryDeleteFile(tempPath);
+                    PublishStatus(new UpdateStatusSnapshot
+                    {
+                        Stage = UpdateStage.Failed,
+                        CurrentVersion = currentVerText,
+                        AvailableVersion = remoteVerText,
+                        Message = "Update signature verification failed — download discarded.",
                         IsInstalledCopy = true
                     });
                     return CurrentStatus;
@@ -554,7 +598,8 @@ namespace IslandOS.UI
             if (validPending == null ||
                 string.IsNullOrWhiteSpace(validPending.InstallerPath) ||
                 !File.Exists(validPending.InstallerPath) ||
-                !VerifyFileSha256(validPending.InstallerPath, validPending.Sha256))
+                !VerifyFileSha256(validPending.InstallerPath, validPending.Sha256) ||
+                !VerifyInstallerSignature(validPending.InstallerPath))
             {
                 validPending = null;
                 return false;
@@ -621,6 +666,15 @@ namespace IslandOS.UI
                     CleanupStaleUpdates(_pending.InstallerPath, GetEffectiveUpdatesDirectory());
                     _pending = null;
                     errorMessage = "Downloaded installer failed verification. Please check for updates again.";
+                    ResetStageToRestingState(errorMessage);
+                    return false;
+                }
+
+                if (!VerifyInstallerSignature(_pending.InstallerPath))
+                {
+                    CleanupStaleUpdates(_pending.InstallerPath, GetEffectiveUpdatesDirectory());
+                    _pending = null;
+                    errorMessage = "Downloaded installer failed signature verification. Please check for updates again.";
                     ResetStageToRestingState(errorMessage);
                     return false;
                 }
@@ -777,6 +831,143 @@ namespace IslandOS.UI
 
             await output.FlushAsync(ct).ConfigureAwait(false);
             return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+        }
+
+        private bool VerifyInstallerSignature(string filePath)
+        {
+            return SignatureVerifyOverride != null
+                ? SignatureVerifyOverride(filePath)
+                : VerifyAuthenticodeSignature(filePath);
+        }
+
+        private const uint WtdUiNone = 2;
+        private const uint WtdRevokeWholeChain = 1;
+        private const uint WtdChoiceFile = 1;
+        private const uint WtdStateActionVerify = 1;
+        private const uint WtdStateActionClose = 2;
+        private const uint WtdRevocationCheckChainExcludeRoot = 0x00000080;
+        private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
+        private static readonly Guid WinTrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WINTRUST_FILE_INFO
+        {
+            public uint cbStruct;
+            public IntPtr pcwszFilePath;
+            public IntPtr hFile;
+            public IntPtr pgKnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WINTRUST_DATA
+        {
+            public uint cbStruct;
+            public IntPtr pPolicyCallbackData;
+            public IntPtr pSIPClientData;
+            public uint dwUIChoice;
+            public uint fdwRevocationChecks;
+            public uint dwUnionChoice;
+            public IntPtr pFile;
+            public uint dwStateAction;
+            public IntPtr hWVTStateData;
+            public IntPtr pwszURLReference;
+            public uint dwProvFlags;
+            public uint dwUIContext;
+            public IntPtr pSignatureSettings;
+        }
+
+        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint WinVerifyTrust(
+            IntPtr hwnd,
+            [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID,
+            ref WINTRUST_DATA pWVTData);
+
+        /// <summary>
+        /// Verifies the Windows Authenticode signature via WinVerifyTrust (WINTRUST_ACTION_GENERIC_VERIFY_V2)
+        /// and validates the signer certificate identity against AppUpdatePolicy.
+        /// Fails closed on non-Windows platforms or any verification error.
+        /// </summary>
+        internal static bool VerifyAuthenticodeSignature(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath) || !OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
+            IntPtr filePathPtr = IntPtr.Zero;
+            IntPtr fileInfoPtr = IntPtr.Zero;
+            bool verifyCalled = false;
+            var wvtData = new WINTRUST_DATA();
+
+            try
+            {
+                filePathPtr = Marshal.StringToCoTaskMemUni(filePath);
+                var fileInfo = new WINTRUST_FILE_INFO
+                {
+                    cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>(),
+                    pcwszFilePath = filePathPtr,
+                    hFile = IntPtr.Zero,
+                    pgKnownSubject = IntPtr.Zero
+                };
+
+                fileInfoPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<WINTRUST_FILE_INFO>());
+                Marshal.StructureToPtr(fileInfo, fileInfoPtr, fDeleteOld: false);
+
+                wvtData = new WINTRUST_DATA
+                {
+                    cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
+                    pPolicyCallbackData = IntPtr.Zero,
+                    pSIPClientData = IntPtr.Zero,
+                    dwUIChoice = WtdUiNone,
+                    fdwRevocationChecks = WtdRevokeWholeChain,
+                    dwUnionChoice = WtdChoiceFile,
+                    pFile = fileInfoPtr,
+                    dwStateAction = WtdStateActionVerify,
+                    hWVTStateData = IntPtr.Zero,
+                    pwszURLReference = IntPtr.Zero,
+                    dwProvFlags = WtdRevocationCheckChainExcludeRoot,
+                    dwUIContext = 0,
+                    pSignatureSettings = IntPtr.Zero
+                };
+
+                uint status = WinVerifyTrust(InvalidHandleValue, WinTrustActionGenericVerifyV2, ref wvtData);
+                verifyCalled = true;
+                if (status != 0)
+                {
+                    return false;
+                }
+
+                using var baseCert = X509Certificate.CreateFromSignedFile(filePath);
+                using var cert = new X509Certificate2(baseCert);
+                return AppUpdatePolicy.IsTrustedSignerCertificate(cert.Subject, cert.Thumbprint);
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (verifyCalled)
+                {
+                    try
+                    {
+                        wvtData.dwStateAction = WtdStateActionClose;
+                        _ = WinVerifyTrust(InvalidHandleValue, WinTrustActionGenericVerifyV2, ref wvtData);
+                    }
+                    catch { }
+                }
+
+                if (fileInfoPtr != IntPtr.Zero)
+                {
+                    Marshal.FreeCoTaskMem(fileInfoPtr);
+                }
+
+                if (filePathPtr != IntPtr.Zero)
+                {
+                    Marshal.FreeCoTaskMem(filePathPtr);
+                }
+            }
         }
 
         private static bool VerifyFileSha256(string filePath, string expectedHex)
