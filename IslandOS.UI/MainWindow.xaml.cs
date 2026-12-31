@@ -4972,15 +4972,17 @@ namespace IslandOS.UI
                             DecodePixelType = DecodePixelType.Logical
                         };
                         bmp.UriSource = new Uri(item.ThumbnailPath);
-                        artBorder.Child = new Image
+                        var thumbImage = new Image
                         {
                             Source = bmp,
                             Stretch = Stretch.UniformToFill
                         };
+                        AutomationHelper.SetDecorative(thumbImage);
+                        artBorder.Child = thumbImage;
                     }
                     else
                     {
-                        artBorder.Child = new FontIcon
+                        var fallbackIcon = new FontIcon
                         {
                             Glyph = "\uE189",
                             FontSize = 12,
@@ -4988,6 +4990,8 @@ namespace IslandOS.UI
                             HorizontalAlignment = HorizontalAlignment.Center,
                             VerticalAlignment = VerticalAlignment.Center
                         };
+                        AutomationHelper.SetDecorative(fallbackIcon);
+                        artBorder.Child = fallbackIcon;
                     }
                     Grid.SetColumn(artBorder, 0);
                     rowGrid.Children.Add(artBorder);
@@ -5022,6 +5026,7 @@ namespace IslandOS.UI
                             : Windows.UI.Color.FromArgb(255, 148, 163, 184)),
                         VerticalAlignment = VerticalAlignment.Center
                     };
+                    AutomationHelper.SetDecorative(playIcon);
                     Grid.SetColumn(playIcon, 2);
                     rowGrid.Children.Add(playIcon);
 
@@ -7446,7 +7451,7 @@ namespace IslandOS.UI
                 {
                     dots[i].Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                     dots[i].BorderThickness = new Thickness(0);
-                    dots[i].Child = new FontIcon
+                    var checkIcon = new FontIcon
                     {
                         Glyph = "\uE73E",
                         FontSize = 9,
@@ -7454,6 +7459,8 @@ namespace IslandOS.UI
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
+                    AutomationHelper.SetDecorative(checkIcon);
+                    dots[i].Child = checkIcon;
                 }
                 else
                 {

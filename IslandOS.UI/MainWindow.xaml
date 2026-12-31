@@ -329,6 +329,8 @@
                                 VerticalAlignment="Center"
                                 Opacity="0"
                                 Visibility="Collapsed"
+                                AutomationProperties.LandmarkType="Custom"
+                                AutomationProperties.LocalizedLandmarkType="Recording controls"
                                 AutomationProperties.Name="Screen recording controls">
                         <Ellipse x:Name="RecPillDot" Width="8" Height="8" Fill="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         <TextBlock x:Name="RecPillTimerText"
@@ -486,6 +488,8 @@
                     <!-- TOP NAVIGATION BAR (Colorful Icons + Keyboard Navigation + Opt-in Hover-to-Switch + Drag-to-Move when unlocked) -->
                     <Grid x:Name="TopNav" Grid.Row="0" HorizontalAlignment="Stretch" Margin="0,0,0,6"
                           Background="Transparent"
+                          AutomationProperties.LandmarkType="Navigation"
+                          AutomationProperties.Name="Module navigation"
                           GotFocus="TopNav_GotFocus"
                           LostFocus="TopNav_LostFocus"
                           PointerPressed="TopNav_PointerPressed"
@@ -608,10 +612,15 @@
                     </Grid>
 
                     <!-- MODULE CONTENT AREA -->
-                    <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,8,0,0">
+                    <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,8,0,0"
+                          AutomationProperties.LandmarkType="Main"
+                          AutomationProperties.Name="Dashboard content">
 
                         <!-- 1. MEDIA PANEL -->
-                        <StackPanel x:Name="MediaPanel" Visibility="Visible" Spacing="12">
+                        <StackPanel x:Name="MediaPanel" Visibility="Visible" Spacing="12"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Media">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -631,7 +640,7 @@
                                         <Ellipse x:Name="MediaSourceDot" Width="6" Height="6" Fill="#1DB954" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="MediaSourceStatusText" Text="" Foreground="#8E95A2" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
-                                    <TextBlock x:Name="MediaTitleText" Text="No Track" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="17" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                    <TextBlock x:Name="MediaTitleText" Text="No Track" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="17" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" AutomationProperties.HeadingLevel="Level2"/>
                                     <TextBlock x:Name="MediaArtistText" Text="" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                                 </StackPanel>
 
@@ -675,20 +684,23 @@
                             <!-- Continue Listening / Recently Played History -->
                             <Border x:Name="MediaHistorySection" Visibility="Collapsed" Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="10,8">
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="Recent" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Recent" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                     <StackPanel x:Name="MediaHistoryPanel" Spacing="4"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
 
                         <!-- 2. CALENDAR PANEL (Single-Month Grid + Colorful Agenda) -->
-                        <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Spacing="12">
+                        <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Spacing="12"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Calendar">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="CalendarDateText" Text="TODAY" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level2"/>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                     <controls:AccessibleIconButton Click="CalendarPrev_Click" AccessibleName="Previous day" Glyph="&#xE76B;" GlyphSize="12" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" Foreground="#38BDF8" Width="28" Height="28" Padding="0" CornerRadius="6"/>
                                     <Button Click="CalendarToday_Click" Content="Today" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" Height="28" Padding="10,0" CornerRadius="6"/>
@@ -753,13 +765,16 @@
 
                             <!-- Single-Month Calendar Grid View -->
                             <StackPanel x:Name="CalendarGridView" Visibility="Collapsed" Spacing="8" HorizontalAlignment="Stretch">
-                                <TextBlock x:Name="SingleMonthText" Text="" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="SingleMonthText" Text="" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4" AutomationProperties.HeadingLevel="Level3"/>
                                 <Grid x:Name="SingleMonthGrid" HorizontalAlignment="Stretch"/>
                             </StackPanel>
                         </StackPanel>
 
                         <!-- 3. TASKS PANEL -->
-                        <StackPanel x:Name="TasksPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="TasksPanel" Visibility="Collapsed" Spacing="10"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Tasks">
                             <Grid x:Name="TaskInputContainer">
                                 <Grid x:Name="TaskDefaultInputGrid" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
@@ -839,15 +854,20 @@
                         </StackPanel>
 
                         <!-- 4. CLIPBOARD PANEL (Strictly Single-Line + Copied Image Preview) -->
-                        <StackPanel x:Name="ClipboardPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="ClipboardPanel" Visibility="Collapsed" Spacing="10"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Clipboard">
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
 
-                                <TextBlock x:Name="ClipboardHeaderTitle" Grid.Column="0" Text="Clipboard" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <Grid x:Name="ClipboardSearchContainer" Grid.Column="0" Visibility="Collapsed">
+                                <TextBlock x:Name="ClipboardHeaderTitle" Grid.Column="0" Text="Clipboard" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+                                <Grid x:Name="ClipboardSearchContainer" Grid.Column="0" Visibility="Collapsed"
+                                      AutomationProperties.LandmarkType="Search"
+                                      AutomationProperties.Name="Search clipboard history">
                                     <TextBox x:Name="ClipboardSearchBox" AutomationProperties.Name="Search clipboard history" AutomationProperties.HelpText="Filter clipboard items by text, image, or source application" PlaceholderText="Search" TextChanged="ClipboardSearchBox_TextChanged" KeyDown="ClipboardSearchBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" VerticalAlignment="Center" Padding="30,5,10,5" FontSize="12.5"/>
                                     <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="#8E95A2" HorizontalAlignment="Left" Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
@@ -937,7 +957,10 @@
                         </StackPanel>
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->
-                        <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
+                        <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Shelf">
                             <StackPanel.Resources>
                                 <DataTemplate x:Key="ShelfFileCardTemplate">
                                     <Grid CornerRadius="8"
@@ -1032,7 +1055,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#EC4899" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                    <TextBlock x:Name="ShelfStatusText" Text="Drop files here" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="ShelfStatusText" Text="Drop files here" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                     <controls:AccessibleIconButton Click="AddFilesToShelf_Click" AccessibleName="Add files" Glyph="&#xE710;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
@@ -1057,7 +1080,10 @@
                         </StackPanel>
 
                         <!-- 6. POMODORO / FOCUS PANEL (Circular Ring + Mode Switch + ETA + Live Steppers) -->
-                        <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Spacing="10"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Focus Timer">
                             <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,12">
                                 <Grid RowSpacing="12">
                                     <Grid.RowDefinitions>
@@ -1081,7 +1107,7 @@
                                         </Border>
 
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
                                             <StackPanel x:Name="PomodoroSessionsPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                                 <Border x:Name="PomoDot0" CornerRadius="7" Width="14" Height="14" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
                                                 <Border x:Name="PomoDot1" CornerRadius="7" Width="14" Height="14" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
@@ -1159,7 +1185,10 @@
                         </StackPanel>
 
                         <!-- 7. SYSTEM & LIVE METRICS PANEL (Interactive) -->
-                        <StackPanel x:Name="SystemPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="SystemPanel" Visibility="Collapsed" Spacing="10"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="System">
                             <!-- Live Metrics Row: CPU, RAM, Network -->
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -1182,7 +1211,7 @@
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                                 <FontIcon Glyph="&#xE950;" FontSize="11" Foreground="#22D3EE" AutomationProperties.AccessibilityView="Raw"/>
-                                                <TextBlock Text="CPU" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="CPU" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                             </StackPanel>
                                             <TextBlock x:Name="SysUptimeText" Text="Up 0h 0m" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
@@ -1203,7 +1232,7 @@
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                                 <FontIcon x:Name="SysRamIcon" Glyph="&#xE964;" FontSize="11" Foreground="#A855F7" AutomationProperties.AccessibilityView="Raw"/>
-                                                <TextBlock Text="RAM" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <TextBlock Text="RAM" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                             </StackPanel>
                                             <TextBlock x:Name="SysRamDetailText" Text="0.0 / 0.0 GB" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
@@ -1227,7 +1256,7 @@
                                         <StackPanel Spacing="2" VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal" Spacing="5">
                                                 <FontIcon Glyph="&#xE774;" FontSize="11.5" Foreground="#10B981" AutomationProperties.AccessibilityView="Raw"/>
-                                                <TextBlock Text="Network" Foreground="#F4F4F6" FontSize="11" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Network" Foreground="#F4F4F6" FontSize="11" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                             </StackPanel>
                                             <TextBlock x:Name="SysNetDownText" Text="↓ 0 KB/s" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="Bold"/>
                                             <TextBlock x:Name="SysNetUpText" Text="↑ 0 KB/s" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold"/>
@@ -1248,7 +1277,7 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                             <FontIcon Glyph="&#xE7F6;" FontSize="11.5" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                            <TextBlock x:Name="SysAudioDeviceText" Text="Default Audio Output" Foreground="#8E95A2" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="SysAudioDeviceText" Text="Default Audio Output" Foreground="#8E95A2" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
                                         </StackPanel>
                                         <Button x:Name="SysMicMuteBtn" Grid.Column="1" Click="SysMicMuteBtn_Click" Background="#1E2026" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="Mute / Unmute Mic" AutomationProperties.Name="Mute microphone">
                                             <FontIcon x:Name="SysMicMuteIcon" Glyph="&#xE720;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
@@ -1323,7 +1352,10 @@
                         </StackPanel>
 
                         <!-- 7B. DATA GUARD PANEL (Simple App Allowlist Firewall) -->
-                        <StackPanel x:Name="DataGuardPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="DataGuardPanel" Visibility="Collapsed" Spacing="10"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Data Guard">
                             <!-- Header & Master Switch -->
                             <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12,9">
                                 <Grid ColumnSpacing="10">
@@ -1339,7 +1371,7 @@
 
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                         <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                                            <TextBlock Text="Data Guard" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Data Guard" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
                                             <Border x:Name="DataGuardStatusBadge" Visibility="Collapsed" Background="#1E2026" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
                                                 <TextBlock x:Name="DataGuardStatusBadgeText" Text="ON" Foreground="#8E95A2" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             </Border>
@@ -1372,7 +1404,9 @@
 
                             <!-- Sub-View 1: Allowed Apps Checklist -->
                             <StackPanel x:Name="DataGuardAppsView" Spacing="8">
-                                <Grid x:Name="DataGuardSearchContainer" Visibility="Collapsed">
+                                <Grid x:Name="DataGuardSearchContainer" Visibility="Collapsed"
+                                      AutomationProperties.LandmarkType="Search"
+                                      AutomationProperties.Name="Search Data Guard apps">
                                     <TextBox x:Name="DataGuardSearchBox" AutomationProperties.Name="Search Data Guard apps" PlaceholderText="Search" TextChanged="DataGuardSearchBox_TextChanged" KeyDown="DataGuardSearchBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" VerticalAlignment="Center" Padding="28,5,10,5" FontSize="12"/>
                                     <FontIcon Glyph="&#xE721;" FontSize="11.5" Foreground="#8E95A2" HorizontalAlignment="Left" Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
@@ -1500,7 +1534,10 @@
                         </StackPanel>
 
                         <!-- 7C. SCREEN RECORDER PANEL (Split Record Source + Split Mic Audio Mode Dropdowns) -->
-                        <StackPanel x:Name="RecordPanel" Visibility="Collapsed" Spacing="9">
+                        <StackPanel x:Name="RecordPanel" Visibility="Collapsed" Spacing="9"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Screen Recorder">
                             <!-- Header & Split Record Button (Record | ▾ Screen / Window) -->
                             <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12,9">
                                 <Grid ColumnSpacing="10">
@@ -1511,7 +1548,7 @@
                                     <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                                             <FontIcon Glyph="&#xE7C8;" FontSize="14" Foreground="#F4F4F6" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                            <TextBlock Text="Screen Recorder" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Screen Recorder" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
                                         </StackPanel>
                                         <TextBlock x:Name="RecordStatusText" Text="Videos\IslandOS" Foreground="#8E95A2" FontSize="11" TextWrapping="Wrap"/>
                                     </StackPanel>
@@ -1628,7 +1665,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="1">
-                                        <TextBlock Text="Last Recording" Foreground="#8E95A2" FontSize="10.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Last Recording" Foreground="#8E95A2" FontSize="10.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                         <TextBlock x:Name="RecordLastFileNameText" Text="" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -1644,7 +1681,10 @@
                         </StackPanel>
 
                         <!-- 7D. LOLA PANEL (Offline Voice Typing + Commands + RNNoise) -->
-                        <StackPanel x:Name="VoicePanel" Visibility="Collapsed" Spacing="9">
+                        <StackPanel x:Name="VoicePanel" Visibility="Collapsed" Spacing="9"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Lola">
                             <!-- Unwrapped Header (sits directly on the Island canvas) -->
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -1652,7 +1692,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
-                                    <TextBlock Text="Lola" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Lola" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
                                     <TextBlock x:Name="VoiceStatusText" Text="34 MB offline voice model" Foreground="#8E95A2" FontSize="11.5" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -1721,15 +1761,18 @@
                         </StackPanel>
 
                         <!-- 8. SETTINGS PANEL -->
-                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="8">
-                            <TextBlock Text="Settings" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold"/>
+                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="8"
+                                    AutomationProperties.LandmarkType="Custom"
+                                    AutomationProperties.LocalizedLandmarkType="Panel"
+                                    AutomationProperties.Name="Settings">
+                            <TextBlock Text="Settings" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2"/>
 
                             <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="8" Padding="0,0,2,0">
                                     <!-- Collapsed Style: Floating Pill vs Minimal Adaptive Top Line -->
                                     <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,9">
                                         <StackPanel Spacing="7">
-                                            <TextBlock Text="Collapsed Style" Foreground="#F4F4F6" FontSize="13" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Collapsed Style" Foreground="#F4F4F6" FontSize="13" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                             <Grid ColumnSpacing="6">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
