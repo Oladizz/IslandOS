@@ -771,7 +771,7 @@ namespace IslandOS.UI
         // ====================================================================
         // 1. CENTRALIZED COLLAPSED PILL STATE MACHINE (PITCH BLACK, BORDERLESS)
         // ====================================================================
-        private void UpdateCollapsedState()
+        private void UpdateCollapsedState(bool recalculateSize = true)
         {
             UpdateCollapsedTimeText();
 
@@ -892,7 +892,7 @@ namespace IslandOS.UI
 
             ApplyShellSurfaceForCurrentMode();
 
-            if (!_isExpanded && !_isNotificationShowing)
+            if (recalculateSize && !_isExpanded && !_isNotificationShowing)
             {
                 RecalculateTargetSize();
             }
@@ -1784,6 +1784,19 @@ namespace IslandOS.UI
         private void StartSpringAnimation()
         {
             if (_hwnd == IntPtr.Zero) return;
+            if (!_isAnimating && IslandLayoutMath.IsSpringSettled(
+                    _currentWidth, _targetWidth, _velW,
+                    _currentHeight, _targetHeight, _velH,
+                    _currentRadius, _targetRadius, _velR))
+            {
+                _currentWidth = _targetWidth;
+                _currentHeight = _targetHeight;
+                _currentRadius = _targetRadius;
+                _velW = _velH = _velR = 0;
+                ApplyCompactCollapsedHwndIfSettled();
+                return;
+            }
+
             EnsureCanvasHwndMode();
             if (!_isAnimating)
             {
@@ -1834,10 +1847,10 @@ namespace IslandOS.UI
                 _currentRadius += _velR * subDt;
             }
 
-            bool settled =
-                Math.Abs(_targetWidth - _currentWidth) < 0.25 && Math.Abs(_velW) < 2.5 &&
-                Math.Abs(_targetHeight - _currentHeight) < 0.25 && Math.Abs(_velH) < 2.5 &&
-                Math.Abs(_targetRadius - _currentRadius) < 0.2 && Math.Abs(_velR) < 2.5;
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                _currentWidth, _targetWidth, _velW,
+                _currentHeight, _targetHeight, _velH,
+                _currentRadius, _targetRadius, _velR);
 
             if (settled)
             {
@@ -2469,7 +2482,7 @@ namespace IslandOS.UI
             CollapsedContent.Opacity = 0;
             CollapsedContentTransform.Y = -4;
             CollapsedContent.Visibility = Visibility.Visible;
-            UpdateCollapsedState();
+            UpdateCollapsedState(recalculateSize: false);
             SyncAudioWaveformState();
             RecalculateTargetSize();
 
