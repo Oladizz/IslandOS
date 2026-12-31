@@ -1799,7 +1799,7 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Voice typing" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
-                                    <ComboBoxItem Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
+                                    <ComboBoxItem x:Name="VoiceTriggerHotkeyOnlyItem" Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
                                     <ComboBoxItem Content="Show mic when typing" Tag="SmartPillPrompt"/>
                                     <ComboBoxItem Content="Listen automatically when typing" Tag="AutoListenOnFocus"/>
                                 </ComboBox>
@@ -1878,6 +1878,57 @@
                                             </Grid>
                                         </StackPanel>
                                     </Border>
+
+                                    <!-- Global Shortcuts -->
+                                    <controls:SettingsToggleCard x:Name="GlobalHotkeysToggle"
+                                                                 Title="Global Shortcuts"
+                                                                 Subtitle="Remap or disable keyboard shortcuts"
+                                                                 IsOn="True"
+                                                                 CardPadding="14,9"
+                                                                 Toggled="GlobalHotkeysToggle_Toggled">
+                                        <controls:SettingsToggleCard.FooterContent>
+                                            <StackPanel Spacing="8">
+                                                <Border x:Name="HotkeyStatusBanner"
+                                                        Visibility="Collapsed"
+                                                        Background="#26EF4444"
+                                                        BorderBrush="#F87171"
+                                                        BorderThickness="1"
+                                                        CornerRadius="6"
+                                                        Padding="8,6">
+                                                    <TextBlock x:Name="HotkeyStatusText"
+                                                               Foreground="#FCA5A5"
+                                                               FontSize="11.5"
+                                                               TextWrapping="Wrap"/>
+                                                </Border>
+                                                <StackPanel x:Name="HotkeyRowsPanel" Spacing="6"/>
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="Recorder controls only activate while recording."
+                                                               Foreground="#8E95A2"
+                                                               FontSize="11"
+                                                               VerticalAlignment="Center"
+                                                               TextWrapping="Wrap"/>
+                                                    <Button x:Name="ResetHotkeysBtn"
+                                                            Grid.Column="1"
+                                                            Click="ResetHotkeys_Click"
+                                                            Content="Reset Defaults"
+                                                            Background="#1E2026"
+                                                            BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                            BorderThickness="1"
+                                                            Foreground="#CBD5E1"
+                                                            CornerRadius="6"
+                                                            Height="26"
+                                                            Padding="10,0"
+                                                            FontSize="11"
+                                                            AutomationProperties.Name="Reset shortcuts to defaults"/>
+                                                </Grid>
+                                            </StackPanel>
+                                        </controls:SettingsToggleCard.FooterContent>
+                                    </controls:SettingsToggleCard>
 
                                     <!-- Focus Mode (Minimal Icons) -->
                                     <controls:SettingsToggleCard x:Name="FocusUiModeToggle"
