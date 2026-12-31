@@ -247,7 +247,24 @@ namespace IslandOS.UI.Tests
             // 3. WindowProc has an outer try/catch logging via App.WriteCrashLog and falling back to DefSubclassProc
             int windowProcIdx = mainWindowSource.IndexOf("private IntPtr WindowProc(", StringComparison.Ordinal);
             Assert.True(windowProcIdx >= 0, "WindowProc not found");
-            string windowProcSnippet = mainWindowSource.Substring(windowProcIdx, Math.Min(3000, mainWindowSource.Length - windowProcIdx));
+            int openBraceIdx = mainWindowSource.IndexOf('{', windowProcIdx);
+            Assert.True(openBraceIdx >= 0, "WindowProc body not found");
+            int depth = 0;
+            int closeBraceIdx = openBraceIdx;
+            for (int i = openBraceIdx; i < mainWindowSource.Length; i++)
+            {
+                if (mainWindowSource[i] == '{') depth++;
+                else if (mainWindowSource[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        closeBraceIdx = i;
+                        break;
+                    }
+                }
+            }
+            string windowProcSnippet = mainWindowSource.Substring(windowProcIdx, closeBraceIdx - windowProcIdx + 1);
             Assert.Contains("App.WriteCrashLog($\"MainWindow.WindowProc failed", windowProcSnippet);
             Assert.Contains("return DefSubclassProc(hWnd, uMsg, wParam, lParam);", windowProcSnippet);
 
