@@ -310,6 +310,29 @@
                                     <TextBlock x:Name="CollapsedTaskCount" Text="0" Foreground="#E9D5FF" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
+
+                            <!-- Upcoming Calendar Meeting Pill Badge (T-5 min) -->
+                            <Button x:Name="CollapsedMeetingIndicator"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Visibility="Collapsed"
+                                    Background="#3338BDF8"
+                                    BorderBrush="{StaticResource IslandAccentSkyBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="6,1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    Click="CollapsedMeetingIndicator_Click"
+                                    ToolTipService.ToolTip="Upcoming meeting — click to join or open Calendar"
+                                    AutomationProperties.Name="Upcoming meeting. Click to join or open Calendar">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon Glyph="&#xE787;" FontSize="10" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="CollapsedMeetingText" Text="5m" Foreground="#BAE6FD" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                     </StackPanel>
 
@@ -369,6 +392,22 @@
                         <FontIcon x:Name="BatteryIcon" Glyph="&#xE83E;" FontSize="15" Foreground="#10B981" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         <TextBlock x:Name="BatteryStateLabel" Text="Charging" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <TextBlock x:Name="BatteryText" Text="100%" Foreground="#10B981" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Transient Clipboard Copy Confirmation Chip (1.5s, never steals focus) -->
+                    <StackPanel x:Name="CollapsedClipboardChip"
+                                Orientation="Horizontal"
+                                Spacing="7"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Opacity="0"
+                                Visibility="Collapsed"
+                                IsHitTestVisible="False">
+                        <Grid Width="22" Height="22" VerticalAlignment="Center">
+                            <Ellipse Fill="#2638BDF8" AutomationProperties.AccessibilityView="Raw"/>
+                            <FontIcon x:Name="ClipboardChipIcon" Glyph="&#xE8C8;" FontSize="11" Foreground="#38BDF8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Grid>
+                        <TextBlock x:Name="ClipboardChipText" Text="Copied" Foreground="#E2E8F0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </StackPanel>
 
                     <!-- Active Screen Recording Controls Pill (Stays compact; never expands dashboard during recording) -->
@@ -491,8 +530,11 @@
 
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock x:Name="NotifBannerApp" Text="SYSTEM" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold"/>
-                                    <TextBlock x:Name="NotifBannerTime" Text="now" Foreground="#64748B" FontSize="11"/>
+                                    <TextBlock x:Name="NotifBannerApp" Text="SYSTEM" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="NotifBannerTime" Text="now" Foreground="#64748B" FontSize="11" VerticalAlignment="Center"/>
+                                    <Border x:Name="NotifBannerActionBadge" Visibility="Collapsed" Background="#2638BDF8" BorderBrush="{StaticResource IslandAccentSkyBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="NotifBannerActionText" Text="" Foreground="#BAE6FD" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="10" FontWeight="SemiBold"/>
+                                    </Border>
                                 </StackPanel>
                                 <TextBlock x:Name="NotifBannerTitle" Text="Notification" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                 <TextBlock x:Name="NotifBannerBody" Text="" Foreground="#94A3B8" FontSize="12" TextTrimming="CharacterEllipsis" MaxLines="1"/>
@@ -500,21 +542,37 @@
                         </Grid>
                     </Button>
 
-                    <controls:AccessibleIconButton x:Name="DismissNotificationButton"
-                                                   Grid.Column="1"
-                                                   Click="DismissNotification_Click"
-                                                   AccessibleName="Dismiss notification"
-                                                   Glyph="&#xE711;"
-                                                   GlyphSize="10"
-                                                   GlyphForeground="#CBD5E1"
-                                                   Background="#22FFFFFF"
-                                                   BorderThickness="0"
-                                                   CornerRadius="6"
-                                                   Width="28"
-                                                   Height="28"
-                                                   Padding="0"
-                                                   VerticalAlignment="Center"
-                                                   Margin="10,0,0,0"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <Button x:Name="NotifBannerSecondaryActionButton"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Visibility="Collapsed"
+                                Click="NotifBannerSecondaryActionButton_Click"
+                                Background="#2614B8A6"
+                                BorderBrush="{StaticResource IslandAccentTealBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Height="28"
+                                Padding="9,0"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="Allow blocked app">
+                            <TextBlock x:Name="NotifBannerSecondaryActionText" Text="Allow" Foreground="#5EEAD4" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </Button>
+
+                        <controls:AccessibleIconButton x:Name="DismissNotificationButton"
+                                                       Click="DismissNotification_Click"
+                                                       AccessibleName="Dismiss notification"
+                                                       Glyph="&#xE711;"
+                                                       GlyphSize="10"
+                                                       GlyphForeground="#CBD5E1"
+                                                       Background="#22FFFFFF"
+                                                       BorderThickness="0"
+                                                       CornerRadius="6"
+                                                       Width="28"
+                                                       Height="28"
+                                                       Padding="0"
+                                                       VerticalAlignment="Center"/>
+                    </StackPanel>
                 </Grid>
 
                 <!-- 3. EXPANDED DASHBOARD CONTENT -->
@@ -1973,6 +2031,11 @@
                                                                  Title="Notification Popups"
                                                                  IsOn="True"
                                                                  Toggled="AutoNotificationToggle_Toggled"/>
+
+                                    <controls:SettingsToggleCard x:Name="InternalAlertsToggle"
+                                                                 Title="Internal Alerts"
+                                                                 IsOn="True"
+                                                                 Toggled="InternalAlertsToggle_Toggled"/>
 
                                     <!-- Auto Updates -->
                                     <controls:SettingsToggleCard x:Name="AutoUpdateToggle"

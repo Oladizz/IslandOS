@@ -296,6 +296,13 @@ namespace IslandOS.UI
         public bool AllowEssentials { get; set; } = true;
     }
 
+    public class DataGuardBlockedEvent
+    {
+        public string ExecutablePath { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public DateTime BlockedAtUtc { get; set; }
+    }
+
     public class DataGuardResponse
     {
         public bool Ok { get; set; }
@@ -304,6 +311,7 @@ namespace IslandOS.UI
         public int AppliedRuleCount { get; set; }
         public int AllowedExecutableCount { get; set; }
         public List<string> SkippedPaths { get; set; } = new List<string>();
+        public List<DataGuardBlockedEvent> BlockedEvents { get; set; } = new List<DataGuardBlockedEvent>();
     }
 
     public readonly struct DataGuardValidationResult

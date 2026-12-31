@@ -385,6 +385,7 @@ namespace IslandOS.UI
         private bool _switchTabsOnHover = false;
         private bool _alwaysShowInAltTab = false;
         private bool _autoNotificationExpand = true;
+        private bool _internalAlertsEnabled = true;
         private bool _isDraggingFromShelf = false;
         private string _activeTab = "Media";
         private long _lastExpandTick = 0;
@@ -398,8 +399,11 @@ namespace IslandOS.UI
         // Notification Banner State
         private bool _isNotificationShowing = false;
         private string _notificationTargetTab = null;
+        private NotificationBannerAction _notificationAction = null;
         private int _notificationVersion = 0;
         private DispatcherTimer _notificationAutoHideTimer;
+        private DispatcherTimer _clipboardChipTimer;
+        private bool _isClipboardChipActive = false;
         private bool _isNotificationBannerHovered = false;
         private bool _isNotificationBannerFocused = false;
         private TimeSpan _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
@@ -478,6 +482,13 @@ namespace IslandOS.UI
         private DateTime _selectedCalendarDate = DateTime.Today;
         private DateTime _currentGridMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         private bool _isCalendarGridView = false;
+        private readonly UpcomingMeetingScheduler _upcomingMeetingScheduler = new UpcomingMeetingScheduler();
+        private UpcomingMeetingAlert _activeUpcomingMeeting = null;
+        private List<ScheduledMeetingEntry> _cachedWindowsAppointments = new List<ScheduledMeetingEntry>();
+        private DateTime _cachedWindowsAppointmentsDate = DateTime.MinValue;
+        private long _lastWindowsAppointmentsFetchTick = 0;
+        private bool _isFetchingWindowsAppointments = false;
+        private readonly DataGuardBlockedEventBuffer _dataGuardBannerRateLimiter = new DataGuardBlockedEventBuffer();
 
         // Tasks Pending Time
         private string _pendingTaskTime = null;
@@ -780,6 +791,9 @@ namespace IslandOS.UI
                 _notificationAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4200) };
                 _notificationAutoHideTimer.Tick += NotificationAutoHideTimer_Tick;
 
+                _clipboardChipTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+                _clipboardChipTimer.Tick += ClipboardChipTimer_Tick;
+
                 ApplyDepthAndNoiseToTree(CollapsedContent);
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
                 RootLayout.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootLayout_PointerPressed), true);
@@ -788,7 +802,7 @@ namespace IslandOS.UI
 
                 foreach (var layer in new FrameworkElement[]
                 {
-                    CollapsedDefaultState, CollapsedStatusBadgeRail, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
+                    CollapsedDefaultState, CollapsedStatusBadgeRail, CollapsedBattery, CollapsedClipboardChip, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
                     TimeSlide, BrandSlide, MetricsSlide, BatterySlide
                 })
                 {
@@ -942,6 +956,7 @@ namespace IslandOS.UI
             bool showUpdate = _updateReadyToInstall && !_isRecordingActive;
             bool showPomodoro = _isTimerRunning;
             bool showTasks = pendingTasks > 0;
+            bool showMeeting = _activeUpcomingMeeting != null && !_isRecordingActive && !_isVoiceListeningActive;
 
             return new CollapsedStatusBadgesState(
                 ShowRamBadge: showRam,
@@ -949,7 +964,8 @@ namespace IslandOS.UI
                 ShowVoicePromptBadge: showVoicePrompt,
                 ShowUpdateBadge: showUpdate,
                 ShowPomodoroBadge: showPomodoro,
-                ShowTaskBadge: showTasks);
+                ShowTaskBadge: showTasks,
+                ShowMeetingBadge: showMeeting);
         }
 
         private void UpdateCollapsedState(bool recalculateSize = true)
@@ -1016,6 +1032,31 @@ namespace IslandOS.UI
                     : Visibility.Collapsed;
             }
 
+            if (CollapsedMeetingIndicator != null)
+            {
+                if (badges.ShowMeetingBadge && _activeUpcomingMeeting != null)
+                {
+                    CollapsedMeetingIndicator.Visibility = Visibility.Visible;
+                    int mins = _activeUpcomingMeeting.MinutesRemaining;
+                    if (CollapsedMeetingText != null)
+                    {
+                        CollapsedMeetingText.Text = mins <= 0 ? "Now" : $"{mins}m";
+                    }
+                    string platformSuffix = string.IsNullOrWhiteSpace(_activeUpcomingMeeting.PlatformTag)
+                        ? ""
+                        : $" ({_activeUpcomingMeeting.PlatformTag})";
+                    string label = mins <= 0
+                        ? $"Meeting starting now: {_activeUpcomingMeeting.Title}{platformSuffix}"
+                        : $"Meeting in {mins}m: {_activeUpcomingMeeting.Title}{platformSuffix}";
+                    ToolTipService.SetToolTip(CollapsedMeetingIndicator, label);
+                    AutomationProperties.SetName(CollapsedMeetingIndicator, label);
+                }
+                else
+                {
+                    CollapsedMeetingIndicator.Visibility = Visibility.Collapsed;
+                }
+            }
+
             if (CollapsedExpandButton != null)
             {
                 CollapsedExpandButton.Visibility = _isRecordingActive
@@ -1045,6 +1086,10 @@ namespace IslandOS.UI
             {
                 activeLayer = CollapsedBattery;
             }
+            else if (_isClipboardChipActive && CollapsedClipboardChip != null)
+            {
+                activeLayer = CollapsedClipboardChip;
+            }
             else if (useTopLineLayer && CollapsedTopLine != null)
             {
                 activeLayer = CollapsedTopLine;
@@ -1060,7 +1105,7 @@ namespace IslandOS.UI
 
             foreach (var layer in new FrameworkElement[]
             {
-                CollapsedDefaultState, CollapsedBattery, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
+                CollapsedDefaultState, CollapsedBattery, CollapsedClipboardChip, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
                 CollapsedRecording, CollapsedVoiceListening, CollapsedTopLine
             })
             {
@@ -1241,7 +1286,13 @@ namespace IslandOS.UI
 
                         if (!string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(body))
                         {
-                            ShowNotificationBanner(appName, string.IsNullOrWhiteSpace(title) ? appName : title, body, "\uE7E7");
+                            ShowNotificationBanner(
+                                appName,
+                                string.IsNullOrWhiteSpace(title) ? appName : title,
+                                body,
+                                "\uE7E7",
+                                targetTab: null,
+                                source: NotificationSource.ExternalToast);
                         }
                     }
                 }
@@ -1249,13 +1300,43 @@ namespace IslandOS.UI
             catch { }
         }
 
-        public void ShowNotificationBanner(string appName, string title, string body, string glyph = "\uE7E7", string targetTab = null)
+        public void ShowNotificationBanner(
+            string appName,
+            string title,
+            string body,
+            string glyph = "\uE7E7",
+            string targetTab = null,
+            NotificationSource source = NotificationSource.Internal,
+            NotificationBannerAction action = null,
+            bool isPassive = true)
         {
-            if (!_autoNotificationExpand) return;
+            if (!InternalAlertPolicy.ShouldShowBanner(
+                source,
+                _autoNotificationExpand,
+                _internalAlertsEnabled,
+                _isRecordingActive,
+                _isVoiceListeningActive,
+                isPassive))
+            {
+                return;
+            }
 
             DispatcherQueue.TryEnqueue(() =>
             {
+                if (!InternalAlertPolicy.ShouldShowBanner(
+                    source,
+                    _autoNotificationExpand,
+                    _internalAlertsEnabled,
+                    _isRecordingActive,
+                    _isVoiceListeningActive,
+                    isPassive))
+                {
+                    return;
+                }
+
                 _notificationVersion++;
+                _clipboardChipTimer?.Stop();
+                _isClipboardChipActive = false;
 
                 NotifBannerApp.Text = (appName ?? "ISLANDOS").ToUpperInvariant();
                 NotifBannerTime.Text = DateTime.Now.ToString("HH:mm");
@@ -1263,6 +1344,31 @@ namespace IslandOS.UI
                 NotifBannerBody.Text = body ?? "";
                 NotifBannerBody.Visibility = string.IsNullOrWhiteSpace(body) ? Visibility.Collapsed : Visibility.Visible;
                 NotifBannerIcon.Glyph = glyph;
+
+                NotificationBannerAction resolvedAction = action ??
+                    (!string.IsNullOrWhiteSpace(targetTab) ? NotificationBannerAction.ExpandTab(targetTab) : null);
+
+                if (NotifBannerActionBadge != null && NotifBannerActionText != null)
+                {
+                    bool showActionBadge = !string.IsNullOrWhiteSpace(resolvedAction?.ActionLabel);
+                    NotifBannerActionBadge.Visibility = showActionBadge ? Visibility.Visible : Visibility.Collapsed;
+                    NotifBannerActionText.Text = showActionBadge ? resolvedAction.ActionLabel : "";
+                }
+
+                if (NotifBannerSecondaryActionButton != null)
+                {
+                    bool showAllowButton = resolvedAction?.Kind == NotificationActionKind.OpenDataGuard &&
+                        DataGuardAppResolver.IsValidWindowsExecutablePath(resolvedAction.BlockedAppPath, out _);
+                    NotifBannerSecondaryActionButton.Visibility = showAllowButton ? Visibility.Visible : Visibility.Collapsed;
+                    if (showAllowButton)
+                    {
+                        string allowTarget = string.IsNullOrWhiteSpace(resolvedAction.BlockedAppName)
+                            ? "blocked app"
+                            : resolvedAction.BlockedAppName;
+                        AutomationProperties.SetName(NotifBannerSecondaryActionButton, $"Allow {allowTarget}");
+                    }
+                }
+
                 if (NotificationBannerActionButton != null)
                 {
                     AutomationProperties.SetName(NotificationBannerActionButton, $"{NotifBannerApp.Text}: {NotifBannerTitle.Text}");
@@ -1272,7 +1378,10 @@ namespace IslandOS.UI
 
                 _contentTransitionVersion++;
                 _isNotificationShowing = true;
-                _notificationTargetTab = string.IsNullOrWhiteSpace(targetTab) ? null : targetTab;
+                _notificationAction = resolvedAction;
+                _notificationTargetTab = !string.IsNullOrWhiteSpace(resolvedAction?.TargetTab)
+                    ? resolvedAction.TargetTab
+                    : (string.IsNullOrWhiteSpace(targetTab) ? null : targetTab);
                 _isNotificationBannerHovered = false;
                 _isNotificationBannerFocused = false;
                 _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
@@ -1337,8 +1446,11 @@ namespace IslandOS.UI
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
             _notificationTargetTab = null;
+            _notificationAction = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
+            if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
+            if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
             NotificationBanner.Visibility = Visibility.Collapsed;
 
             if (_isExpanded)
@@ -1407,14 +1519,47 @@ namespace IslandOS.UI
 
         private void ActivateNotificationBanner(IslandActivationSource activationSource)
         {
+            NotificationBannerAction activeAction = _notificationAction;
             string targetTab = ResolveCollapsedTargetTab();
             _notificationVersion++;
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
             _notificationTargetTab = null;
+            _notificationAction = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
+            if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
+            if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
             NotificationBanner.Visibility = Visibility.Collapsed;
+
+            if (activeAction?.Kind == NotificationActionKind.LaunchMeetingUrl &&
+                CalendarMeetingHelper.TryParseAllowedMeetingUri(activeAction.MeetingUrl, out Uri meetingUri))
+            {
+                _activeStiffness = CloseSpringStiffness;
+                _activeDamping = CloseSpringDamping;
+                CollapsedContent.Visibility = Visibility.Visible;
+                CollapsedContent.Opacity = 1;
+                UpdateCollapsedState();
+                RecalculateTargetSize();
+                SyncAudioWaveformState();
+
+                RunUiAction("LaunchMeetingFromBanner", async () =>
+                {
+                    try
+                    {
+                        await Launcher.LaunchUriAsync(meetingUri);
+                    }
+                    catch { }
+                });
+                return;
+            }
+
+            if (activeAction?.Kind == NotificationActionKind.OpenDataGuard)
+            {
+                ExpandIsland("DataGuard", activationSource);
+                return;
+            }
+
             ExpandIsland(targetTab, activationSource);
         }
 
@@ -1424,6 +1569,21 @@ namespace IslandOS.UI
                 ? IslandActivationSource.KeyboardHotkey
                 : IslandActivationSource.PointerClick;
             ActivateNotificationBanner(source);
+        }
+
+        private void NotifBannerSecondaryActionButton_Click(object sender, RoutedEventArgs e)
+        {
+            NotificationBannerAction activeAction = _notificationAction;
+            HideNotificationBanner(restorePreviousFocus: true);
+
+            if (activeAction?.Kind == NotificationActionKind.OpenDataGuard &&
+                DataGuardAppResolver.IsValidWindowsExecutablePath(activeAction.BlockedAppPath, out _))
+            {
+                RunUiAction(nameof(NotifBannerSecondaryActionButton_Click), async () =>
+                {
+                    await AllowDataGuardBlockedAppAsync(activeAction.BlockedAppPath, activeAction.BlockedAppName);
+                });
+            }
         }
 
         private void DismissNotification_Click(object sender, RoutedEventArgs e)
@@ -2260,6 +2420,12 @@ namespace IslandOS.UI
                     _targetHeight = 42;
                     _targetRadius = 8;
                 }
+                else if (_isClipboardChipActive)
+                {
+                    _targetWidth = 152;
+                    _targetHeight = 42;
+                    _targetRadius = 8;
+                }
                 else if (IsCollapsedTopLineActive())
                 {
                     _targetWidth = 116;
@@ -3030,6 +3196,9 @@ namespace IslandOS.UI
                 return;
             }
 
+            _clipboardChipTimer?.Stop();
+            _isClipboardChipActive = false;
+
             EnsureExpandedTreeStyled();
 
             if (!string.IsNullOrWhiteSpace(targetTab))
@@ -3381,6 +3550,28 @@ namespace IslandOS.UI
         private void CollapsedTaskIndicator_Click(object sender, RoutedEventArgs e)
         {
             ExpandIsland("Tasks");
+        }
+
+        private void CollapsedMeetingIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            var meeting = _activeUpcomingMeeting;
+            if (meeting != null && CalendarMeetingHelper.TryParseAllowedMeetingUri(meeting.MeetingUrl, out Uri uri))
+            {
+                RunUiAction(nameof(CollapsedMeetingIndicator_Click), async () =>
+                {
+                    try
+                    {
+                        await Launcher.LaunchUriAsync(uri);
+                    }
+                    catch
+                    {
+                        ExpandIsland("Calendar");
+                    }
+                });
+                return;
+            }
+
+            ExpandIsland("Calendar");
         }
 
         private void CollapsedContent_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -4312,6 +4503,13 @@ namespace IslandOS.UI
             SaveSettings();
         }
 
+        private void InternalAlertsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (!_isUiInitialized || _isLoadingSettings) return;
+            _internalAlertsEnabled = InternalAlertsToggle.IsOn;
+            SaveSettings();
+        }
+
         private void LockPositionToggle_Toggled(object sender, RoutedEventArgs e)
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
@@ -4418,6 +4616,7 @@ namespace IslandOS.UI
                         _switchTabsOnHover = doc.SwitchTabsOnHover;
                         _alwaysShowInAltTab = doc.AlwaysShowInAltTab;
                         _autoNotificationExpand = doc.AutoNotification;
+                        _internalAlertsEnabled = doc.InternalAlertsEnabled;
                         _isPositionLocked = doc.IsPositionLocked;
                         _customOffsetX = doc.CustomOffsetX;
                         _customOffsetY = Math.Max(0, doc.CustomOffsetY);
@@ -4456,6 +4655,7 @@ namespace IslandOS.UI
                     if (SwitchTabsOnHoverToggle != null) SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
                     if (AlwaysShowInAltTabToggle != null) AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
                     if (AutoNotificationToggle != null) AutoNotificationToggle.IsOn = _autoNotificationExpand;
+                    if (InternalAlertsToggle != null) InternalAlertsToggle.IsOn = _internalAlertsEnabled;
                     if (LockPositionToggle != null) LockPositionToggle.IsOn = _isPositionLocked;
                     if (RamAlertToggle != null) RamAlertToggle.IsOn = _ramAlertEnabled;
                     if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
@@ -4508,6 +4708,7 @@ namespace IslandOS.UI
                     SwitchTabsOnHover = _switchTabsOnHover,
                     AlwaysShowInAltTab = _alwaysShowInAltTab,
                     AutoNotification = _autoNotificationExpand,
+                    InternalAlertsEnabled = _internalAlertsEnabled,
                     CustomFocusMinutes = _customFocusMinutes,
                     CustomBreakMinutes = _customBreakMinutes,
                     IsPositionLocked = _isPositionLocked,
@@ -5282,7 +5483,161 @@ namespace IslandOS.UI
                 }
             }
 
+            DateTime now = DateTime.Now;
+            CheckUpcomingMeetings(now);
+            MaybeRefreshWindowsAppointmentsCacheAsync(now);
+
             ScheduleNextMinuteClockTick();
+        }
+
+        private void ClipboardChipTimer_Tick(object sender, object e)
+        {
+            _clipboardChipTimer?.Stop();
+            if (_isClipboardChipActive)
+            {
+                _isClipboardChipActive = false;
+                UpdateCollapsedState();
+            }
+        }
+
+        private void TryShowClipboardConfirmationChip(bool isImage)
+        {
+            if (!InternalAlertPolicy.ShouldShowClipboardChip(
+                _internalAlertsEnabled,
+                _isExpanded,
+                _isNotificationShowing,
+                _isRecordingActive,
+                _isVoiceListeningActive,
+                _isOsdHudActive,
+                _isDeviceAlertActive,
+                _isBatteryAlertActive))
+            {
+                return;
+            }
+
+            if (ClipboardChipIcon != null)
+            {
+                ClipboardChipIcon.Glyph = isImage ? "\uEB9F" : "\uE8C8";
+            }
+            if (ClipboardChipText != null)
+            {
+                ClipboardChipText.Text = isImage ? "Image copied" : "Copied";
+            }
+
+            _isClipboardChipActive = true;
+            _clipboardChipTimer?.Stop();
+            _clipboardChipTimer?.Start();
+            UpdateCollapsedState();
+        }
+
+        private void CheckUpcomingMeetings(DateTime now)
+        {
+            var entries = new List<ScheduledMeetingEntry>(_allCalendarEvents.Count + _cachedWindowsAppointments.Count);
+            for (int i = 0; i < _allCalendarEvents.Count; i++)
+            {
+                var ev = _allCalendarEvents[i];
+                if (ev == null || ev.Date.Date != now.Date) continue;
+                entries.Add(new ScheduledMeetingEntry(
+                    Id: ev.Id,
+                    Date: ev.Date,
+                    Title: ev.Title,
+                    TimeText: ev.TimeText,
+                    MeetingUrl: ev.MeetingUrl,
+                    IsAllDay: string.IsNullOrWhiteSpace(ev.TimeText) ||
+                              ev.TimeText.Trim().Equals("All day", StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (_cachedWindowsAppointmentsDate.Date == now.Date)
+            {
+                for (int i = 0; i < _cachedWindowsAppointments.Count; i++)
+                {
+                    entries.Add(_cachedWindowsAppointments[i]);
+                }
+            }
+
+            MeetingCheckResult result = _upcomingMeetingScheduler.Evaluate(entries, now);
+
+            bool indicatorChanged = !Equals(_activeUpcomingMeeting, result.ActiveIndicator);
+            _activeUpcomingMeeting = result.ActiveIndicator;
+            if (indicatorChanged)
+            {
+                UpdateCollapsedState();
+            }
+
+            for (int i = 0; i < result.AlertsToEmit.Count; i++)
+            {
+                UpcomingMeetingAlert alert = result.AlertsToEmit[i];
+                string timing = alert.MinutesRemaining <= 0
+                    ? "Starting now"
+                    : $"Starts in {alert.MinutesRemaining} min ({alert.StartTime:HH:mm})";
+                string body = alert.HasValidMeetingUrl
+                    ? $"{timing} · Click to join"
+                    : timing;
+                string appHeader = string.IsNullOrWhiteSpace(alert.PlatformTag)
+                    ? "MEETING"
+                    : $"MEETING · {alert.PlatformTag.ToUpperInvariant()}";
+
+                ShowNotificationBanner(
+                    appHeader,
+                    alert.Title,
+                    body,
+                    "\uE787",
+                    targetTab: "Calendar",
+                    source: NotificationSource.Internal,
+                    action: NotificationBannerAction.ForMeeting(alert.MeetingUrl, alert.PlatformTag),
+                    isPassive: true);
+            }
+        }
+
+        private void MaybeRefreshWindowsAppointmentsCacheAsync(DateTime now)
+        {
+            long nowTick = Environment.TickCount64;
+            bool dateChanged = _cachedWindowsAppointmentsDate.Date != now.Date;
+            bool stale = (nowTick - _lastWindowsAppointmentsFetchTick) >= 300_000;
+            if (_isFetchingWindowsAppointments || (!dateChanged && !stale))
+            {
+                return;
+            }
+
+            _isFetchingWindowsAppointments = true;
+            DateTime targetDate = now.Date;
+
+            RunUiAction(nameof(MaybeRefreshWindowsAppointmentsCacheAsync), async () =>
+            {
+                try
+                {
+                    var cached = new List<ScheduledMeetingEntry>();
+                    var store = await Windows.ApplicationModel.Appointments.AppointmentManager.RequestStoreAsync(
+                        Windows.ApplicationModel.Appointments.AppointmentStoreAccessType.AllCalendarsReadOnly);
+                    if (store != null)
+                    {
+                        var appts = await store.FindAppointmentsAsync(targetDate, TimeSpan.FromDays(1));
+                        foreach (var a in appts)
+                        {
+                            string combined = $"{a.Subject} {a.Location} {a.Details}";
+                            string url = ExtractUrl(combined);
+                            cached.Add(new ScheduledMeetingEntry(
+                                Id: a.LocalId ?? "",
+                                Date: targetDate,
+                                Title: a.Subject ?? "",
+                                TimeText: a.AllDay ? "All day" : a.StartTime.LocalDateTime.ToString("HH:mm"),
+                                MeetingUrl: url,
+                                IsAllDay: a.AllDay,
+                                ExplicitStartTime: a.AllDay ? null : a.StartTime.LocalDateTime));
+                        }
+                    }
+
+                    _cachedWindowsAppointments = cached;
+                    _cachedWindowsAppointmentsDate = targetDate;
+                    _lastWindowsAppointmentsFetchTick = Environment.TickCount64;
+                    CheckUpcomingMeetings(DateTime.Now);
+                }
+                catch { }
+                finally
+                {
+                    _isFetchingWindowsAppointments = false;
+                }
+            });
         }
 
         private void IdleMaintenanceTimer_Tick(object sender, object e)
@@ -5442,10 +5797,12 @@ namespace IslandOS.UI
 
             try
             {
+                _clipboardChipTimer?.Stop();
                 CancelDataGuardRefresh();
                 if (_dataGuardController != null)
                 {
                     _dataGuardController.StatusChanged -= OnDataGuardStatusChanged;
+                    _dataGuardController.BlockedAppDetected -= OnDataGuardBlockedAppDetected;
                     _dataGuardController.Dispose();
                     _dataGuardController = null;
                 }
@@ -7264,6 +7621,7 @@ namespace IslandOS.UI
                 ClipboardItem existing = incoming.IsImage
                     ? _allClipboardItems.FirstOrDefault(c => c.IsImage && string.Equals(c.ImagePath, incoming.ImagePath, StringComparison.OrdinalIgnoreCase))
                     : _allClipboardItems.FirstOrDefault(c => !c.IsImage && c.Text == incoming.Text);
+                bool isNewItem = existing == null;
 
                 if (existing != null)
                 {
@@ -7293,6 +7651,10 @@ namespace IslandOS.UI
                 _clipboardSearchDebounceTimer?.Stop();
                 RefreshClipboardFilter();
                 if (_isExpanded && _activeTab == "Clipboard") RecalculateTargetSize();
+                if (isNewItem)
+                {
+                    TryShowClipboardConfirmationChip(incoming.IsImage);
+                }
             });
         }
 
@@ -7858,6 +8220,9 @@ namespace IslandOS.UI
                     if (store != null)
                     {
                         var appts = await store.FindAppointmentsAsync(_selectedCalendarDate.Date, TimeSpan.FromDays(1));
+                        List<ScheduledMeetingEntry> todayCache = _selectedCalendarDate.Date == DateTime.Today
+                            ? new List<ScheduledMeetingEntry>()
+                            : null;
                         foreach (var a in appts)
                         {
                             string combined = $"{a.Subject} {a.Location} {a.Details}";
@@ -7873,6 +8238,22 @@ namespace IslandOS.UI
                                 TagText = tag,
                                 ColorBrush = new SolidColorBrush(c)
                             });
+
+                            todayCache?.Add(new ScheduledMeetingEntry(
+                                Id: a.LocalId ?? "",
+                                Date: _selectedCalendarDate.Date,
+                                Title: a.Subject ?? "",
+                                TimeText: a.AllDay ? "All day" : a.StartTime.LocalDateTime.ToString("HH:mm"),
+                                MeetingUrl: url,
+                                IsAllDay: a.AllDay,
+                                ExplicitStartTime: a.AllDay ? null : a.StartTime.LocalDateTime));
+                        }
+
+                        if (todayCache != null)
+                        {
+                            _cachedWindowsAppointments = todayCache;
+                            _cachedWindowsAppointmentsDate = DateTime.Today;
+                            _lastWindowsAppointmentsFetchTick = Environment.TickCount64;
                         }
                     }
                 }
@@ -9834,6 +10215,7 @@ namespace IslandOS.UI
                 _dataGuardStore = new DataGuardStore(storePath, _jsonStore);
                 _dataGuardController = new DataGuardController();
                 _dataGuardController.StatusChanged += OnDataGuardStatusChanged;
+                _dataGuardController.BlockedAppDetected += OnDataGuardBlockedAppDetected;
 
                 // Never auto-enable Data Guard on startup (avoid surprise UAC or silently cutting off internet).
                 UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
@@ -9886,6 +10268,108 @@ namespace IslandOS.UI
                 UpdateDataGuardStatusUI(status);
                 UpdateCollapsedState();
             });
+        }
+
+        private void OnDataGuardBlockedAppDetected(DataGuardBlockedEvent blockedEvent)
+        {
+            if (blockedEvent == null || string.IsNullOrWhiteSpace(blockedEvent.ExecutablePath))
+            {
+                return;
+            }
+
+            if (!_dataGuardBannerRateLimiter.TryRecord(blockedEvent.ExecutablePath, DateTime.UtcNow, out DataGuardBlockedEvent coalesced))
+            {
+                return;
+            }
+
+            string appName = !string.IsNullOrWhiteSpace(blockedEvent.DisplayName)
+                ? blockedEvent.DisplayName
+                : coalesced.DisplayName;
+            string exePath = blockedEvent.ExecutablePath;
+
+            ShowNotificationBanner(
+                "DATA GUARD",
+                $"{appName} blocked",
+                "Network access blocked · Click to open Data Guard",
+                "\uE83D",
+                targetTab: "DataGuard",
+                source: NotificationSource.Internal,
+                action: NotificationBannerAction.ForDataGuardBlock(exePath, appName),
+                isPassive: true);
+        }
+
+        private async Task AllowDataGuardBlockedAppAsync(string executablePath, string displayName)
+        {
+            if (_dataGuardController == null || !DataGuardAppResolver.IsValidWindowsExecutablePath(executablePath, out _))
+            {
+                return;
+            }
+
+            try
+            {
+                _dataGuardSettings ??= new DataGuardSettings();
+                _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
+                string pathKey = DataGuardAppResolver.NormalizePathKey(executablePath);
+                string resolvedName = string.IsNullOrWhiteSpace(displayName)
+                    ? DataGuardBlockedEventBuffer.DeriveDisplayName(executablePath)
+                    : displayName;
+
+                var existingSaved = _dataGuardSettings.AllowedApps.FirstOrDefault(s =>
+                    s != null && string.Equals(DataGuardAppResolver.NormalizePathKey(s.ExecutablePath), pathKey, StringComparison.Ordinal));
+                if (existingSaved != null)
+                {
+                    existingSaved.IsAllowed = true;
+                    existingSaved.IsUserAdded = true;
+                    if (string.IsNullOrWhiteSpace(existingSaved.DisplayName))
+                    {
+                        existingSaved.DisplayName = resolvedName;
+                    }
+                }
+                else
+                {
+                    _dataGuardSettings.AllowedApps.Add(new DataGuardSavedApp
+                    {
+                        DisplayName = resolvedName,
+                        ExecutablePath = executablePath,
+                        IsAllowed = true,
+                        IsUserAdded = true
+                    });
+                }
+
+                var existingEntry = _dataGuardAllApps.FirstOrDefault(a =>
+                    string.Equals(DataGuardAppResolver.NormalizePathKey(a.ExecutablePath), pathKey, StringComparison.Ordinal));
+                if (existingEntry != null)
+                {
+                    existingEntry.IsAllowed = true;
+                }
+                else
+                {
+                    _dataGuardAllApps.Add(new DataGuardAppEntry
+                    {
+                        Id = pathKey,
+                        DisplayName = resolvedName,
+                        ExecutablePath = executablePath,
+                        ProcessName = Path.GetFileNameWithoutExtension(executablePath),
+                        IsAllowed = true,
+                        IsUserAdded = true,
+                        ResolvedExecutablePaths = new List<string> { executablePath }
+                    });
+                }
+
+                SaveDataGuardSettings();
+                ApplyDataGuardFilter();
+                UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+
+                if (_dataGuardController.CurrentStatus.IsEnabled)
+                {
+                    await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                    UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowDataGuardError($"Could not allow app: {ex.Message}");
+            }
         }
 
         private void SaveDataGuardSettings()
@@ -12621,6 +13105,7 @@ namespace IslandOS.UI
         public bool SwitchTabsOnHover { get; set; } = false;
         public bool AlwaysShowInAltTab { get; set; } = false;
         public bool AutoNotification { get; set; } = true;
+        public bool InternalAlertsEnabled { get; set; } = true;
         public int CustomFocusMinutes { get; set; } = 25;
         public int CustomBreakMinutes { get; set; } = 5;
         public bool IsPositionLocked { get; set; } = true;

@@ -15,6 +15,7 @@ namespace IslandOS.UI
     {
         public const int MaxMessageBytes = 65536;
         public const int MaxAllowedExecutables = 256;
+        public const int MaxBlockedEventsPerResponse = 32;
         public const string HelperFlag = "--data-guard-helper";
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
@@ -86,14 +87,15 @@ namespace IslandOS.UI
             }
 
             if (string.Equals(request.Command, "status", StringComparison.Ordinal) ||
-                string.Equals(request.Command, "stop", StringComparison.Ordinal))
+                string.Equals(request.Command, "stop", StringComparison.Ordinal) ||
+                string.Equals(request.Command, "events", StringComparison.Ordinal))
             {
                 return DataGuardValidationResult.Valid();
             }
 
             if (!string.Equals(request.Command, "sync", StringComparison.Ordinal))
             {
-                return DataGuardValidationResult.Invalid("Command must be \"sync\", \"status\", or \"stop\".");
+                return DataGuardValidationResult.Invalid("Command must be \"sync\", \"status\", \"events\", or \"stop\".");
             }
 
             if (request.AllowedExecutablePaths == null)
