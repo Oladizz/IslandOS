@@ -10,43 +10,25 @@ namespace IslandOS.UI
 {
     public static class Program
     {
-        private static Mutex _singleInstanceMutex;
+        private const string SingleInstanceMutexName = @"Local\IslandOS_SingleInstance_Mutex_v1";
+        private static readonly SingleInstanceLock _singleInstanceLock = new SingleInstanceLock(SingleInstanceMutexName);
         internal static bool IsAutoStartupLaunch { get; private set; }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
 
-        private static bool TryAcquireSingleInstanceLock()
+        internal static bool TryAcquireSingleInstanceLock(bool waitForRelaunch = false)
         {
-            const string mutexName = @"Local\IslandOS_SingleInstance_Mutex_v1";
-            try
-            {
-                _singleInstanceMutex = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
-                if (createdNew)
-                {
-                    return true;
-                }
+            TimeSpan timeout = waitForRelaunch
+                ? AppUpdatePolicy.PostUpdateMutexRetryTimeout
+                : TimeSpan.Zero;
+            return _singleInstanceLock.TryAcquire(timeout);
+        }
 
-                try
-                {
-                    return _singleInstanceMutex.WaitOne(0, exitContext: false);
-                }
-                catch (AbandonedMutexException)
-                {
-                    // Previous instance exited abnormally; we now own the mutex.
-                    return true;
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // Another instance at a different elevation owns the mutex.
-                return false;
-            }
-            catch
-            {
-                return true;
-            }
+        internal static void ReleaseSingleInstanceLock()
+        {
+            _singleInstanceLock.Release();
         }
 
         [STAThread]
@@ -92,12 +74,9 @@ namespace IslandOS.UI
                 }
             }
 
-            if (AppUpdateService.TryApplyPendingUpdateOnLaunch())
-            {
-                return;
-            }
+            bool isPostUpdateRelaunch = AppUpdatePolicy.HasPostUpdateRelaunchArg(args);
 
-            if (!TryAcquireSingleInstanceLock())
+            if (!TryAcquireSingleInstanceLock(waitForRelaunch: isPostUpdateRelaunch))
             {
                 return;
             }
@@ -108,6 +87,12 @@ namespace IslandOS.UI
 
             try
             {
+                if (AppUpdateService.TryApplyPendingUpdateOnLaunch())
+                {
+                    ReleaseSingleInstanceLock();
+                    return;
+                }
+
                 string startupMessage = $"[{DateTime.Now}] IslandOS starting...\n";
                 _ = Task.Run(() =>
                 {
@@ -142,8 +127,7 @@ namespace IslandOS.UI
             }
             finally
             {
-                try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
-                GC.KeepAlive(_singleInstanceMutex);
+                ReleaseSingleInstanceLock();
             }
         }
     }

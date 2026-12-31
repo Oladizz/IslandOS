@@ -1,5 +1,14 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
@@ -130,6 +139,480 @@ namespace IslandOS.Tests
             Assert.Contains("InitializeAppUpdater()", codeBehind);
             Assert.Contains("ShouldRelaunchAfterSilentInstall", iss);
             Assert.Contains("update.json", workflow);
+        }
+
+        [Fact]
+        public void HasPostUpdateRelaunchArg_DetectsFlagCaseInsensitively()
+        {
+            Assert.False(AppUpdatePolicy.HasPostUpdateRelaunchArg(null));
+            Assert.False(AppUpdatePolicy.HasPostUpdateRelaunchArg(Array.Empty<string>()));
+            Assert.False(AppUpdatePolicy.HasPostUpdateRelaunchArg(new[] { "--startup" }));
+            Assert.True(AppUpdatePolicy.HasPostUpdateRelaunchArg(new[] { "--post-update" }));
+            Assert.True(AppUpdatePolicy.HasPostUpdateRelaunchArg(new[] { "--startup", "--POST-UPDATE" }));
+        }
+
+        [Fact]
+        public void SingleInstanceLock_ImmediateAcquireFailsWhenHeld_BoundedWaitSucceedsOnRelease()
+        {
+            string mutexName = $"Local\\IslandOS_Test_Mutex_{Guid.NewGuid():N}";
+            using var holderReady = new ManualResetEventSlim(false);
+            using var releaseHolder = new ManualResetEventSlim(false);
+            using var holderDone = new ManualResetEventSlim(false);
+
+            var holderThread = new Thread(() =>
+            {
+                using var holderLock = new SingleInstanceLock(mutexName);
+                Assert.True(holderLock.TryAcquire(TimeSpan.Zero));
+                holderReady.Set();
+                releaseHolder.Wait(TimeSpan.FromSeconds(5));
+                holderLock.Release();
+                holderDone.Set();
+            })
+            {
+                IsBackground = true
+            };
+            holderThread.Start();
+            Assert.True(holderReady.Wait(TimeSpan.FromSeconds(5)));
+
+            try
+            {
+                // Normal launch (no retry window) exits immediately while another instance holds the lock.
+                using var secondInstance = new SingleInstanceLock(mutexName);
+                Assert.False(secondInstance.TryAcquire(TimeSpan.Zero));
+
+                // Bounded wait times out cleanly if the mutex is never released within the window.
+                using var timedOutInstance = new SingleInstanceLock(mutexName);
+                Assert.False(timedOutInstance.TryAcquire(TimeSpan.FromMilliseconds(120)));
+
+                // Post-update relaunch waits and acquires once the exiting instance releases the mutex.
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(150);
+                    releaseHolder.Set();
+                });
+
+                using var relaunchedInstance = new SingleInstanceLock(mutexName);
+                Assert.True(relaunchedInstance.TryAcquire(TimeSpan.FromSeconds(3)));
+                Assert.True(relaunchedInstance.IsOwned);
+
+                // Release and re-acquire cycle (used when installer launch fails) works cleanly.
+                relaunchedInstance.Release();
+                Assert.False(relaunchedInstance.IsOwned);
+                Assert.True(relaunchedInstance.TryAcquire(TimeSpan.Zero));
+                Assert.True(relaunchedInstance.IsOwned);
+            }
+            finally
+            {
+                releaseHolder.Set();
+                holderDone.Wait(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_BackgroundNetworkError_DeletesTmpAndResetsStageToIdle()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir
+                };
+
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.50"",
+                    ""sha256"": ""{SampleSha256}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                svc.HttpGetOverride = (url, ct) =>
+                {
+                    if (url == AppUpdatePolicy.ManifestUrl)
+                    {
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                        });
+                    }
+
+                    // Stream that writes partial bytes (creating the .tmp file) and then fails with a network error.
+                    var failingContent = new StreamContent(new PartialThenThrowStream(new byte[] { 1, 2, 3, 4 }, new HttpRequestException("Simulated connection reset")));
+                    failingContent.Headers.ContentLength = 1024;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = failingContent
+                    });
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: false);
+
+                Assert.Equal(UpdateStage.Idle, status.Stage);
+                Assert.Equal(UpdateStage.Idle, svc.CurrentStatus.Stage);
+                Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_BackgroundErrorWithExistingValidPending_ResetsToReadyToInstall()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] existingBytes = Encoding.UTF8.GetBytes("valid-existing-installer-1.0.45");
+                string existingPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.45.exe");
+                File.WriteAllBytes(existingPath, existingBytes);
+                string existingSha = ComputeSha256Hex(existingBytes);
+
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir
+                };
+                svc.SetPendingUpdateForTest(new PendingUpdateState
+                {
+                    Version = "1.0.45",
+                    Sha256 = existingSha,
+                    InstallerPath = existingPath,
+                    DownloadedAtUtc = DateTime.UtcNow
+                });
+
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.50"",
+                    ""sha256"": ""{SampleSha256}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                svc.HttpGetOverride = (url, ct) =>
+                {
+                    if (url == AppUpdatePolicy.ManifestUrl)
+                    {
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                        });
+                    }
+
+                    var failingContent = new StreamContent(new PartialThenThrowStream(new byte[] { 9, 8, 7 }, new HttpRequestException("Simulated timeout")));
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = failingContent
+                    });
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: false);
+
+                Assert.Equal(UpdateStage.ReadyToInstall, status.Stage);
+                Assert.Equal("1.0.45", status.AvailableVersion);
+                Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_CancellationDuringDownload_DeletesTmpAndResetsStage()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir
+                };
+                using var cts = new CancellationTokenSource();
+
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.50"",
+                    ""sha256"": ""{SampleSha256}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                svc.HttpGetOverride = (url, ct) =>
+                {
+                    if (url == AppUpdatePolicy.ManifestUrl)
+                    {
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                        });
+                    }
+
+                    var cancelingStream = new PartialThenCancelStream(new byte[] { 5, 6, 7 }, cts);
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StreamContent(cancelingStream)
+                    });
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: false, cts.Token);
+
+                Assert.Equal(UpdateStage.Idle, status.Stage);
+                Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void TryLaunchPendingUpdateNow_OnLaunchFailureOrException_ResetsStageToReadyToInstall()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("fake-installer-payload");
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.50.exe");
+                File.WriteAllBytes(installerPath, installerBytes);
+                string sha = ComputeSha256Hex(installerBytes);
+
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir,
+                    ProcessStartOverride = _ => false
+                };
+                svc.SetPendingUpdateForTest(new PendingUpdateState
+                {
+                    Version = "1.0.50",
+                    Sha256 = sha,
+                    InstallerPath = installerPath
+                });
+
+                bool started = svc.TryLaunchPendingUpdateNow(out string err);
+                Assert.False(started);
+                Assert.False(string.IsNullOrWhiteSpace(err));
+                Assert.Equal(UpdateStage.ReadyToInstall, svc.CurrentStatus.Stage);
+                Assert.Equal(err, svc.CurrentStatus.Message);
+
+                // Also verify exception path resets stage out of Installing.
+                svc.ProcessStartOverride = _ => throw new InvalidOperationException("Simulated launch error");
+                bool startedAfterEx = svc.TryLaunchPendingUpdateNow(out string exErr);
+                Assert.False(startedAfterEx);
+                Assert.Contains("Simulated launch error", exErr);
+                Assert.Equal(UpdateStage.ReadyToInstall, svc.CurrentStatus.Stage);
+                Assert.Equal(exErr, svc.CurrentStatus.Message);
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void TryLaunchPendingUpdateNow_OnVerificationFailure_ResetsStageToIdle()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.50.exe");
+                File.WriteAllBytes(installerPath, Encoding.UTF8.GetBytes("corrupted-bytes"));
+
+                using var svc = new AppUpdateService(new Version(1, 0, 40, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir
+                };
+                svc.SetPendingUpdateForTest(new PendingUpdateState
+                {
+                    Version = "1.0.50",
+                    Sha256 = SampleSha256,
+                    InstallerPath = installerPath
+                });
+
+                bool started = svc.TryLaunchPendingUpdateNow(out string err);
+                Assert.False(started);
+                Assert.Contains("verification", err, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(UpdateStage.Idle, svc.CurrentStatus.Stage);
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void LaunchInstallerProcess_OnElevationRequiredError_RetriesWithUseShellExecute()
+        {
+            var attempts = new List<ProcessStartInfo>();
+
+            bool launched = AppUpdateService.LaunchInstallerProcess(
+                @"C:\Updates\IslandOS-Setup-1.0.50.exe",
+                relaunchAfterInstall: true,
+                startOverride: psi =>
+                {
+                    attempts.Add(psi);
+                    if (attempts.Count == 1)
+                    {
+                        throw new Win32Exception(740); // ERROR_ELEVATION_REQUIRED
+                    }
+                    return true;
+                });
+
+            Assert.True(launched);
+            Assert.Equal(2, attempts.Count);
+            Assert.False(attempts[0].UseShellExecute);
+            Assert.True(attempts[1].UseShellExecute);
+            Assert.Equal("runas", attempts[1].Verb);
+            Assert.Contains("/VERYSILENT", attempts[1].Arguments);
+            Assert.Contains("/RELAUNCH=1", attempts[1].Arguments);
+        }
+
+        [Fact]
+        public void LaunchInstallerProcess_OnNonElevationWin32Error_DoesNotRetry()
+        {
+            int attempts = 0;
+
+            var ex = Assert.Throws<Win32Exception>(() =>
+                AppUpdateService.LaunchInstallerProcess(
+                    @"C:\Updates\IslandOS-Setup-1.0.50.exe",
+                    relaunchAfterInstall: true,
+                    startOverride: _ =>
+                    {
+                        attempts++;
+                        throw new Win32Exception(2); // ERROR_FILE_NOT_FOUND
+                    }));
+
+            Assert.Equal(2, ex.NativeErrorCode);
+            Assert.Equal(1, attempts);
+        }
+
+        [Fact]
+        public void UpdateLifecycleOrdering_LockBeforeUpdate_FlushAndReleaseBeforeLaunch_GracefulInstaller()
+        {
+            string root = GetRepoRoot();
+            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
+
+            // Requirement 1 & 2: Program.Main acquires single-instance lock before TryApplyPendingUpdateOnLaunch.
+            int mainIdx = programCs.IndexOf("static void Main(", StringComparison.Ordinal);
+            Assert.True(mainIdx >= 0);
+            string mainBody = programCs.Substring(mainIdx);
+            int lockIdx = mainBody.IndexOf("TryAcquireSingleInstanceLock(", StringComparison.Ordinal);
+            int applyIdx = mainBody.IndexOf("TryApplyPendingUpdateOnLaunch(", StringComparison.Ordinal);
+            Assert.True(lockIdx >= 0 && applyIdx > lockIdx, "Program.Main must acquire single-instance lock before TryApplyPendingUpdateOnLaunch.");
+            Assert.Contains("HasPostUpdateRelaunchArg", mainBody);
+            Assert.Contains("ReleaseSingleInstanceLock()", mainBody);
+
+            // Requirement 3: InstallUpdate_Click flushes JSON store and releases mutex before TryLaunchPendingUpdateNow.
+            int clickIdx = codeBehind.IndexOf("private async void InstallUpdate_Click(", StringComparison.Ordinal);
+            Assert.True(clickIdx >= 0);
+            int clickEnd = codeBehind.IndexOf("// 12. VOICE TYPING", clickIdx, StringComparison.Ordinal);
+            string clickBody = codeBehind.Substring(clickIdx, clickEnd - clickIdx);
+            int flushIdx = clickBody.IndexOf("_jsonStore.FlushAllAsync(", StringComparison.Ordinal);
+            int releaseIdx = clickBody.IndexOf("Program.ReleaseSingleInstanceLock()", StringComparison.Ordinal);
+            int launchIdx = clickBody.IndexOf("_appUpdateService.TryLaunchPendingUpdateNow(", StringComparison.Ordinal);
+            int reacquireIdx = clickBody.IndexOf("Program.TryAcquireSingleInstanceLock()", StringComparison.Ordinal);
+            Assert.True(flushIdx >= 0 && releaseIdx > flushIdx && launchIdx > releaseIdx,
+                "InstallUpdate_Click must flush JSON store and release single-instance lock before launching installer.");
+            Assert.True(reacquireIdx > launchIdx,
+                "InstallUpdate_Click must re-acquire single-instance lock if installer launch returns false.");
+
+            // Requirement 4: installer.iss uses graceful CloseApplications=yes and passes --post-update on silent relaunch.
+            Assert.Contains("CloseApplications=yes", iss);
+            Assert.DoesNotContain("CloseApplications=force", iss);
+            Assert.Contains("Parameters: \"--post-update\"", iss);
+        }
+
+        private static string CreateTempUpdatesDir()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "IslandOS_UpdateTests_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        private static void TryDeleteDirectory(string dir)
+        {
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            }
+            catch { }
+        }
+
+        private static string ComputeSha256Hex(byte[] data)
+        {
+            using var sha = SHA256.Create();
+            return Convert.ToHexString(sha.ComputeHash(data)).ToLowerInvariant();
+        }
+
+        private sealed class PartialThenThrowStream : Stream
+        {
+            private readonly byte[] _chunk;
+            private readonly Exception _exception;
+            private bool _sentChunk;
+
+            public PartialThenThrowStream(byte[] chunk, Exception exception)
+            {
+                _chunk = chunk;
+                _exception = exception;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (!_sentChunk)
+                {
+                    _sentChunk = true;
+                    int len = Math.Min(count, _chunk.Length);
+                    Buffer.BlockCopy(_chunk, 0, buffer, offset, len);
+                    return len;
+                }
+                throw _exception;
+            }
+        }
+
+        private sealed class PartialThenCancelStream : Stream
+        {
+            private readonly byte[] _chunk;
+            private readonly CancellationTokenSource _cts;
+            private bool _sentChunk;
+
+            public PartialThenCancelStream(byte[] chunk, CancellationTokenSource cts)
+            {
+                _chunk = chunk;
+                _cts = cts;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (!_sentChunk)
+                {
+                    _sentChunk = true;
+                    int len = Math.Min(count, _chunk.Length);
+                    Buffer.BlockCopy(_chunk, 0, buffer, offset, len);
+                    return len;
+                }
+                _cts.Cancel();
+                _cts.Token.ThrowIfCancellationRequested();
+                return 0;
+            }
         }
     }
 }
