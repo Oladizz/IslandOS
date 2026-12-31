@@ -43,7 +43,10 @@ namespace IslandOS.UI
                     s_mainWindow = mainWindow;
                 }
 
-                m_window.Activate();
+                if (m_window is MainWindow mainWindow)
+                {
+                    mainWindow.ShowWithoutActivation();
+                }
             }
             catch (Exception ex)
             {

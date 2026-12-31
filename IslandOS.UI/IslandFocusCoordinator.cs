@@ -8,24 +8,47 @@ namespace IslandOS.UI
         None = 0,
         PointerHover = 1,
         PointerClick = 2,
-        KeyboardHotkey = 3
+        KeyboardHotkey = 3,
+        TextInput = 4
     }
 
     /// <summary>
-    /// Coordinates focus lifecycle, activation source tracking, and previous external HWND restoration
-    /// across the IslandOS shell.
+    /// Coordinates focus lifecycle, activation source tracking, WS_EX_NOACTIVATE toggling,
+    /// and previous external HWND restoration across the IslandOS shell.
     /// </summary>
     public sealed class IslandFocusCoordinator
     {
+        public const int GwlExStyle = -20;
+        public const int WsExNoActivate = 0x08000000;
+        public const uint WmMouseActivate = 0x0021;
+        public const int MaNoActivate = 3;
+
+        private const uint SwpNoSize = 0x0001;
+        private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoZOrder = 0x0004;
+        private const uint SwpNoActivate = 0x0010;
+        private const uint SwpFrameChanged = 0x0020;
+
         private readonly Func<IntPtr> _getForegroundWindow;
         private readonly Func<IntPtr, bool> _isWindow;
         private readonly Func<IntPtr, bool> _setForegroundWindow;
+        private readonly Func<IntPtr, int, int> _getWindowLong;
+        private readonly Func<IntPtr, int, int, int> _setWindowLong;
+        private readonly Func<IntPtr, bool> _applyFrameChange;
 
         public IslandActivationSource ActivationSource { get; private set; } = IslandActivationSource.None;
         public IntPtr PreviousForegroundHwnd { get; private set; } = IntPtr.Zero;
+        public bool IsInputFocusPromoted { get; private set; }
+        public bool IsNonActivatingMode => !IsInputFocusPromoted;
 
         public IslandFocusCoordinator()
-            : this(NativeGetForegroundWindow, NativeIsWindow, NativeSetForegroundWindow)
+            : this(
+                NativeGetForegroundWindow,
+                NativeIsWindow,
+                NativeSetForegroundWindow,
+                NativeGetWindowLong,
+                NativeSetWindowLong,
+                NativeApplyFrameChange)
         {
         }
 
@@ -33,10 +56,30 @@ namespace IslandOS.UI
             Func<IntPtr> getForegroundWindow,
             Func<IntPtr, bool> isWindow,
             Func<IntPtr, bool> setForegroundWindow)
+            : this(
+                getForegroundWindow,
+                isWindow,
+                setForegroundWindow,
+                (_, _) => 0,
+                (_, _, style) => style,
+                _ => true)
+        {
+        }
+
+        public IslandFocusCoordinator(
+            Func<IntPtr> getForegroundWindow,
+            Func<IntPtr, bool> isWindow,
+            Func<IntPtr, bool> setForegroundWindow,
+            Func<IntPtr, int, int> getWindowLong,
+            Func<IntPtr, int, int, int> setWindowLong,
+            Func<IntPtr, bool> applyFrameChange = null)
         {
             _getForegroundWindow = getForegroundWindow ?? throw new ArgumentNullException(nameof(getForegroundWindow));
             _isWindow = isWindow ?? throw new ArgumentNullException(nameof(isWindow));
             _setForegroundWindow = setForegroundWindow ?? throw new ArgumentNullException(nameof(setForegroundWindow));
+            _getWindowLong = getWindowLong ?? throw new ArgumentNullException(nameof(getWindowLong));
+            _setWindowLong = setWindowLong ?? throw new ArgumentNullException(nameof(setWindowLong));
+            _applyFrameChange = applyFrameChange ?? (_ => true);
         }
 
         /// <summary>
@@ -69,11 +112,145 @@ namespace IslandOS.UI
 
         /// <summary>
         /// Returns true when the island should explicitly take foreground activation on expand.
-        /// Passive pointer hover does not steal foreground focus.
+        /// Only explicit keyboard hotkey activation or text input focus promotes foreground activation;
+        /// pointer hover and pointer click keep the background application focused.
         /// </summary>
         public bool ShouldActivateWindowOnExpand(IslandActivationSource source)
         {
-            return source == IslandActivationSource.KeyboardHotkey || source == IslandActivationSource.PointerClick;
+            return source == IslandActivationSource.KeyboardHotkey || source == IslandActivationSource.TextInput;
+        }
+
+        /// <summary>
+        /// Returns true when WM_MOUSEACTIVATE should allow Windows to activate the window.
+        /// When false, the window procedure must return MA_NOACTIVATE.
+        /// </summary>
+        public bool ShouldAllowMouseActivation()
+        {
+            return IsInputFocusPromoted;
+        }
+
+        /// <summary>
+        /// Applies or clears WS_EX_NOACTIVATE on a GWL_EXSTYLE bitmask based on whether input focus is promoted.
+        /// </summary>
+        public int ApplyNoActivateFlag(int exStyle)
+        {
+            return IsInputFocusPromoted
+                ? (exStyle & ~WsExNoActivate)
+                : (exStyle | WsExNoActivate);
+        }
+
+        /// <summary>
+        /// Ensures the window's extended style has WS_EX_NOACTIVATE applied when in non-activating mode.
+        /// </summary>
+        public void ApplyNonActivatingStyle(IntPtr islandHwnd)
+        {
+            IsInputFocusPromoted = false;
+            SetNoActivateStyle(islandHwnd, enableNoActivate: true);
+        }
+
+        /// <summary>
+        /// Temporarily clears WS_EX_NOACTIVATE and activates the island window for explicit keyboard input
+        /// (global keyboard hotkey or clicking/opening an editable text control).
+        /// </summary>
+        public bool PromoteInputFocus(IntPtr islandHwnd, IslandActivationSource source = IslandActivationSource.TextInput)
+        {
+            if (islandHwnd == IntPtr.Zero || !ShouldActivateWindowOnExpand(source))
+            {
+                return false;
+            }
+
+            CapturePreviousForegroundWindow(islandHwnd);
+
+            // Preserve KeyboardHotkey when user tabs into a TextBox during keyboard navigation
+            if (ActivationSource != IslandActivationSource.KeyboardHotkey || source == IslandActivationSource.KeyboardHotkey)
+            {
+                ActivationSource = source;
+            }
+
+            IsInputFocusPromoted = true;
+            SetNoActivateStyle(islandHwnd, enableNoActivate: false);
+            return TryActivateIslandWindow(islandHwnd);
+        }
+
+        /// <summary>
+        /// Restores WS_EX_NOACTIVATE on the island window and optionally restores foreground focus
+        /// to the previously captured external window.
+        /// </summary>
+        public bool DemoteInputFocus(IntPtr islandHwnd, bool restorePreviousFocus)
+        {
+            IsInputFocusPromoted = false;
+            SetNoActivateStyle(islandHwnd, enableNoActivate: true);
+            return TryRestorePreviousForegroundWindow(islandHwnd, restorePreviousFocus);
+        }
+
+        /// <summary>
+        /// Returns true if the island window currently holds Win32 foreground focus.
+        /// </summary>
+        public bool IsIslandForeground(IntPtr islandHwnd)
+        {
+            if (islandHwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                return _getForegroundWindow() == islandHwnd;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Determines whether collapsing the island should restore focus to PreviousForegroundHwnd.
+        /// Outside clicks must never restore PreviousForegroundHwnd so the click reaches the newly clicked app.
+        /// Other collapse paths (close button, auto-collapse, screen recording start, Escape, hotkey, dictation)
+        /// restore focus whenever explicitly requested or whenever IslandOS currently holds/promoted focus.
+        /// </summary>
+        public bool ShouldRestoreFocusOnCollapse(
+            IntPtr islandHwnd,
+            bool explicitRestoreRequest,
+            bool collapsedByOutsideClick = false)
+        {
+            if (collapsedByOutsideClick)
+            {
+                return false;
+            }
+
+            if (explicitRestoreRequest)
+            {
+                return true;
+            }
+
+            return IsInputFocusPromoted || IsIslandForeground(islandHwnd);
+        }
+
+        /// <summary>
+        /// Determines whether tunneling/root Escape dismissal should yield to an open popup
+        /// or focused inline text input so control-level Escape handlers run first.
+        /// </summary>
+        public bool ShouldYieldEscapeToInlineInput(bool hasOpenPopups, bool isInlineTextInputFocused)
+        {
+            return hasOpenPopups || isInlineTextInputFocused;
+        }
+
+        /// <summary>
+        /// Determines whether losing focus from an editable text input should demote input focus
+        /// back to non-activating mode. Only demotes when focus was promoted specifically for text input.
+        /// </summary>
+        public bool ShouldDemoteFocusOnTextInputLostFocus(
+            bool isEditableTextInputFocused,
+            bool hasOpenPopups,
+            bool suppressDemote)
+        {
+            if (!IsInputFocusPromoted || ActivationSource != IslandActivationSource.TextInput)
+            {
+                return false;
+            }
+
+            return !isEditableTextInputFocused && !hasOpenPopups && !suppressDemote;
         }
 
         /// <summary>
@@ -97,14 +274,16 @@ namespace IslandOS.UI
         }
 
         /// <summary>
-        /// Restores foreground focus to the previously captured external window when collapsing via
-        /// keyboard dismissal or global hotkey, provided the saved HWND is still a valid window.
+        /// Restores WS_EX_NOACTIVATE and foreground focus to the previously captured external window
+        /// when requested, provided the saved HWND is still a valid window.
         /// </summary>
         public bool TryRestorePreviousForegroundWindow(IntPtr islandHwnd, bool restorePreviousFocus)
         {
             IntPtr target = PreviousForegroundHwnd;
             ActivationSource = IslandActivationSource.None;
             PreviousForegroundHwnd = IntPtr.Zero;
+            IsInputFocusPromoted = false;
+            SetNoActivateStyle(islandHwnd, enableNoActivate: true);
 
             if (!restorePreviousFocus || target == IntPtr.Zero || target == islandHwnd)
             {
@@ -124,6 +303,32 @@ namespace IslandOS.UI
             }
 
             return false;
+        }
+
+        private void SetNoActivateStyle(IntPtr islandHwnd, bool enableNoActivate)
+        {
+            if (islandHwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                int exStyle = _getWindowLong(islandHwnd, GwlExStyle);
+                int updated = enableNoActivate
+                    ? (exStyle | WsExNoActivate)
+                    : (exStyle & ~WsExNoActivate);
+
+                if (updated != exStyle)
+                {
+                    _setWindowLong(islandHwnd, GwlExStyle, updated);
+                    _applyFrameChange(islandHwnd);
+                }
+            }
+            catch
+            {
+                // Ignore interop errors when updating extended window styles
+            }
         }
 
         /// <summary>
@@ -187,5 +392,34 @@ namespace IslandOS.UI
         [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool NativeSetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        private static extern int NativeGetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        private static extern int NativeSetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowPos", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool NativeSetWindowPos(
+            IntPtr hWnd,
+            IntPtr hWndInsertAfter,
+            int x,
+            int y,
+            int cx,
+            int cy,
+            uint uFlags);
+
+        private static bool NativeApplyFrameChange(IntPtr hWnd)
+        {
+            return NativeSetWindowPos(
+                hWnd,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+        }
     }
 }

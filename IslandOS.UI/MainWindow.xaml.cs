@@ -338,6 +338,7 @@ namespace IslandOS.UI
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private readonly DeferredTabPanelCoordinator _tabPanelCoordinator = new DeferredTabPanelCoordinator();
+        private bool _suppressTextInputBlurDemote = false;
         private FormValidationPresenter _formValidationPresenter;
         private bool _isExpanded = false;
         private bool _isHidden = false;
@@ -667,6 +668,8 @@ namespace IslandOS.UI
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_LAYERED = 0x00080000;
         private const uint LWA_ALPHA = 0x00000002;
+        private const uint WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 3;
 
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWA_BORDER_COLOR = 34;
@@ -740,6 +743,8 @@ namespace IslandOS.UI
 
                 ApplyDepthAndNoiseToTree(CollapsedContent);
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
+                RootLayout.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootLayout_PointerPressed), true);
+                RootLayout.LostFocus += RootLayout_LostFocus;
                 MoreTabsButton?.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(MoreTabsButton_PointerPressed), true);
 
                 foreach (var layer in new FrameworkElement[]
@@ -1310,9 +1315,9 @@ namespace IslandOS.UI
                 CollapsedContent.Opacity = 1;
                 UpdateCollapsedState();
 
-                if (restorePreviousFocus)
+                if (restorePreviousFocus || _focusCoordinator.IsInputFocusPromoted || _focusCoordinator.IsIslandForeground(_hwnd))
                 {
-                    _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                    _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: true);
                 }
             }
 
@@ -1392,12 +1397,35 @@ namespace IslandOS.UI
         // ====================================================================
         // 3. WINDOW CONFIGURATION, TASKBAR HIDING, APP ICON & SMOOTH PHYSICS
         // ====================================================================
+        public void ShowWithoutActivation()
+        {
+            if (!_startupConfigurationComplete)
+            {
+                _startupConfigurationComplete = true;
+                ConfigureWindowLayout();
+            }
+
+            if (_hwnd != IntPtr.Zero)
+            {
+                _focusCoordinator.ApplyNonActivatingStyle(_hwnd);
+            }
+
+            _appWindow?.Show(false);
+        }
+
         private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
         {
             if (!_startupConfigurationComplete)
             {
                 _startupConfigurationComplete = true;
                 ConfigureWindowLayout();
+            }
+
+            if (args.WindowActivationState == WindowActivationState.Deactivated &&
+                _focusCoordinator.IsInputFocusPromoted &&
+                !HasOpenPopups())
+            {
+                _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: false);
             }
         }
 
@@ -1481,6 +1509,13 @@ namespace IslandOS.UI
                 if (_appWindow.IsShownInSwitchers != showInSwitchers)
                 {
                     _appWindow.IsShownInSwitchers = showInSwitchers;
+                }
+
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                int newExStyle = _focusCoordinator.ApplyNoActivateFlag(exStyle);
+                if (newExStyle != exStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
                 }
             }
             catch { }
@@ -1661,7 +1696,14 @@ namespace IslandOS.UI
         {
             try
             {
-                if (uMsg == WM_NCHITTEST)
+                if (uMsg == WM_MOUSEACTIVATE)
+                {
+                    if (!_focusCoordinator.ShouldAllowMouseActivation())
+                    {
+                        return (IntPtr)MA_NOACTIVATE;
+                    }
+                }
+                else if (uMsg == WM_NCHITTEST)
                 {
                     int screenX = (short)(lParam.ToInt64() & 0xFFFF);
                     int screenY = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
@@ -2561,20 +2603,148 @@ namespace IslandOS.UI
 
             if (activationSource == IslandActivationSource.KeyboardHotkey && isRecordingPillFocused)
             {
-                _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: true);
+                UpdateWindowSwitcherVisibility(_isExpanded);
                 return;
             }
 
-            _focusCoordinator.BeginExpansion(activationSource, _hwnd);
+            _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
             UpdateWindowSwitcherVisibility(_isExpanded);
-            _focusCoordinator.TryActivateIslandWindow(_hwnd);
             this.Activate();
             DispatcherQueue.TryEnqueue(FocusRecordingPillPrimaryControl);
         }
 
+        private bool IsInlineTextInputFocused()
+        {
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot;
+                if (xamlRoot == null) return false;
+                var focused = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+                if (focused == null) return false;
+
+                if (ClipboardSearchContainer?.Visibility == Visibility.Visible &&
+                    IsDescendantOf(focused, ClipboardSearchBox))
+                {
+                    return true;
+                }
+
+                if (DataGuardSearchContainer?.Visibility == Visibility.Visible &&
+                    IsDescendantOf(focused, DataGuardSearchBox))
+                {
+                    return true;
+                }
+
+                if (VoiceCommandContainer?.Visibility == Visibility.Visible &&
+                    IsDescendantOf(focused, VoiceAssistantCommandBox))
+                {
+                    return true;
+                }
+
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool IsEditableTextInputFocused()
+        {
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot;
+                if (xamlRoot == null) return false;
+                var focused = FocusManager.GetFocusedElement(xamlRoot);
+                return focused is TextBox || focused is PasswordBox || focused is RichEditBox || focused is AutoSuggestBox;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static Control FindEditableTextInputAncestor(DependencyObject source)
+        {
+            DependencyObject current = source;
+            while (current != null)
+            {
+                if (current is TextBox || current is PasswordBox || current is RichEditBox || current is AutoSuggestBox)
+                {
+                    return (Control)current;
+                }
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return null;
+        }
+
+        private void PromoteInputFocusForTextInput(Control textInput)
+        {
+            if (_hwnd == IntPtr.Zero) return;
+
+            _suppressTextInputBlurDemote = false;
+            var source = _focusCoordinator.ActivationSource == IslandActivationSource.KeyboardHotkey
+                ? IslandActivationSource.KeyboardHotkey
+                : IslandActivationSource.TextInput;
+
+            if (!_focusCoordinator.IsInputFocusPromoted || !_focusCoordinator.IsIslandForeground(_hwnd))
+            {
+                _focusCoordinator.PromoteInputFocus(_hwnd, source);
+                UpdateWindowSwitcherVisibility(_isExpanded);
+                this.Activate();
+            }
+
+            if (textInput != null)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    try { textInput.Focus(FocusState.Programmatic); } catch { }
+                });
+            }
+        }
+
+        private void RootLayout_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (e?.OriginalSource is DependencyObject source)
+            {
+                var textInput = FindEditableTextInputAncestor(source);
+                if (textInput != null)
+                {
+                    PromoteInputFocusForTextInput(textInput);
+                }
+            }
+        }
+
+        private void RootLayout_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (!_focusCoordinator.IsInputFocusPromoted ||
+                _focusCoordinator.ActivationSource != IslandActivationSource.TextInput)
+            {
+                return;
+            }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                bool suppress = _suppressTextInputBlurDemote;
+                _suppressTextInputBlurDemote = false;
+
+                if (!_focusCoordinator.ShouldDemoteFocusOnTextInputLostFocus(
+                        IsEditableTextInputFocused(),
+                        HasOpenPopups(),
+                        suppress))
+                {
+                    return;
+                }
+
+                bool stillForeground = _focusCoordinator.IsIslandForeground(_hwnd);
+                _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: stillForeground);
+                UpdateWindowSwitcherVisibility(_isExpanded);
+            });
+        }
+
         private bool TryHandleEscapeDismissal()
         {
-            if (HasOpenPopups())
+            if (_focusCoordinator.ShouldYieldEscapeToInlineInput(HasOpenPopups(), IsInlineTextInputFocused()))
             {
                 return false;
             }
@@ -2594,7 +2764,8 @@ namespace IslandOS.UI
 
             if (_isRecordingActive && IsFocusInsideRecordingPill())
             {
-                _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: true);
+                UpdateWindowSwitcherVisibility(_isExpanded);
                 return true;
             }
 
@@ -2728,7 +2899,7 @@ namespace IslandOS.UI
             if (!isInside && mouseDown && !_wasMousePressedOutside && (now - _lastExpandTick > 280))
             {
                 _wasMousePressedOutside = mouseDown;
-                CollapseIsland(restorePreviousFocus: false);
+                CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
                 return;
             }
             _wasMousePressedOutside = mouseDown;
@@ -2839,7 +3010,8 @@ namespace IslandOS.UI
 
                 if (shouldActivate)
                 {
-                    _focusCoordinator.TryActivateIslandWindow(_hwnd);
+                    _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
+                    UpdateWindowSwitcherVisibility(isExpanded: true);
                     this.Activate();
                     DispatcherQueue.TryEnqueue(() =>
                     {
@@ -2879,7 +3051,8 @@ namespace IslandOS.UI
 
             if (shouldActivate)
             {
-                _focusCoordinator.TryActivateIslandWindow(_hwnd);
+                _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
+                UpdateWindowSwitcherVisibility(isExpanded: true);
                 this.Activate();
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -2892,7 +3065,7 @@ namespace IslandOS.UI
             _ = ver;
         }
 
-        private void CollapseIsland(bool restorePreviousFocus = false)
+        private void CollapseIsland(bool restorePreviousFocus = false, bool collapsedByOutsideClick = false)
         {
             if (!_isExpanded) return;
             bool shouldRestoreFocus = false;
@@ -2907,6 +3080,7 @@ namespace IslandOS.UI
             catch { }
 
             _isExpanded = false;
+            _suppressTextInputBlurDemote = false;
             _lastCollapsedTick = Environment.TickCount64;
             _cursorOutsideStartTick = 0;
             _wasEscapePressedOutside = false;
@@ -2917,8 +3091,13 @@ namespace IslandOS.UI
             SyncActiveTimers();
             int ver = ++_contentTransitionVersion;
 
+            bool effectiveRestorePreviousFocus = _focusCoordinator.ShouldRestoreFocusOnCollapse(
+                _hwnd,
+                explicitRestoreRequest: restorePreviousFocus,
+                collapsedByOutsideClick: collapsedByOutsideClick);
+
+            _focusCoordinator.DemoteInputFocus(_hwnd, effectiveRestorePreviousFocus);
             UpdateWindowSwitcherVisibility(isExpanded: false);
-            _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus);
 
             _activeStiffness = CloseSpringStiffness;
             _activeDamping = CloseSpringDamping;
@@ -2943,7 +3122,7 @@ namespace IslandOS.UI
             RecalculateTargetSize();
 
             AnimateContentFade(CollapsedContent, CollapsedContentTransform, show: true, durationMs: 190, delayMs: 55);
-            if (shouldRestoreFocus && !restorePreviousFocus)
+            if (shouldRestoreFocus && !effectiveRestorePreviousFocus && _focusCoordinator.IsIslandForeground(_hwnd))
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -3235,7 +3414,7 @@ namespace IslandOS.UI
             if (_instance._isHidden)
             {
                 _instance._isHidden = false;
-                _instance._appWindow.Show();
+                _instance._appWindow.Show(false);
                 _instance.ExpandIsland(_instance.ResolveCollapsedTargetTab(), activationSource);
                 _instance.SyncAudioWaveformState();
             }
@@ -7358,7 +7537,7 @@ namespace IslandOS.UI
             }
             if (open)
             {
-                ClipboardSearchBox?.Focus(FocusState.Programmatic);
+                PromoteInputFocusForTextInput(ClipboardSearchBox);
             }
             else if (ClipboardSearchBox != null && !string.IsNullOrEmpty(ClipboardSearchBox.Text))
             {
@@ -7379,7 +7558,9 @@ namespace IslandOS.UI
             if (e.Key == VirtualKey.Escape)
             {
                 e.Handled = true;
+                _suppressTextInputBlurDemote = true;
                 SetClipboardSearchOpen(false);
+                ClipboardSearchToggleBtn?.Focus(FocusState.Programmatic);
             }
         }
 
@@ -10174,7 +10355,7 @@ namespace IslandOS.UI
             }
             if (open)
             {
-                DataGuardSearchBox?.Focus(FocusState.Programmatic);
+                PromoteInputFocusForTextInput(DataGuardSearchBox);
             }
             else if (DataGuardSearchBox != null && !string.IsNullOrEmpty(DataGuardSearchBox.Text))
             {
@@ -10198,7 +10379,9 @@ namespace IslandOS.UI
             if (e.Key == VirtualKey.Escape)
             {
                 e.Handled = true;
+                _suppressTextInputBlurDemote = true;
                 SetDataGuardSearchOpen(false);
+                DataGuardSearchToggleBtn?.Focus(FocusState.Programmatic);
             }
         }
 
@@ -11262,7 +11445,7 @@ namespace IslandOS.UI
             }
             if (open)
             {
-                VoiceAssistantCommandBox?.Focus(FocusState.Programmatic);
+                PromoteInputFocusForTextInput(VoiceAssistantCommandBox);
             }
             if (_isExpanded && _activeTab == "Voice")
             {
@@ -11289,7 +11472,7 @@ namespace IslandOS.UI
             if (open)
             {
                 RefreshVoicePersonalizeUI();
-                VoiceLearnFromBox?.Focus(FocusState.Programmatic);
+                PromoteInputFocusForTextInput(VoiceLearnFromBox);
             }
             if (_isExpanded && _activeTab == "Voice")
             {
@@ -11405,7 +11588,9 @@ namespace IslandOS.UI
                 if (e.Key == VirtualKey.Escape)
                 {
                     e.Handled = true;
+                    _suppressTextInputBlurDemote = true;
                     SetVoiceCommandOpen(false);
+                    VoiceCommandToggleBtn?.Focus(FocusState.Programmatic);
                     return;
                 }
                 if (e.Key == VirtualKey.Enter && VoiceAssistantCommandBox != null)
@@ -11454,10 +11639,19 @@ namespace IslandOS.UI
                     : GetCachedBrush(255, 34, 211, 238); // Cyan for Dictation
             }
 
-            // If starting dictation from the expanded Voice panel, collapse and restore focus to target app
-            if (!assistantMode && _isExpanded)
+            // Ensure dictation always targets the external foreground window, whether starting from
+            // the expanded Voice panel or while collapsed with IslandOS holding foreground focus.
+            if (!assistantMode)
             {
-                CollapseIsland(restorePreviousFocus: true);
+                if (_isExpanded)
+                {
+                    CollapseIsland(restorePreviousFocus: true);
+                }
+                else if (_focusCoordinator.IsInputFocusPromoted || _focusCoordinator.IsIslandForeground(_hwnd))
+                {
+                    _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: true);
+                    UpdateWindowSwitcherVisibility(isExpanded: false);
+                }
             }
 
             var (ok, message) = await _tinyAsrService.StartListeningAsync(assistantMode, autoStopOnSilence);
