@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
@@ -13,11 +14,13 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -83,16 +86,49 @@ namespace IslandOS.UI
         private int _canvasX, _canvasY, _canvasW, _canvasH;
         private int _screenX = 0, _screenY = 0;
 
-        // Cached physical GDI clip region geometry to skip redundant CreateRoundRectRgn / SetWindowRgn calls
-        private int _lastRegionLeft = -1;
-        private int _lastRegionTop = -1;
-        private int _lastRegionW = -1;
-        private int _lastRegionH = -1;
-        private int _lastRegionR = -1;
+        // GPU-composited rounded-rectangle clip geometry for the fixed transparent canvas
+        private Visual _shellVisual;
+        private CompositionRoundedRectangleGeometry _shellClipGeometry;
+        private CompositionGeometricClip _shellClip;
+        private PillClipBounds _lastClipBounds;
+        private bool _hasAppliedPillClip = false;
+        private bool _isClickThroughActive = false;
 
-        // Settled collapsed pill uses a tight HWND with DWM-rounded GPU corners (zero GDI staircase pixels)
-        private bool _isCompactHwndActive = false;
-        private int _compactHwndX, _compactHwndY, _compactHwndW, _compactHwndH, _compactCornerPref;
+        /// <summary>
+        /// Transparent DirectComposition SystemBackdrop that clears the window backdrop to
+        /// fully transparent alpha so only the GPU-clipped pill renders opaque pixels.
+        /// </summary>
+        private sealed class TransparentDirectCompositionBackdrop : SystemBackdrop
+        {
+            private readonly Dictionary<ICompositionSupportsSystemBackdrop, CompositionColorBrush> _brushes = new();
+
+            protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
+            {
+                base.OnTargetConnected(connectedTarget, xamlRoot);
+                if (connectedTarget == null) return;
+
+                var compositor = CompositionTarget.GetCompositorForCurrentThread();
+                if (compositor == null) return;
+
+                var brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                connectedTarget.SystemBackdrop = brush;
+                _brushes[connectedTarget] = brush;
+            }
+
+            protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
+            {
+                if (disconnectedTarget != null)
+                {
+                    disconnectedTarget.SystemBackdrop = null;
+                    if (_brushes.Remove(disconnectedTarget, out var brush))
+                    {
+                        brush.Dispose();
+                    }
+                }
+
+                base.OnTargetDisconnected(disconnectedTarget);
+            }
+        }
 
         // Position Drag & Lock State
         private bool _isPositionLocked = true;
@@ -236,6 +272,7 @@ namespace IslandOS.UI
         private List<DataGuardAppEntry> _dataGuardAllApps = new();
         private ObservableCollection<DataGuardAppEntry> _dataGuardVisibleApps = new();
         private bool _isUpdatingDataGuardToggle = false;
+        private bool _dataGuardSettingsModifiedByUser = false;
 
         // Wi-Fi Session Data Usage State
         private readonly WifiSessionTracker _wifiSessionTracker = new WifiSessionTracker();
@@ -271,6 +308,7 @@ namespace IslandOS.UI
         private long _moreTabsFlyoutClosedTick = 0;
         private bool _moreTabsOpenedByHover = false;
         private long _moreTabsOutsideStartTick = 0;
+        private DispatcherTimer _moreTabsHoverOpenTimer;
         private bool _isMicTestRecording = false;
         private DateTime _micTestDeadlineUtc = DateTime.MinValue;
         private double _micWavePhase = 0.0;
@@ -309,6 +347,7 @@ namespace IslandOS.UI
 
         // Notification Banner State
         private bool _isNotificationShowing = false;
+        private string _notificationTargetTab = null;
         private int _notificationVersion = 0;
         private DispatcherTimer _notificationAutoHideTimer;
         private bool _isNotificationBannerHovered = false;
@@ -429,16 +468,22 @@ namespace IslandOS.UI
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
-        [DllImport("user32.dll")]
-        public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MARGINS
+        {
+            public int cxLeftWidth;
+            public int cxRightWidth;
+            public int cyTopHeight;
+            public int cyBottomHeight;
+        }
 
-        [DllImport("gdi32.dll")]
-        public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
-
-        [DllImport("gdi32.dll")]
-        public static extern bool DeleteObject(IntPtr hObject);
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
 
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -543,6 +588,15 @@ namespace IslandOS.UI
             uint cbSize);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint GetRawInputData(
+            IntPtr hRawInput,
+            uint uiCommand,
+            ref RAWINPUTHEADER pData,
+            ref uint pcbSize,
+            uint cbSizeHeader);
+
+        [DllImport("user32.dll", SetLastError = true)]
         private static extern uint GetRawInputData(
             IntPtr hRawInput,
             uint uiCommand,
@@ -552,6 +606,8 @@ namespace IslandOS.UI
 
         private const uint WM_SETTINGCHANGE = 0x001A;
         private const uint WM_DISPLAYCHANGE = 0x007E;
+        private const uint WM_NCHITTEST = 0x0084;
+        private const int HTTRANSPARENT = -1;
         private const uint WM_INPUT = 0x00FF;
         private const uint WM_POWERBROADCAST = 0x0218;
         private const uint WM_DPICHANGED = 0x02E0;
@@ -561,6 +617,8 @@ namespace IslandOS.UI
         private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
         private const uint RID_INPUT = 0x10000003;
+        private const uint RID_HEADER = 0x10000005;
+        private const uint RIM_TYPEMOUSE = 0;
         private const uint RIM_TYPEKEYBOARD = 1;
         private const uint RIDEV_REMOVE = 0x00000001;
         private const uint RIDEV_INPUTSINK = 0x00000100;
@@ -584,20 +642,13 @@ namespace IslandOS.UI
         private const int WS_BORDER = 0x00800000;
         private const int WS_DLGFRAME = 0x00400000;
         private const int WS_SYSMENU = 0x00080000;
-        private const int WS_EX_TOOLWINDOW = 0x00000080;
-        private const int WS_EX_APPWINDOW = 0x00040000;
-
-        private const uint SWP_NOSIZE = 0x0001;
-        private const uint SWP_NOMOVE = 0x0002;
-        private const uint SWP_NOZORDER = 0x0004;
-        private const uint SWP_NOACTIVATE = 0x0010;
-        private const uint SWP_FRAMECHANGED = 0x0020;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_LAYERED = 0x00080000;
+        private const uint LWA_ALPHA = 0x00000002;
 
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWCP_DONOTROUND = 1;
-        private const int DWMWCP_ROUND = 2;
-        private const int DWMWCP_ROUNDSMALL = 3;
         private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
 
         public System.Windows.Input.ICommand ShowWindowCommand { get; } = new RelayCommand(ToggleIslandVisibility);
@@ -663,11 +714,15 @@ namespace IslandOS.UI
                 _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
 
+                _moreTabsHoverOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _moreTabsHoverOpenTimer.Tick += MoreTabsHoverOpenTimer_Tick;
+
                 _notificationAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4200) };
                 _notificationAutoHideTimer.Tick += NotificationAutoHideTimer_Tick;
 
                 ApplyDepthAndNoiseToTree(CollapsedContent);
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
+                MoreTabsButton?.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(MoreTabsButton_PointerPressed), true);
                 UpdatePomodoroDotsUI();
 
                 foreach (var layer in new FrameworkElement[]
@@ -707,7 +762,7 @@ namespace IslandOS.UI
                 InitializeAppUpdater();
                 SetupMediaSync();
                 SetupClipboardManager();
-                await InitializeDataGuardAsync();
+                InitializeDataGuard();
                 SyncActiveTimers();
 
                 // Wave 2: stagger secondary hydration & WinRT/COM brokers after boot spikes clear
@@ -757,7 +812,8 @@ namespace IslandOS.UI
                     LoadShelfAsync(),
                     LoadCalendarDataAsync(),
                     LoadMediaHistoryAsync(),
-                    LoadWifiSessionAsync());
+                    LoadWifiSessionAsync(),
+                    LoadDataGuardSettingsAsync());
             }
             catch { }
         }
@@ -1092,7 +1148,7 @@ namespace IslandOS.UI
             catch { }
         }
 
-        public void ShowNotificationBanner(string appName, string title, string body, string glyph = "\uE7E7")
+        public void ShowNotificationBanner(string appName, string title, string body, string glyph = "\uE7E7", string targetTab = null)
         {
             if (!_autoNotificationExpand) return;
 
@@ -1115,6 +1171,7 @@ namespace IslandOS.UI
 
                 _contentTransitionVersion++;
                 _isNotificationShowing = true;
+                _notificationTargetTab = string.IsNullOrWhiteSpace(targetTab) ? null : targetTab;
                 _isNotificationBannerHovered = false;
                 _isNotificationBannerFocused = false;
                 _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
@@ -1178,6 +1235,7 @@ namespace IslandOS.UI
         {
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _notificationTargetTab = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
             NotificationBanner.Visibility = Visibility.Collapsed;
@@ -1248,13 +1306,15 @@ namespace IslandOS.UI
 
         private void ActivateNotificationBanner(IslandActivationSource activationSource)
         {
+            string targetTab = ResolveCollapsedTargetTab();
             _notificationVersion++;
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _notificationTargetTab = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
             NotificationBanner.Visibility = Visibility.Collapsed;
-            ExpandIsland(activationSource: activationSource);
+            ExpandIsland(targetTab, activationSource);
         }
 
         private void NotificationBannerActionButton_Click(object sender, RoutedEventArgs e)
@@ -1316,13 +1376,31 @@ namespace IslandOS.UI
                     SetWindowLong(_hwnd, GWL_STYLE, cleanStyle);
                 }
 
-                // Disable Windows 11 DWM 8px corner rounding so DWM strictly honors SetWindowRgn
+                // Disable Windows 11 DWM 8px corner rounding so GPU CompositionGeometricClip owns all corner rendering
                 int cornerPref = DWMWCP_DONOTROUND;
                 DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
 
                 // Suppress Windows 11 DWM outer border color completely
                 uint borderColor = DWMWA_COLOR_NONE;
                 DwmSetWindowAttribute(_hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(uint));
+
+                // Extend DWM glass frame across the entire canvas so DirectComposition per-pixel alpha composes cleanly
+                var margins = new MARGINS
+                {
+                    cxLeftWidth = -1,
+                    cxRightWidth = -1,
+                    cyTopHeight = -1,
+                    cyBottomHeight = -1
+                };
+                DwmExtendFrameIntoClientArea(_hwnd, ref margins);
+
+                // Enable WS_EX_LAYERED with full alpha (255) so dynamic WS_EX_TRANSPARENT pass-through works cross-process
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_LAYERED) == 0)
+                {
+                    SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+                }
+                SetLayeredWindowAttributes(_hwnd, 0, 255, LWA_ALPHA);
             }
             catch { }
         }
@@ -1333,18 +1411,9 @@ namespace IslandOS.UI
             try
             {
                 bool showInSwitchers = _focusCoordinator.ShouldShowInTaskSwitcher(isExpanded, _alwaysShowInAltTab, _isRecordingActive);
-                _appWindow.IsShownInSwitchers = showInSwitchers;
-
-                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                int newExStyle = showInSwitchers
-                    ? (exStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
-                    : (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
-
-                if (newExStyle != exStyle)
+                if (_appWindow.IsShownInSwitchers != showInSwitchers)
                 {
-                    SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
-                    SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                    _appWindow.IsShownInSwitchers = showInSwitchers;
                 }
             }
             catch { }
@@ -1383,8 +1452,9 @@ namespace IslandOS.UI
                     presenter.IsResizable = false;
                 }
 
-                this.SystemBackdrop = null;
+                this.SystemBackdrop = new TransparentDirectCompositionBackdrop();
                 this.ExtendsContentIntoTitleBar = true;
+                EnsureShellVisualClip();
 
                 // Dynamically hide from Alt+Tab when collapsed unless AlwaysShowInAltTab is enabled
                 UpdateWindowSwitcherVisibility(_isExpanded);
@@ -1446,9 +1516,16 @@ namespace IslandOS.UI
                         usUsage = 0x06,     // HID_USAGE_GENERIC_KEYBOARD
                         dwFlags = RIDEV_INPUTSINK,
                         hwndTarget = _hwnd
+                    },
+                    new RAWINPUTDEVICE
+                    {
+                        usUsagePage = 0x01, // HID_USAGE_PAGE_GENERIC
+                        usUsage = 0x02,     // HID_USAGE_GENERIC_MOUSE (boundary click-through routing)
+                        dwFlags = RIDEV_INPUTSINK,
+                        hwndTarget = _hwnd
                     }
                 };
-                _rawInputRegistered = RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                _rawInputRegistered = RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
             }
             catch { }
         }
@@ -1467,16 +1544,70 @@ namespace IslandOS.UI
                         usUsage = 0x06,
                         dwFlags = RIDEV_REMOVE,
                         hwndTarget = IntPtr.Zero
+                    },
+                    new RAWINPUTDEVICE
+                    {
+                        usUsagePage = 0x01,
+                        usUsage = 0x02,
+                        dwFlags = RIDEV_REMOVE,
+                        hwndTarget = IntPtr.Zero
                     }
                 };
-                RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
             }
             catch { }
         }
 
+        private bool IsPointInInteractiveRegion(int screenX, int screenY)
+        {
+            if (_isDraggingWindow) return true;
+            if (IslandLayoutMath.IsPointInsidePillBounds(screenX, screenY, _windowX, _windowY, _windowW, _windowH))
+            {
+                return true;
+            }
+            return _isExpanded && HasOpenPopups();
+        }
+
+        private void SetCanvasClickThrough(bool enableClickThrough)
+        {
+            if (_hwnd == IntPtr.Zero || _isClickThroughActive == enableClickThrough) return;
+            try
+            {
+                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+                int newExStyle = enableClickThrough
+                    ? (exStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+                    : ((exStyle | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT);
+                if (newExStyle != exStyle)
+                {
+                    SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
+                }
+                _isClickThroughActive = enableClickThrough;
+            }
+            catch { }
+        }
+
+        private void UpdateCanvasClickThroughForCursor()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            if (GetCursorPos(out POINT pt))
+            {
+                bool shouldPassThrough = !IsPointInInteractiveRegion(pt.X, pt.Y);
+                SetCanvasClickThrough(shouldPassThrough);
+            }
+        }
+
         private IntPtr WindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData)
         {
-            if (uMsg == 0x0312) // WM_HOTKEY
+            if (uMsg == WM_NCHITTEST)
+            {
+                int screenX = (short)(lParam.ToInt64() & 0xFFFF);
+                int screenY = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
+                if (!IsPointInInteractiveRegion(screenX, screenY))
+                {
+                    return (IntPtr)HTTRANSPARENT;
+                }
+            }
+            else if (uMsg == 0x0312) // WM_HOTKEY
             {
                 int hotkeyId = wParam.ToInt32();
                 if (hotkeyId == 1)
@@ -1503,12 +1634,25 @@ namespace IslandOS.UI
             {
                 try
                 {
-                    var raw = default(RAWINPUT_KEYBOARD);
-                    uint size = (uint)Marshal.SizeOf<RAWINPUT_KEYBOARD>();
-                    uint read = GetRawInputData(lParam, RID_INPUT, ref raw, ref size, (uint)Marshal.SizeOf<RAWINPUTHEADER>());
-                    if (read != uint.MaxValue && raw.Header.dwType == RIM_TYPEKEYBOARD && raw.Keyboard.VKey == VK_CAPITAL)
+                    var header = default(RAWINPUTHEADER);
+                    uint headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
+                    uint headerRead = GetRawInputData(lParam, RID_HEADER, ref header, ref headerSize, headerSize);
+                    if (headerRead != uint.MaxValue)
                     {
-                        DispatcherQueue.TryEnqueue(HandleCapsLockRawInput);
+                        if (header.dwType == RIM_TYPEMOUSE)
+                        {
+                            UpdateCanvasClickThroughForCursor();
+                        }
+                        else if (header.dwType == RIM_TYPEKEYBOARD)
+                        {
+                            var raw = default(RAWINPUT_KEYBOARD);
+                            uint size = (uint)Marshal.SizeOf<RAWINPUT_KEYBOARD>();
+                            uint read = GetRawInputData(lParam, RID_INPUT, ref raw, ref size, headerSize);
+                            if (read != uint.MaxValue && raw.Keyboard.VKey == VK_CAPITAL)
+                            {
+                                DispatcherQueue.TryEnqueue(HandleCapsLockRawInput);
+                            }
+                        }
                     }
                 }
                 catch { }
@@ -1553,13 +1697,26 @@ namespace IslandOS.UI
             }
         }
 
-        private void InvalidateGdiRegionCache()
+        private void EnsureShellVisualClip()
         {
-            _lastRegionLeft = -1;
-            _lastRegionTop = -1;
-            _lastRegionW = -1;
-            _lastRegionH = -1;
-            _lastRegionR = -1;
+            if (_shellClipGeometry != null || RootLayout == null) return;
+            try
+            {
+                _shellVisual = ElementCompositionPreview.GetElementVisual(RootLayout);
+                if (_shellVisual == null) return;
+
+                var compositor = _shellVisual.Compositor;
+                _shellClipGeometry = compositor.CreateRoundedRectangleGeometry();
+                _shellClip = compositor.CreateGeometricClip(_shellClipGeometry);
+                _shellVisual.Clip = _shellClip;
+                _hasAppliedPillClip = false;
+            }
+            catch { }
+        }
+
+        private void InvalidatePillClipCache()
+        {
+            _hasAppliedPillClip = false;
         }
 
         private void ApplyTargetContainerLayout(bool forceCollapsedSync = false)
@@ -1567,10 +1724,12 @@ namespace IslandOS.UI
             double targetW = Math.Clamp(_targetWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW);
             double targetH = Math.Clamp(_targetHeight, IslandLayoutMath.MinPillHeightDip, CanvasLogicalH);
             double targetR = Math.Clamp(_targetRadius, IslandLayoutMath.MinPillRadiusDip, Math.Min(targetW, targetH) / 2.0);
+            double borderW = Math.Max(targetW, Math.Clamp(_currentWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW));
+            double borderH = Math.Max(targetH, Math.Clamp(_currentHeight, IslandLayoutMath.MinPillHeightDip, CanvasLogicalH));
             var corner = new CornerRadius(targetR);
 
-            if (RootBorder.Width != targetW) RootBorder.Width = targetW;
-            if (RootBorder.Height != targetH) RootBorder.Height = targetH;
+            if (RootBorder.Width != borderW) RootBorder.Width = borderW;
+            if (RootBorder.Height != borderH) RootBorder.Height = borderH;
             if (RootBorder.CornerRadius != corner) RootBorder.CornerRadius = corner;
 
             if (_isExpanded)
@@ -1689,7 +1848,6 @@ namespace IslandOS.UI
             }
 
             ApplyShellSurfaceForCurrentMode();
-            ApplyTargetContainerLayout(forceCollapsedSync: immediate);
 
             if (immediate)
             {
@@ -1697,18 +1855,12 @@ namespace IslandOS.UI
                 _currentHeight = _targetHeight;
                 _currentRadius = _targetRadius;
                 _velW = _velH = _velR = 0;
-                if (IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
-                {
-                    ApplyCompactCollapsedHwndIfSettled();
-                }
-                else
-                {
-                    EnsureCanvasHwndMode();
-                    ApplyPillRegionAndVisuals();
-                }
+                ApplyTargetContainerLayout(forceCollapsedSync: true);
+                ApplyPillRegionAndVisuals();
             }
             else
             {
+                ApplyTargetContainerLayout(forceCollapsedSync: false);
                 StartSpringAnimation();
             }
         }
@@ -1740,18 +1892,12 @@ namespace IslandOS.UI
             _customOffsetX = (_canvasX - baseCenterX) / scale;
             _customOffsetY = (_canvasY - _screenY) / scale;
 
-            _isCompactHwndActive = false;
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
             StripDwmOuterFrame();
-            InvalidateGdiRegionCache();
-            if (IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
-            {
-                ApplyCompactCollapsedHwndIfSettled();
-            }
-            else
-            {
-                ApplyPillRegionAndVisuals();
-            }
+            EnsureShellVisualClip();
+            InvalidatePillClipCache();
+            ApplyPillRegionAndVisuals();
+            UpdateCanvasClickThroughForCursor();
             UpdatePositionCoordsLabel();
         }
 
@@ -1839,11 +1985,11 @@ namespace IslandOS.UI
                 _currentHeight = _targetHeight;
                 _currentRadius = _targetRadius;
                 _velW = _velH = _velR = 0;
-                ApplyCompactCollapsedHwndIfSettled();
+                ApplyTargetContainerLayout();
+                ApplyPillRegionAndVisuals();
                 return;
             }
 
-            EnsureCanvasHwndMode();
             if (!_isAnimating)
             {
                 _isAnimating = true;
@@ -1906,19 +2052,14 @@ namespace IslandOS.UI
                 _velW = _velH = _velR = 0;
                 StopSpringAnimation();
                 ApplyTargetContainerLayout();
-                if (IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
-                {
-                    ApplyCompactCollapsedHwndIfSettled();
-                    return;
-                }
             }
 
             ApplyPillRegionAndVisuals();
         }
 
         /// <summary>
-        /// Zero-MoveAndResize, zero-XAML-layout pill update: updates only cursor hit-testing bounds and
-        /// the cached GDI window clip region inside the fixed canvas window.
+        /// Zero-Win32, zero-XAML-layout pill update: updates only the GPU-composited
+        /// CompositionRoundedRectangleGeometry clip bounds/corner radius and the cached physical hit-test rect.
         /// </summary>
         private void ApplyPillRegionAndVisuals()
         {
@@ -1939,123 +2080,26 @@ namespace IslandOS.UI
             _windowW = region.Width;
             _windowH = region.Height;
 
-            if (!IslandLayoutMath.ShouldUpdateGdiRegion(
-                    region.Left,
-                    region.Top,
-                    region.Width,
-                    region.Height,
-                    region.CornerDiameterPx,
-                    _lastRegionLeft,
-                    _lastRegionTop,
-                    _lastRegionW,
-                    _lastRegionH,
-                    _lastRegionR))
+            EnsureShellVisualClip();
+            if (_shellClipGeometry == null) return;
+
+            PillClipBounds clipBounds = IslandLayoutMath.ComputePillClipBounds(
+                _currentWidth,
+                _currentHeight,
+                _currentRadius,
+                CanvasLogicalW,
+                CanvasLogicalH);
+
+            if (_hasAppliedPillClip && !IslandLayoutMath.ShouldUpdatePillClip(clipBounds, _lastClipBounds))
             {
                 return;
             }
 
-            // NOTE: On success, Windows owns hRgn — never call DeleteObject on a region passed to SetWindowRgn!
-            IntPtr hRgn = CreateRoundRectRgn(
-                region.Left,
-                region.Top,
-                region.Left + region.Width,
-                region.Top + region.Height,
-                region.CornerDiameterPx,
-                region.CornerDiameterPx);
-            if (hRgn != IntPtr.Zero)
-            {
-                if (SetWindowRgn(_hwnd, hRgn, false) == 0)
-                {
-                    DeleteObject(hRgn);
-                }
-                else
-                {
-                    _lastRegionLeft = region.Left;
-                    _lastRegionTop = region.Top;
-                    _lastRegionW = region.Width;
-                    _lastRegionH = region.Height;
-                    _lastRegionR = region.CornerDiameterPx;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Whenever the pill, top line, notification banner, or expanded island has settled,
-        /// shrink the HWND to the exact bounds, remove the 1-bit GDI clip region, and let
-        /// Windows 11 DWM GPU-render smooth anti-aliased corners and crisp straight edges.
-        /// </summary>
-        private void ApplyCompactCollapsedHwndIfSettled()
-        {
-            if (_hwnd == IntPtr.Zero || !IslandLayoutMath.ShouldUseDwmSettledHwnd(_isAnimating))
-            {
-                return;
-            }
-
-            try
-            {
-                double scale = _dpiScale > 0 ? _dpiScale : GetDpiScale();
-                PillRegionBounds region = IslandLayoutMath.ComputePillRegionBounds(
-                    _targetWidth,
-                    _targetHeight,
-                    _targetRadius,
-                    scale,
-                    _canvasW,
-                    CanvasLogicalW,
-                    CanvasLogicalH);
-
-                int screenX = _canvasX + region.Left;
-                int screenY = _canvasY + region.Top;
-                int w = region.Width;
-                int h = region.Height;
-                int cornerPref = IsCollapsedTopLineActive() ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
-
-                if (_isCompactHwndActive &&
-                    _compactHwndX == screenX &&
-                    _compactHwndY == screenY &&
-                    _compactHwndW == w &&
-                    _compactHwndH == h &&
-                    _compactCornerPref == cornerPref)
-                {
-                    return;
-                }
-
-                _isCompactHwndActive = true;
-                _compactHwndX = screenX;
-                _compactHwndY = screenY;
-                _compactHwndW = w;
-                _compactHwndH = h;
-                _compactCornerPref = cornerPref;
-
-                _windowX = screenX;
-                _windowY = screenY;
-                _windowW = w;
-                _windowH = h;
-
-                DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
-                uint borderColor = DWMWA_COLOR_NONE;
-                DwmSetWindowAttribute(_hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(uint));
-
-                SetWindowPos(_hwnd, IntPtr.Zero, screenX, screenY, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(_hwnd, IntPtr.Zero, true);
-                InvalidateGdiRegionCache();
-            }
-            catch { }
-        }
-
-        private void EnsureCanvasHwndMode()
-        {
-            if (!_isCompactHwndActive || _hwnd == IntPtr.Zero) return;
-
-            try
-            {
-                _isCompactHwndActive = false;
-                int noRound = DWMWCP_DONOTROUND;
-                DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref noRound, sizeof(int));
-                SetWindowPos(_hwnd, IntPtr.Zero, _canvasX, _canvasY, _canvasW, _canvasH, SWP_NOZORDER | SWP_NOACTIVATE);
-                InvalidateGdiRegionCache();
-                ApplyPillRegionAndVisuals();
-            }
-            catch { }
+            _shellClipGeometry.Offset = new Vector2(clipBounds.LeftDip, clipBounds.TopDip);
+            _shellClipGeometry.Size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
+            _shellClipGeometry.CornerRadius = new Vector2(clipBounds.CornerRadiusDip, clipBounds.CornerRadiusDip);
+            _lastClipBounds = clipBounds;
+            _hasAppliedPillClip = true;
         }
 
         private bool HasFocusInsideRoot()
@@ -2105,6 +2149,12 @@ namespace IslandOS.UI
         private void FocusActiveTabButton()
         {
             var tabButton = GetTabButtonForTag(_activeTab);
+            if (tabButton == null || tabButton.Visibility != Visibility.Visible)
+            {
+                tabButton = (MoreTabsButton != null && MoreTabsButton.Visibility == Visibility.Visible)
+                    ? MoreTabsButton
+                    : SpotifyTab;
+            }
             tabButton?.Focus(FocusState.Programmatic);
         }
 
@@ -2206,17 +2256,13 @@ namespace IslandOS.UI
             {
                 double scale = _dpiScale > 0 ? _dpiScale : 1.0;
                 var ptDip = MoreTabsButton.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-                int btnLeft = _windowX + (int)Math.Round(ptDip.X * scale) - 10;
-                int btnTop = _windowY + (int)Math.Round(ptDip.Y * scale) - 10;
-                int btnRight = btnLeft + (int)Math.Round(MoreTabsButton.ActualWidth * scale) + 20;
-                int btnBottom = btnTop + (int)Math.Round(MoreTabsButton.ActualHeight * scale) + 20;
+                int btnLeft = _windowX + (int)Math.Round(ptDip.X * scale);
+                int btnTop = _windowY + (int)Math.Round(ptDip.Y * scale);
+                int btnRight = btnLeft + (int)Math.Round(MoreTabsButton.ActualWidth * scale);
+                int btnBottom = btnTop + (int)Math.Round(MoreTabsButton.ActualHeight * scale);
+                var buttonRect = new ScreenRect(btnLeft, btnTop, btnRight, btnBottom);
 
-                if (pt.X >= btnLeft && pt.X <= btnRight && pt.Y >= btnTop && pt.Y <= btnBottom)
-                {
-                    return true;
-                }
-
-                // Check actual open popup bounds if available
+                var popupRects = new List<ScreenRect>();
                 var xamlRoot = this.Content?.XamlRoot;
                 if (xamlRoot != null)
                 {
@@ -2226,25 +2272,16 @@ namespace IslandOS.UI
                         if (popups[i]?.Child is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
                         {
                             var popOrigin = fe.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-                            int pad = (int)Math.Round(12 * scale);
-                            int pLeft = _windowX + (int)Math.Round(popOrigin.X * scale) - pad;
-                            int pTop = _windowY + (int)Math.Round(popOrigin.Y * scale) - pad;
-                            int pRight = pLeft + (int)Math.Round(fe.ActualWidth * scale) + pad * 2;
-                            int pBottom = pTop + (int)Math.Round(fe.ActualHeight * scale) + pad * 2;
-                            if (pt.X >= pLeft && pt.X <= pRight && pt.Y >= pTop && pt.Y <= pBottom)
-                            {
-                                return true;
-                            }
+                            int pLeft = _windowX + (int)Math.Round(popOrigin.X * scale);
+                            int pTop = _windowY + (int)Math.Round(popOrigin.Y * scale);
+                            int pRight = pLeft + (int)Math.Round(fe.ActualWidth * scale);
+                            int pBottom = pTop + (int)Math.Round(fe.ActualHeight * scale);
+                            popupRects.Add(new ScreenRect(pLeft, pTop, pRight, pBottom));
                         }
                     }
                 }
 
-                // Fallback bridge directly below MoreTabsButton
-                int menuLeft = btnRight - (int)Math.Round(185 * scale);
-                int menuRight = btnRight + (int)Math.Round(12 * scale);
-                int menuTop = btnTop;
-                int menuBottom = btnBottom + (int)Math.Round(210 * scale);
-                return pt.X >= menuLeft && pt.X <= menuRight && pt.Y >= menuTop && pt.Y <= menuBottom;
+                return MoreTabsStateHelper.IsPointOverMoreTabsOrFlyout(pt.X, pt.Y, buttonRect, popupRects, scale);
             }
             catch
             {
@@ -2444,6 +2481,7 @@ namespace IslandOS.UI
             _isExpanded = true;
             _notificationAutoHideTimer?.Stop();
             _isNotificationShowing = false;
+            _notificationTargetTab = null;
             _isNotificationBannerHovered = false;
             _isNotificationBannerFocused = false;
             _lastExpandTick = Environment.TickCount64;
@@ -2503,6 +2541,7 @@ namespace IslandOS.UI
             _wasEscapePressedOutside = false;
             _isKeyboardNavigatingTopNav = false;
             CancelPendingHoverTabSwitch();
+            CancelPendingMoreTabsHoverOpen();
             _animTimer.Stop();
             SyncActiveTimers();
             int ver = ++_contentTransitionVersion;
@@ -2552,12 +2591,26 @@ namespace IslandOS.UI
             }
         }
 
+        private string ResolveCollapsedTargetTab()
+        {
+            return CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: _isNotificationShowing,
+                notificationTargetTab: _notificationTargetTab,
+                isVoiceListeningActive: _isVoiceListeningActive,
+                isOsdHudActive: _isOsdHudActive,
+                isDeviceAlertActive: _isDeviceAlertActive,
+                deviceAlertTargetTab: _deviceAlertTargetTab,
+                isBatteryAlertActive: _isBatteryAlertActive,
+                isMediaActive: _isMediaActive,
+                isTimerRunning: _isTimerRunning);
+        }
+
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _cursorOutsideStartTick = 0;
             if (!_expandOnClick && !_isExpanded && !_isDraggingWindow && !_isOsdHudActive && !_isRecordingActive)
             {
-                ExpandIsland(activationSource: IslandActivationSource.PointerHover);
+                ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
             }
         }
 
@@ -2629,14 +2682,7 @@ namespace IslandOS.UI
                     ? IslandActivationSource.KeyboardHotkey
                     : IslandActivationSource.PointerClick;
 
-                if (_isDeviceAlertActive)
-                    ExpandIsland(_deviceAlertTargetTab, source);
-                else if (_isMediaActive)
-                    ExpandIsland("Media", source);
-                else if (_isOsdHudActive)
-                    ExpandIsland("System", source);
-                else
-                    ExpandIsland(activationSource: source);
+                ExpandIsland(ResolveCollapsedTargetTab(), source);
             }
         }
 
@@ -2672,16 +2718,7 @@ namespace IslandOS.UI
                         _customOffsetX = (_canvasX - baseCenterX) / scale;
                         _customOffsetY = (_canvasY - _screenY) / scale;
 
-                        if (_isCompactHwndActive)
-                        {
-                            _compactHwndX = _windowX;
-                            _compactHwndY = _windowY;
-                            _appWindow.Move(new Windows.Graphics.PointInt32(_windowX, _windowY));
-                        }
-                        else
-                        {
-                            _appWindow.Move(new Windows.Graphics.PointInt32(_canvasX, _canvasY));
-                        }
+                        _appWindow.Move(new Windows.Graphics.PointInt32(_canvasX, _canvasY));
                         UpdatePositionCoordsLabel();
                     }
                 }
@@ -2703,7 +2740,7 @@ namespace IslandOS.UI
             else if (sender == CollapsedContent && !_isExpanded)
             {
                 _suppressNextCollapsedClick = true;
-                ExpandIsland(_isDeviceAlertActive ? _deviceAlertTargetTab : null);
+                ExpandIsland(ResolveCollapsedTargetTab());
             }
         }
 
@@ -2721,6 +2758,16 @@ namespace IslandOS.UI
         {
             if (_isRecordingActive) return;
             ExpandIsland("Settings");
+        }
+
+        private void CollapsedPomodoroIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("Pomodoro");
+        }
+
+        private void CollapsedTaskIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("Tasks");
         }
 
         private void CollapsedContent_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -2794,14 +2841,14 @@ namespace IslandOS.UI
             {
                 _instance._isHidden = false;
                 _instance._appWindow.Show();
-                _instance.ExpandIsland(activationSource: activationSource);
+                _instance.ExpandIsland(_instance.ResolveCollapsedTargetTab(), activationSource);
                 _instance.SyncAudioWaveformState();
             }
             else
             {
                 if (!_instance._isExpanded)
                 {
-                    _instance.ExpandIsland(activationSource: activationSource);
+                    _instance.ExpandIsland(_instance.ResolveCollapsedTargetTab(), activationSource);
                 }
                 else
                 {
@@ -2862,6 +2909,19 @@ namespace IslandOS.UI
             CleanupHardwareMonitors();
             try
             {
+                if (_shellVisual != null)
+                {
+                    _shellVisual.Clip = null;
+                    _shellVisual = null;
+                }
+                _shellClip?.Dispose();
+                _shellClip = null;
+                _shellClipGeometry?.Dispose();
+                _shellClipGeometry = null;
+            }
+            catch { }
+            try
+            {
                 _jsonStore.FlushAll(TimeSpan.FromSeconds(3));
             }
             catch { }
@@ -2877,6 +2937,7 @@ namespace IslandOS.UI
             {
                 _isKeyboardNavigatingTopNav = true;
                 CancelPendingHoverTabSwitch();
+                CancelPendingMoreTabsHoverOpen();
             }
         }
 
@@ -2928,6 +2989,7 @@ namespace IslandOS.UI
 
             _isKeyboardNavigatingTopNav = true;
             CancelPendingHoverTabSwitch();
+            CancelPendingMoreTabsHoverOpen();
             navItems[nextIndex].Focus(FocusState.Keyboard);
             e.Handled = true;
         }
@@ -3341,6 +3403,8 @@ namespace IslandOS.UI
                     }
                 }
             }
+
+            UpdateMoreTabsButtonVisualState(tag);
 
             if (tag == "Media")
             {
@@ -4373,7 +4437,7 @@ namespace IslandOS.UI
                     {
                         task.Notified = true;
                         SaveTasks();
-                        ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A");
+                        ShowNotificationBanner("TASKS", "Task Reminder", task.Title, "\uE73A", "Tasks");
                     }
                 }
                 if (refreshTaskTimes)
@@ -4720,7 +4784,7 @@ namespace IslandOS.UI
                 string trackKey = $"{title}|{artist}";
                 if (_isMediaPlaying && !string.IsNullOrEmpty(_lastMediaTrackKey) && _lastMediaTrackKey != trackKey && !_isExpanded)
                 {
-                    ShowNotificationBanner("NOW PLAYING", title, artist, "\uE189");
+                    ShowNotificationBanner("NOW PLAYING", title, artist, "\uE189", "Media");
                 }
                 if (_isMediaActive) _lastMediaTrackKey = trackKey;
 
@@ -5058,15 +5122,17 @@ namespace IslandOS.UI
                             DecodePixelType = DecodePixelType.Logical
                         };
                         bmp.UriSource = new Uri(item.ThumbnailPath);
-                        artBorder.Child = new Image
+                        var thumbImage = new Image
                         {
                             Source = bmp,
                             Stretch = Stretch.UniformToFill
                         };
+                        AutomationHelper.SetDecorative(thumbImage);
+                        artBorder.Child = thumbImage;
                     }
                     else
                     {
-                        artBorder.Child = new FontIcon
+                        var fallbackIcon = new FontIcon
                         {
                             Glyph = "\uE189",
                             FontSize = 12,
@@ -5074,6 +5140,8 @@ namespace IslandOS.UI
                             HorizontalAlignment = HorizontalAlignment.Center,
                             VerticalAlignment = VerticalAlignment.Center
                         };
+                        AutomationHelper.SetDecorative(fallbackIcon);
+                        artBorder.Child = fallbackIcon;
                     }
                     Grid.SetColumn(artBorder, 0);
                     rowGrid.Children.Add(artBorder);
@@ -5108,6 +5176,7 @@ namespace IslandOS.UI
                             : Windows.UI.Color.FromArgb(255, 148, 163, 184)),
                         VerticalAlignment = VerticalAlignment.Center
                     };
+                    AutomationHelper.SetDecorative(playIcon);
                     Grid.SetColumn(playIcon, 2);
                     rowGrid.Children.Add(playIcon);
 
@@ -7329,6 +7398,8 @@ namespace IslandOS.UI
             {
                 CustomFocusMinutesBox.Text = activeMins.ToString();
             }
+
+            UpdateMoreTabsButtonVisualState(_activeTab);
         }
 
         private void SetCustomPhaseMinutes(int minutes, bool isBreak)
@@ -7504,7 +7575,7 @@ namespace IslandOS.UI
 
                 if (notify)
                 {
-                    ShowNotificationBanner("FOCUS TIMER", "Focus session complete", $"Time for a {_customBreakMinutes}-minute break.", "\uE916");
+                    ShowNotificationBanner("FOCUS TIMER", "Focus session complete", $"Time for a {_customBreakMinutes}-minute break.", "\uE916", "Pomodoro");
                 }
             }
             else
@@ -7515,7 +7586,7 @@ namespace IslandOS.UI
 
                 if (notify)
                 {
-                    ShowNotificationBanner("FOCUS TIMER", "Break finished", $"Ready for your next {_customFocusMinutes}-minute session.", "\uE916");
+                    ShowNotificationBanner("FOCUS TIMER", "Break finished", $"Ready for your next {_customFocusMinutes}-minute session.", "\uE916", "Pomodoro");
                 }
             }
             SyncFocusCountdownVisuals();
@@ -7532,7 +7603,7 @@ namespace IslandOS.UI
                 {
                     dots[i].Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 245, 158, 11));
                     dots[i].BorderThickness = new Thickness(0);
-                    dots[i].Child = new FontIcon
+                    var checkIcon = new FontIcon
                     {
                         Glyph = "\uE73E",
                         FontSize = 9,
@@ -7540,6 +7611,8 @@ namespace IslandOS.UI
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
+                    AutomationHelper.SetDecorative(checkIcon);
+                    dots[i].Child = checkIcon;
                 }
                 else
                 {
@@ -8082,7 +8155,7 @@ namespace IslandOS.UI
                     : $"Saved with warning: {error}";
                 ShowNotificationBanner("RECORDING SAVED", Path.GetFileName(outputPath),
                     generateCaptions ? "Generating offline TinyASR captions (.srt)..." : "Saved to Videos\\IslandOS",
-                    "\uE7C8");
+                    "\uE7C8", "Record");
 
                 if (generateCaptions)
                 {
@@ -8111,7 +8184,7 @@ namespace IslandOS.UI
                     }
                     if (ok && !string.IsNullOrWhiteSpace(srtPath))
                     {
-                        ShowNotificationBanner("CAPTIONS READY", Path.GetFileName(srtPath), "Offline TinyASR subtitles saved beside MP4", "\uED1E");
+                        ShowNotificationBanner("CAPTIONS READY", Path.GetFileName(srtPath), "Offline TinyASR subtitles saved beside MP4", "\uED1E", "Record");
                     }
                 });
             }
@@ -8789,17 +8862,12 @@ namespace IslandOS.UI
         // ====================================================================
         // 11. DATA GUARD MODULE (SIMPLE APP ALLOWLIST FIREWALL)
         // ====================================================================
-        private async Task InitializeDataGuardAsync()
+        private void InitializeDataGuard()
         {
             try
             {
                 string storePath = Path.Combine(_appDataDir, "dataguard.json");
-                var store = new DataGuardStore(storePath);
-                var loaded = await Task.Run(() => store.Load()) ?? new DataGuardSettings();
-                loaded.AllowedApps ??= new List<DataGuardSavedApp>();
-
-                _dataGuardStore = store;
-                _dataGuardSettings = loaded;
+                _dataGuardStore = new DataGuardStore(storePath, _jsonStore);
                 _dataGuardController = new DataGuardController();
                 _dataGuardController.StatusChanged += OnDataGuardStatusChanged;
 
@@ -8808,8 +8876,43 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
-                App.WriteCrashLog("InitializeDataGuardAsync failed", ex);
+                App.WriteCrashLog("InitializeDataGuard failed", ex);
             }
+        }
+
+        private async Task LoadDataGuardSettingsAsync()
+        {
+            DataGuardSettings loaded = null;
+            try
+            {
+                var store = _dataGuardStore;
+                if (store == null) return;
+                loaded = await store.LoadAsync();
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("LoadDataGuardSettingsAsync failed", ex);
+                return;
+            }
+
+            loaded ??= new DataGuardSettings();
+            loaded.AllowedApps ??= new List<DataGuardSavedApp>();
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_dataGuardSettingsModifiedByUser) return;
+
+                _dataGuardSettings = loaded;
+                if (_dataGuardController != null)
+                {
+                    UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
+                }
+
+                if (_isExpanded && _activeTab == "DataGuard")
+                {
+                    _ = RefreshDataGuardAppsAsync();
+                }
+            });
         }
 
         private void OnDataGuardStatusChanged(DataGuardStatus status)
@@ -8825,10 +8928,11 @@ namespace IslandOS.UI
         {
             try
             {
+                _dataGuardSettingsModifiedByUser = true;
                 if (_dataGuardStore == null) return;
                 _dataGuardSettings ??= new DataGuardSettings();
                 _dataGuardSettings.AllowedApps ??= new List<DataGuardSavedApp>();
-                _dataGuardStore.Save(_dataGuardSettings);
+                _dataGuardStore.ScheduleSave(_dataGuardSettings);
             }
             catch { }
         }
@@ -9584,7 +9688,8 @@ namespace IslandOS.UI
                     "UPDATE READY",
                     $"IslandOS v{snapshot.AvailableVersion} downloaded",
                     "Click Update in pill or Settings to restart & install",
-                    "\uE896");
+                    "\uE896",
+                    "Settings");
             }
         }
 
@@ -9719,13 +9824,15 @@ namespace IslandOS.UI
         {
             if (RootLayout == null || RootBorder == null) return;
 
+            // Keep the fixed 580x480 canvas root transparent so only the GPU-clipped pill surface renders opaque
+            RootLayout.Background = GetCachedBrush(0, 0, 0, 0);
+
             if (IsCollapsedTopLineActive())
             {
                 var lineBrush = _topLineIsWhite
                     ? GetCachedBrush(0xF2, 0xFF, 0xFF, 0xFF)
                     : GetCachedBrush(0xEB, 0x09, 0x09, 0x0B);
 
-                RootLayout.Background = lineBrush;
                 RootBorder.Background = lineBrush;
                 if (CollapsedTopLine != null)
                 {
@@ -9735,7 +9842,6 @@ namespace IslandOS.UI
             else
             {
                 var blackBrush = GetCachedBrush(255, 0, 0, 0);
-                RootLayout.Background = blackBrush;
                 RootBorder.Background = blackBrush;
             }
         }
@@ -9931,8 +10037,81 @@ namespace IslandOS.UI
             if (PomodoroTab != null) PomodoroTab.Visibility = secondaryVis;
             if (MoreTabsButton != null) MoreTabsButton.Visibility = _focusUiMode ? Visibility.Visible : Visibility.Collapsed;
 
+            UpdateMoreTabsButtonVisualState(_activeTab);
             UpdateCollapsedState();
             RecalculateTargetSize();
+        }
+
+        private void UpdateMoreTabsButtonVisualState(string activeTab)
+        {
+            if (MoreTabCalendarItem != null) MoreTabCalendarItem.IsChecked = string.Equals(activeTab, "Calendar", StringComparison.Ordinal);
+            if (MoreTabTasksItem != null) MoreTabTasksItem.IsChecked = string.Equals(activeTab, "Tasks", StringComparison.Ordinal);
+            if (MoreTabClipboardItem != null) MoreTabClipboardItem.IsChecked = string.Equals(activeTab, "Clipboard", StringComparison.Ordinal);
+            if (MoreTabShelfItem != null) MoreTabShelfItem.IsChecked = string.Equals(activeTab, "Shelf", StringComparison.Ordinal);
+            if (MoreTabPomodoroItem != null) MoreTabPomodoroItem.IsChecked = string.Equals(activeTab, "Pomodoro", StringComparison.Ordinal);
+
+            if (MoreTabsButton == null) return;
+
+            OverflowModuleMetadata meta = default;
+            bool isOverflowActive = _focusUiMode && MoreTabsStateHelper.TryGetOverflowModuleMetadata(activeTab, out meta);
+            bool showActivityDot = MoreTabsStateHelper.ShouldShowBackgroundActivityDot(_focusUiMode, _isTimerRunning, activeTab);
+
+            if (isOverflowActive)
+            {
+                var accentColor = GetModuleAccentColor(activeTab);
+                byte sr = (byte)(24 + (accentColor.R * 20 / 100));
+                byte sg = (byte)(26 + (accentColor.G * 20 / 100));
+                byte sb = (byte)(31 + (accentColor.B * 20 / 100));
+                MoreTabsButton.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
+                MoreTabsButton.BorderBrush = Create3DBevelBorderBrush(accentColor);
+                MoreTabsButton.BorderThickness = new Thickness(1);
+
+                if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(8, 0, 8, 0);
+                if (MoreTabsModuleIcon != null)
+                {
+                    MoreTabsModuleIcon.Glyph = meta.Glyph;
+                    MoreTabsModuleIcon.Foreground = GetCachedBrush(accentColor.A, accentColor.R, accentColor.G, accentColor.B);
+                    MoreTabsModuleIcon.Visibility = Visibility.Visible;
+                }
+                if (MoreTabsActiveLabel != null)
+                {
+                    MoreTabsActiveLabel.Text = meta.ShortLabel;
+                    MoreTabsActiveLabel.Foreground = GetCachedBrush(255, 244, 244, 246);
+                    MoreTabsActiveLabel.Visibility = Visibility.Visible;
+                }
+                if (MoreTabsOverflowIcon != null)
+                {
+                    MoreTabsOverflowIcon.Glyph = MoreTabsStateHelper.ActiveOverflowChevronGlyph;
+                    MoreTabsOverflowIcon.FontSize = 9;
+                    MoreTabsOverflowIcon.Foreground = GetCachedBrush(255, 203, 213, 225);
+                }
+            }
+            else
+            {
+                MoreTabsButton.Background = GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                MoreTabsButton.BorderBrush = GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+                MoreTabsButton.BorderThickness = new Thickness(1);
+
+                if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(0);
+                if (MoreTabsModuleIcon != null) MoreTabsModuleIcon.Visibility = Visibility.Collapsed;
+                if (MoreTabsActiveLabel != null) MoreTabsActiveLabel.Visibility = Visibility.Collapsed;
+                if (MoreTabsOverflowIcon != null)
+                {
+                    MoreTabsOverflowIcon.Glyph = MoreTabsStateHelper.DefaultMoreGlyph;
+                    MoreTabsOverflowIcon.FontSize = 13;
+                    MoreTabsOverflowIcon.Foreground = GetCachedBrush(255, 148, 163, 184);
+                }
+            }
+
+            if (MoreTabsActivityDot != null)
+            {
+                MoreTabsActivityDot.Visibility = showActivityDot ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            string accessibleName = MoreTabsStateHelper.GetAccessibleName(isOverflowActive, meta.AccessibleLabel, showActivityDot);
+            string toolTip = MoreTabsStateHelper.GetToolTip(isOverflowActive, meta.AccessibleLabel, showActivityDot);
+            AutomationProperties.SetName(MoreTabsButton, accessibleName);
+            ToolTipService.SetToolTip(MoreTabsButton, toolTip);
         }
 
         private void FocusUiModeToggle_Toggled(object sender, RoutedEventArgs e)
@@ -9943,10 +10122,39 @@ namespace IslandOS.UI
             SaveSettings();
         }
 
+        private void CancelPendingMoreTabsHoverOpen()
+        {
+            _moreTabsHoverOpenTimer?.Stop();
+        }
+
         private void MoreTabsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            if (!_isExpanded || MoreTabsButton == null || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen) return;
+            if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen) return;
             if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
+
+            _moreTabsHoverOpenTimer?.Stop();
+            _moreTabsHoverOpenTimer?.Start();
+        }
+
+        private void MoreTabsButton_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            CancelPendingMoreTabsHoverOpen();
+        }
+
+        private void MoreTabsButton_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            CancelPendingMoreTabsHoverOpen();
+        }
+
+        private void MoreTabsHoverOpenTimer_Tick(object sender, object e)
+        {
+            _moreTabsHoverOpenTimer?.Stop();
+            if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsButton.Visibility != Visibility.Visible || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen)
+            {
+                return;
+            }
+            if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
+
             try
             {
                 _moreTabsOpenedByHover = true;
@@ -9959,8 +10167,14 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void MoreTabsFlyout_Opening(object sender, object e)
+        {
+            CancelPendingMoreTabsHoverOpen();
+        }
+
         private void MoreTabsFlyout_Closed(object sender, object e)
         {
+            CancelPendingMoreTabsHoverOpen();
             _moreTabsOpenedByHover = false;
             _moreTabsOutsideStartTick = 0;
             _moreTabsFlyoutClosedTick = Environment.TickCount64;
@@ -9970,6 +10184,8 @@ namespace IslandOS.UI
         {
             if (sender is MenuFlyoutItem item && item.Tag is string tab && !string.IsNullOrWhiteSpace(tab))
             {
+                CancelPendingHoverTabSwitch();
+                CancelPendingMoreTabsHoverOpen();
                 _activeTab = tab;
                 SelectTabUI(tab);
                 RecalculateTargetSize();
@@ -10008,9 +10224,12 @@ namespace IslandOS.UI
 
             if (_textFocusTimer != null)
             {
-                bool runFocusWatch = !_isHidden &&
-                                     (_voiceTriggerMode == VoiceTriggerMode.SmartPillPrompt ||
-                                      _voiceTriggerMode == VoiceTriggerMode.AutoListenOnFocus);
+                bool runFocusWatch = IdleTimerPolicy.ShouldRunTextFocusTimer(
+                    _isHidden,
+                    _isExpanded,
+                    _isRecordingActive,
+                    _isVoiceListeningActive,
+                    _voiceTriggerMode);
                 if (runFocusWatch && !_textFocusTimer.IsEnabled)
                 {
                     _textFocusTimer.Start();
@@ -10018,6 +10237,10 @@ namespace IslandOS.UI
                 else if (!runFocusWatch && _textFocusTimer.IsEnabled)
                 {
                     _textFocusTimer.Stop();
+                }
+
+                if (_isHidden || _voiceTriggerMode == VoiceTriggerMode.HotkeyOnly)
+                {
                     _isExternalTextFocused = false;
                     _lastAutoTriggeredHwnd = IntPtr.Zero;
                 }
@@ -10094,7 +10317,7 @@ namespace IslandOS.UI
         {
             if (_isRecordingActive)
             {
-                ShowNotificationBanner("VOICE PAUSED", "Recording active", "Stop screen recording to use live dictation", "\uE720");
+                ShowNotificationBanner("VOICE PAUSED", "Recording active", "Stop screen recording to use live dictation", "\uE720", "Voice");
                 return;
             }
 
@@ -10405,7 +10628,7 @@ namespace IslandOS.UI
             if (!ok)
             {
                 SetVoiceTranscript(message);
-                ShowNotificationBanner("LOLA", "Could not start mic", message, "\uE720");
+                ShowNotificationBanner("LOLA", "Could not start mic", message, "\uE720", "Voice");
                 UpdateVoiceUi(_tinyAsrService.GetSnapshot());
                 return;
             }
@@ -10505,19 +10728,19 @@ namespace IslandOS.UI
                 {
                     SetVoiceTranscript($"Mic error: {nativeErr}");
                     if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
-                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720");
+                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720", "Voice");
                 }
             }
         }
 
         private async void TextFocusTimer_Tick(object sender, object e)
         {
-            if (_isHidden || _isRecordingActive || _isVoiceListeningActive || _isExpanded)
-            {
-                return;
-            }
-
-            if (_voiceTriggerMode == VoiceTriggerMode.HotkeyOnly)
+            if (!IdleTimerPolicy.ShouldRunTextFocusTimer(
+                    _isHidden,
+                    _isExpanded,
+                    _isRecordingActive,
+                    _isVoiceListeningActive,
+                    _voiceTriggerMode))
             {
                 _textFocusTimer?.Stop();
                 return;
@@ -10621,7 +10844,7 @@ namespace IslandOS.UI
                 }
                 string macroReply = $"{macro.Name}: {string.Join(" · ", stepReplies)}";
                 SetVoiceTranscript(macroReply);
-                if (!_isExpanded) ShowNotificationBanner("LOLA", macro.Name, string.Join(" · ", stepReplies), "\uE720");
+                if (!_isExpanded) ShowNotificationBanner("LOLA", macro.Name, string.Join(" · ", stepReplies), "\uE720", "Voice");
                 return macroReply;
             }
 
@@ -10648,7 +10871,7 @@ namespace IslandOS.UI
                     {
                         string suggestReply = $"Did you mean \"{fuzzy.CanonicalCommand}\"? Click the person icon to save it as an alias.";
                         SetVoiceTranscript(suggestReply);
-                        if (!_isExpanded) ShowNotificationBanner("LOLA", "Did you mean?", fuzzy.CanonicalCommand, "\uE720");
+                        if (!_isExpanded) ShowNotificationBanner("LOLA", "Did you mean?", fuzzy.CanonicalCommand, "\uE720", "Voice");
                         return suggestReply;
                     }
                 }
@@ -10660,7 +10883,7 @@ namespace IslandOS.UI
             {
                 reply = $"Heard \"{rawTrimmed}\" — try: record this, allow this, study mode, take a screenshot, or \"help\".";
                 SetVoiceTranscript(reply);
-                if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", rawTrimmed, "\uE720");
+                if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", rawTrimmed, "\uE720", "Voice");
                 return reply;
             }
 
@@ -10768,7 +10991,7 @@ namespace IslandOS.UI
                             catch { }
                             string fileName = Path.GetFileName(shot.FilePath);
                             reply = $"Saved {fileName} & copied to clipboard.";
-                            ShowNotificationBanner("SCREENSHOT SAVED", fileName, "Copied to clipboard", "\uE722");
+                            ShowNotificationBanner("SCREENSHOT SAVED", fileName, "Copied to clipboard", "\uE722", "Clipboard");
                         }
                         break;
                     }
@@ -11309,7 +11532,7 @@ namespace IslandOS.UI
                 SetVoiceTranscript(finalReply);
                 if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot)
                 {
-                    ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720");
+                    ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720", "Voice");
                 }
             }
             return finalReply;
