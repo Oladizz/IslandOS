@@ -269,6 +269,7 @@ namespace IslandOS.UI
         private long _moreTabsFlyoutClosedTick = 0;
         private bool _moreTabsOpenedByHover = false;
         private long _moreTabsOutsideStartTick = 0;
+        private DispatcherTimer _moreTabsHoverOpenTimer;
         private bool _isMicTestRecording = false;
         private DateTime _micTestDeadlineUtc = DateTime.MinValue;
         private double _micWavePhase = 0.0;
@@ -625,11 +626,15 @@ namespace IslandOS.UI
                 _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
 
+                _moreTabsHoverOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _moreTabsHoverOpenTimer.Tick += MoreTabsHoverOpenTimer_Tick;
+
                 _notificationAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4200) };
                 _notificationAutoHideTimer.Tick += NotificationAutoHideTimer_Tick;
 
                 ApplyDepthAndNoiseToTree(CollapsedContent);
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
+                MoreTabsButton?.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(MoreTabsButton_PointerPressed), true);
                 UpdatePomodoroDotsUI();
 
                 foreach (var layer in new FrameworkElement[]
@@ -2046,6 +2051,12 @@ namespace IslandOS.UI
         private void FocusActiveTabButton()
         {
             var tabButton = GetTabButtonForTag(_activeTab);
+            if (tabButton == null || tabButton.Visibility != Visibility.Visible)
+            {
+                tabButton = (MoreTabsButton != null && MoreTabsButton.Visibility == Visibility.Visible)
+                    ? MoreTabsButton
+                    : SpotifyTab;
+            }
             tabButton?.Focus(FocusState.Programmatic);
         }
 
@@ -2147,17 +2158,13 @@ namespace IslandOS.UI
             {
                 double scale = _dpiScale > 0 ? _dpiScale : 1.0;
                 var ptDip = MoreTabsButton.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-                int btnLeft = _windowX + (int)Math.Round(ptDip.X * scale) - 10;
-                int btnTop = _windowY + (int)Math.Round(ptDip.Y * scale) - 10;
-                int btnRight = btnLeft + (int)Math.Round(MoreTabsButton.ActualWidth * scale) + 20;
-                int btnBottom = btnTop + (int)Math.Round(MoreTabsButton.ActualHeight * scale) + 20;
+                int btnLeft = _windowX + (int)Math.Round(ptDip.X * scale);
+                int btnTop = _windowY + (int)Math.Round(ptDip.Y * scale);
+                int btnRight = btnLeft + (int)Math.Round(MoreTabsButton.ActualWidth * scale);
+                int btnBottom = btnTop + (int)Math.Round(MoreTabsButton.ActualHeight * scale);
+                var buttonRect = new ScreenRect(btnLeft, btnTop, btnRight, btnBottom);
 
-                if (pt.X >= btnLeft && pt.X <= btnRight && pt.Y >= btnTop && pt.Y <= btnBottom)
-                {
-                    return true;
-                }
-
-                // Check actual open popup bounds if available
+                var popupRects = new List<ScreenRect>();
                 var xamlRoot = this.Content?.XamlRoot;
                 if (xamlRoot != null)
                 {
@@ -2167,25 +2174,16 @@ namespace IslandOS.UI
                         if (popups[i]?.Child is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
                         {
                             var popOrigin = fe.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-                            int pad = (int)Math.Round(12 * scale);
-                            int pLeft = _windowX + (int)Math.Round(popOrigin.X * scale) - pad;
-                            int pTop = _windowY + (int)Math.Round(popOrigin.Y * scale) - pad;
-                            int pRight = pLeft + (int)Math.Round(fe.ActualWidth * scale) + pad * 2;
-                            int pBottom = pTop + (int)Math.Round(fe.ActualHeight * scale) + pad * 2;
-                            if (pt.X >= pLeft && pt.X <= pRight && pt.Y >= pTop && pt.Y <= pBottom)
-                            {
-                                return true;
-                            }
+                            int pLeft = _windowX + (int)Math.Round(popOrigin.X * scale);
+                            int pTop = _windowY + (int)Math.Round(popOrigin.Y * scale);
+                            int pRight = pLeft + (int)Math.Round(fe.ActualWidth * scale);
+                            int pBottom = pTop + (int)Math.Round(fe.ActualHeight * scale);
+                            popupRects.Add(new ScreenRect(pLeft, pTop, pRight, pBottom));
                         }
                     }
                 }
 
-                // Fallback bridge directly below MoreTabsButton
-                int menuLeft = btnRight - (int)Math.Round(185 * scale);
-                int menuRight = btnRight + (int)Math.Round(12 * scale);
-                int menuTop = btnTop;
-                int menuBottom = btnBottom + (int)Math.Round(210 * scale);
-                return pt.X >= menuLeft && pt.X <= menuRight && pt.Y >= menuTop && pt.Y <= menuBottom;
+                return MoreTabsStateHelper.IsPointOverMoreTabsOrFlyout(pt.X, pt.Y, buttonRect, popupRects, scale);
             }
             catch
             {
@@ -2444,6 +2442,7 @@ namespace IslandOS.UI
             _wasEscapePressedOutside = false;
             _isKeyboardNavigatingTopNav = false;
             CancelPendingHoverTabSwitch();
+            CancelPendingMoreTabsHoverOpen();
             _animTimer.Stop();
             SyncActiveTimers();
             int ver = ++_contentTransitionVersion;
@@ -2793,6 +2792,7 @@ namespace IslandOS.UI
             {
                 _isKeyboardNavigatingTopNav = true;
                 CancelPendingHoverTabSwitch();
+                CancelPendingMoreTabsHoverOpen();
             }
         }
 
@@ -2844,6 +2844,7 @@ namespace IslandOS.UI
 
             _isKeyboardNavigatingTopNav = true;
             CancelPendingHoverTabSwitch();
+            CancelPendingMoreTabsHoverOpen();
             navItems[nextIndex].Focus(FocusState.Keyboard);
             e.Handled = true;
         }
@@ -3257,6 +3258,8 @@ namespace IslandOS.UI
                     }
                 }
             }
+
+            UpdateMoreTabsButtonVisualState(tag);
 
             if (tag == "Media")
             {
@@ -7243,6 +7246,8 @@ namespace IslandOS.UI
             {
                 CustomFocusMinutesBox.Text = activeMins.ToString();
             }
+
+            UpdateMoreTabsButtonVisualState(_activeTab);
         }
 
         private void SetCustomPhaseMinutes(int minutes, bool isBreak)
@@ -9721,8 +9726,81 @@ namespace IslandOS.UI
             if (PomodoroTab != null) PomodoroTab.Visibility = secondaryVis;
             if (MoreTabsButton != null) MoreTabsButton.Visibility = _focusUiMode ? Visibility.Visible : Visibility.Collapsed;
 
+            UpdateMoreTabsButtonVisualState(_activeTab);
             UpdateCollapsedState();
             RecalculateTargetSize();
+        }
+
+        private void UpdateMoreTabsButtonVisualState(string activeTab)
+        {
+            if (MoreTabCalendarItem != null) MoreTabCalendarItem.IsChecked = string.Equals(activeTab, "Calendar", StringComparison.Ordinal);
+            if (MoreTabTasksItem != null) MoreTabTasksItem.IsChecked = string.Equals(activeTab, "Tasks", StringComparison.Ordinal);
+            if (MoreTabClipboardItem != null) MoreTabClipboardItem.IsChecked = string.Equals(activeTab, "Clipboard", StringComparison.Ordinal);
+            if (MoreTabShelfItem != null) MoreTabShelfItem.IsChecked = string.Equals(activeTab, "Shelf", StringComparison.Ordinal);
+            if (MoreTabPomodoroItem != null) MoreTabPomodoroItem.IsChecked = string.Equals(activeTab, "Pomodoro", StringComparison.Ordinal);
+
+            if (MoreTabsButton == null) return;
+
+            OverflowModuleMetadata meta = default;
+            bool isOverflowActive = _focusUiMode && MoreTabsStateHelper.TryGetOverflowModuleMetadata(activeTab, out meta);
+            bool showActivityDot = MoreTabsStateHelper.ShouldShowBackgroundActivityDot(_focusUiMode, _isTimerRunning, activeTab);
+
+            if (isOverflowActive)
+            {
+                var accentColor = GetModuleAccentColor(activeTab);
+                byte sr = (byte)(24 + (accentColor.R * 20 / 100));
+                byte sg = (byte)(26 + (accentColor.G * 20 / 100));
+                byte sb = (byte)(31 + (accentColor.B * 20 / 100));
+                MoreTabsButton.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
+                MoreTabsButton.BorderBrush = Create3DBevelBorderBrush(accentColor);
+                MoreTabsButton.BorderThickness = new Thickness(1);
+
+                if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(8, 0, 8, 0);
+                if (MoreTabsModuleIcon != null)
+                {
+                    MoreTabsModuleIcon.Glyph = meta.Glyph;
+                    MoreTabsModuleIcon.Foreground = GetCachedBrush(accentColor.A, accentColor.R, accentColor.G, accentColor.B);
+                    MoreTabsModuleIcon.Visibility = Visibility.Visible;
+                }
+                if (MoreTabsActiveLabel != null)
+                {
+                    MoreTabsActiveLabel.Text = meta.ShortLabel;
+                    MoreTabsActiveLabel.Foreground = GetCachedBrush(255, 244, 244, 246);
+                    MoreTabsActiveLabel.Visibility = Visibility.Visible;
+                }
+                if (MoreTabsOverflowIcon != null)
+                {
+                    MoreTabsOverflowIcon.Glyph = MoreTabsStateHelper.ActiveOverflowChevronGlyph;
+                    MoreTabsOverflowIcon.FontSize = 9;
+                    MoreTabsOverflowIcon.Foreground = GetCachedBrush(255, 203, 213, 225);
+                }
+            }
+            else
+            {
+                MoreTabsButton.Background = GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+                MoreTabsButton.BorderBrush = GetCachedBrush(0x14, 0xFF, 0xFF, 0xFF);
+                MoreTabsButton.BorderThickness = new Thickness(1);
+
+                if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(0);
+                if (MoreTabsModuleIcon != null) MoreTabsModuleIcon.Visibility = Visibility.Collapsed;
+                if (MoreTabsActiveLabel != null) MoreTabsActiveLabel.Visibility = Visibility.Collapsed;
+                if (MoreTabsOverflowIcon != null)
+                {
+                    MoreTabsOverflowIcon.Glyph = MoreTabsStateHelper.DefaultMoreGlyph;
+                    MoreTabsOverflowIcon.FontSize = 13;
+                    MoreTabsOverflowIcon.Foreground = GetCachedBrush(255, 148, 163, 184);
+                }
+            }
+
+            if (MoreTabsActivityDot != null)
+            {
+                MoreTabsActivityDot.Visibility = showActivityDot ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            string accessibleName = MoreTabsStateHelper.GetAccessibleName(isOverflowActive, meta.AccessibleLabel, showActivityDot);
+            string toolTip = MoreTabsStateHelper.GetToolTip(isOverflowActive, meta.AccessibleLabel, showActivityDot);
+            AutomationProperties.SetName(MoreTabsButton, accessibleName);
+            ToolTipService.SetToolTip(MoreTabsButton, toolTip);
         }
 
         private void FocusUiModeToggle_Toggled(object sender, RoutedEventArgs e)
@@ -9733,10 +9811,39 @@ namespace IslandOS.UI
             SaveSettings();
         }
 
+        private void CancelPendingMoreTabsHoverOpen()
+        {
+            _moreTabsHoverOpenTimer?.Stop();
+        }
+
         private void MoreTabsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            if (!_isExpanded || MoreTabsButton == null || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen) return;
+            if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen) return;
             if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
+
+            _moreTabsHoverOpenTimer?.Stop();
+            _moreTabsHoverOpenTimer?.Start();
+        }
+
+        private void MoreTabsButton_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            CancelPendingMoreTabsHoverOpen();
+        }
+
+        private void MoreTabsButton_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            CancelPendingMoreTabsHoverOpen();
+        }
+
+        private void MoreTabsHoverOpenTimer_Tick(object sender, object e)
+        {
+            _moreTabsHoverOpenTimer?.Stop();
+            if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsButton.Visibility != Visibility.Visible || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen)
+            {
+                return;
+            }
+            if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
+
             try
             {
                 _moreTabsOpenedByHover = true;
@@ -9749,8 +9856,14 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void MoreTabsFlyout_Opening(object sender, object e)
+        {
+            CancelPendingMoreTabsHoverOpen();
+        }
+
         private void MoreTabsFlyout_Closed(object sender, object e)
         {
+            CancelPendingMoreTabsHoverOpen();
             _moreTabsOpenedByHover = false;
             _moreTabsOutsideStartTick = 0;
             _moreTabsFlyoutClosedTick = Environment.TickCount64;
@@ -9760,6 +9873,8 @@ namespace IslandOS.UI
         {
             if (sender is MenuFlyoutItem item && item.Tag is string tab && !string.IsNullOrWhiteSpace(tab))
             {
+                CancelPendingHoverTabSwitch();
+                CancelPendingMoreTabsHoverOpen();
                 _activeTab = tab;
                 SelectTabUI(tab);
                 RecalculateTargetSize();
