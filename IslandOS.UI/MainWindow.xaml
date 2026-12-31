@@ -1894,6 +1894,22 @@
                                                                  Toggled="LockPositionToggle_Toggled">
                                         <controls:SettingsToggleCard.FooterContent>
                                             <StackPanel Spacing="8">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Display:" Foreground="#8E95A2" FontSize="11.5" VerticalAlignment="Center"/>
+                                                    <ComboBox x:Name="DisplayMonitorCombo"
+                                                              Grid.Column="1"
+                                                              HorizontalAlignment="Stretch"
+                                                              Height="30"
+                                                              FontSize="11.5"
+                                                              CornerRadius="6"
+                                                              AutomationProperties.Name="Display monitor"
+                                                              AutomationProperties.HelpText="Choose which connected display hosts the island"
+                                                              SelectionChanged="DisplayMonitorCombo_SelectionChanged"/>
+                                                </Grid>
                                                 <Grid>
                                                     <TextBlock x:Name="PositionCoordsText" Text="Top Center" Foreground="#8E95A2" FontSize="11.5" VerticalAlignment="Center"/>
                                                     <controls:AccessibleIconButton Click="ResetPosition_Click" AccessibleName="Reset position" Glyph="&#xE777;" GlyphSize="12" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0" HorizontalAlignment="Right"/>

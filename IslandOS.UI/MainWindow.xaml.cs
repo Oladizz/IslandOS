@@ -53,6 +53,8 @@ namespace IslandOS.UI
         private DispatcherTimer _minuteClockTimer;
         private DispatcherTimer _idleMaintenanceTimer;
         private DispatcherTimer _clipboardSearchDebounceTimer;
+        private DispatcherTimer _displayChangeDebounceTimer;
+        private DisplayAreaWatcher _displayAreaWatcher;
 
         // Pomodoro / Focus State (User Customizable!)
         private int _customFocusMinutes = 25;
@@ -85,6 +87,11 @@ namespace IslandOS.UI
         private double _dpiScale = 1.0;
         private int _canvasX, _canvasY, _canvasW, _canvasH;
         private int _screenX = 0, _screenY = 0;
+        private string _targetMonitorId = string.Empty;
+        private string _activeMonitorId = string.Empty;
+        private bool _isUpdatingMonitorList = false;
+        private bool _isPlacingWindow = false;
+        private IReadOnlyList<DisplayMonitorInfo> _dragMonitors;
 
         // GPU-composited rounded-rectangle clip geometry for the fixed transparent canvas
         private Visual _shellVisual;
@@ -100,17 +107,16 @@ namespace IslandOS.UI
         /// </summary>
         private sealed class TransparentDirectCompositionBackdrop : SystemBackdrop
         {
-            private readonly Dictionary<ICompositionSupportsSystemBackdrop, CompositionColorBrush> _brushes = new();
+            private readonly Dictionary<ICompositionSupportsSystemBackdrop, Windows.UI.Composition.CompositionColorBrush> _brushes = new();
+            private Windows.UI.Composition.Compositor _compositor;
 
             protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
             {
                 base.OnTargetConnected(connectedTarget, xamlRoot);
                 if (connectedTarget == null) return;
 
-                var compositor = CompositionTarget.GetCompositorForCurrentThread();
-                if (compositor == null) return;
-
-                var brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                _compositor ??= new Windows.UI.Composition.Compositor();
+                var brush = _compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
                 connectedTarget.SystemBackdrop = brush;
                 _brushes[connectedTarget] = brush;
             }
@@ -444,6 +450,15 @@ namespace IslandOS.UI
             public int Y;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out POINT lpPoint);
 
@@ -707,6 +722,9 @@ namespace IslandOS.UI
 
                 _idleMaintenanceTimer = new DispatcherTimer { Interval = IdleTimerPolicy.IdleMaintenanceInterval };
                 _idleMaintenanceTimer.Tick += IdleMaintenanceTimer_Tick;
+
+                _displayChangeDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+                _displayChangeDebounceTimer.Tick += DisplayChangeDebounceTimer_Tick;
 
                 _clipboardSearchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
                 _clipboardSearchDebounceTimer.Tick += ClipboardSearchDebounceTimer_Tick;
@@ -1402,7 +1420,7 @@ namespace IslandOS.UI
             return 1.0;
         }
 
-        private void StripDwmOuterFrame()
+        private void EnsureCleanWindowStyle()
         {
             if (_hwnd == IntPtr.Zero) return;
             try
@@ -1414,6 +1432,16 @@ namespace IslandOS.UI
                 {
                     SetWindowLong(_hwnd, GWL_STYLE, cleanStyle);
                 }
+            }
+            catch { }
+        }
+
+        private void StripDwmOuterFrame()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            try
+            {
+                EnsureCleanWindowStyle();
 
                 // Disable Windows 11 DWM 8px corner rounding so GPU CompositionGeometricClip owns all corner rendering
                 int cornerPref = DWMWCP_DONOTROUND;
@@ -1500,14 +1528,8 @@ namespace IslandOS.UI
 
                 StripDwmOuterFrame();
 
-                var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
-                if (displayArea != null)
-                {
-                    _screenWidth = displayArea.OuterBounds.Width > 0 ? displayArea.OuterBounds.Width : displayArea.WorkArea.Width;
-                    _screenHeight = displayArea.OuterBounds.Height > 0 ? displayArea.OuterBounds.Height : displayArea.WorkArea.Height;
-                    _screenX = displayArea.OuterBounds.X;
-                    _screenY = displayArea.OuterBounds.Y;
-                }
+                RefreshActiveMonitorBounds(updateMonitorSelector: true);
+                StartDisplayAreaWatcher();
 
                 UpdatePositionLockUI();
                 if (_isExpanded) SelectTabUI(_activeTab);
@@ -1703,16 +1725,59 @@ namespace IslandOS.UI
                 }
                 else if (uMsg == WM_DISPLAYCHANGE || uMsg == WM_SETTINGCHANGE)
                 {
+                    ScheduleDisplayTopologyRefresh();
                     DispatcherQueue.TryEnqueue(ScheduleTopLineContrastRefresh);
                 }
-                else if (uMsg == WM_DPICHANGED) // WM_DPICHANGED -> re-place the canvas at the new scale
+                else if (uMsg == WM_DPICHANGED)
                 {
-                    IntPtr result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
-                    DispatcherQueue.TryEnqueue(() =>
+                    uint newDpi = (uint)(wParam.ToInt64() & 0xFFFF);
+                    double newScale = IslandLayoutMath.DpiToScale(newDpi);
+                    bool hasSuggestedRect = false;
+                    RECT suggestedRect = default;
+                    if (lParam != IntPtr.Zero)
                     {
-                        PlaceCanvasWindow();
-                        ScheduleTopLineContrastRefresh();
-                    });
+                        try
+                        {
+                            suggestedRect = Marshal.PtrToStructure<RECT>(lParam);
+                            hasSuggestedRect = suggestedRect.Right > suggestedRect.Left && suggestedRect.Bottom > suggestedRect.Top;
+                        }
+                        catch { }
+                    }
+
+                    IntPtr result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+                    _dpiScale = newScale;
+
+                    if (_isDraggingWindow)
+                    {
+                        _canvasW = (int)Math.Round(CanvasLogicalW * _dpiScale);
+                        _canvasH = (int)Math.Round(CanvasLogicalH * _dpiScale);
+                    }
+                    else if (_isPlacingWindow)
+                    {
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            PlaceCanvasWindow(dpiScaleOverride: newScale);
+                            ScheduleTopLineContrastRefresh();
+                        });
+                    }
+                    else
+                    {
+                        if (hasSuggestedRect)
+                        {
+                            int centerX = suggestedRect.Left + (suggestedRect.Right - suggestedRect.Left) / 2;
+                            int centerY = suggestedRect.Top + (suggestedRect.Bottom - suggestedRect.Top) / 2;
+                            var monitors = GetConnectedMonitors();
+                            var active = IslandLayoutMath.FindMonitorForPoint(monitors, centerX, centerY, GetCachedMonitorInfo());
+                            ApplyActiveMonitorInfo(active);
+                        }
+                        else
+                        {
+                            RefreshActiveMonitorBounds(updateMonitorSelector: false);
+                        }
+
+                        PlaceCanvasWindow(dpiScaleOverride: newScale);
+                        DispatcherQueue.TryEnqueue(ScheduleTopLineContrastRefresh);
+                    }
                     return result;
                 }
                 return DefSubclassProc(hWnd, uMsg, wParam, lParam);
@@ -1730,6 +1795,241 @@ namespace IslandOS.UI
                     return IntPtr.Zero;
                 }
             }
+        }
+
+        private DisplayMonitorInfo GetCachedMonitorInfo()
+        {
+            return new DisplayMonitorInfo(
+                _activeMonitorId ?? string.Empty,
+                "Display",
+                _screenX,
+                _screenY,
+                Math.Max(1, _screenWidth),
+                Math.Max(1, _screenHeight),
+                string.IsNullOrEmpty(_activeMonitorId));
+        }
+
+        private void ApplyActiveMonitorInfo(DisplayMonitorInfo monitor)
+        {
+            _activeMonitorId = monitor.Id ?? string.Empty;
+            _screenX = monitor.X;
+            _screenY = monitor.Y;
+            _screenWidth = Math.Max(1, monitor.Width);
+            _screenHeight = Math.Max(1, monitor.Height);
+        }
+
+        private IReadOnlyList<DisplayMonitorInfo> GetConnectedMonitors()
+        {
+            var result = new List<DisplayMonitorInfo>();
+            try
+            {
+                var all = DisplayArea.FindAll();
+                if (all != null)
+                {
+                    int displayIndex = 1;
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        var area = all[i];
+                        if (area == null) continue;
+                        var bounds = area.OuterBounds.Width > 0 && area.OuterBounds.Height > 0
+                            ? area.OuterBounds
+                            : area.WorkArea;
+                        if (bounds.Width <= 0 || bounds.Height <= 0) continue;
+
+                        string id = area.DisplayId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        string primarySuffix = area.IsPrimary ? " • Primary" : string.Empty;
+                        string label = $"Display {displayIndex} ({bounds.Width}×{bounds.Height}){primarySuffix}";
+                        result.Add(new DisplayMonitorInfo(
+                            id,
+                            label,
+                            bounds.X,
+                            bounds.Y,
+                            bounds.Width,
+                            bounds.Height,
+                            area.IsPrimary));
+                        displayIndex++;
+                    }
+                }
+            }
+            catch { }
+
+            if (result.Count == 0 && _hwnd != IntPtr.Zero)
+            {
+                try
+                {
+                    WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
+                    var area = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
+                    if (area != null)
+                    {
+                        var bounds = area.OuterBounds.Width > 0 && area.OuterBounds.Height > 0
+                            ? area.OuterBounds
+                            : area.WorkArea;
+                        if (bounds.Width > 0 && bounds.Height > 0)
+                        {
+                            string id = area.DisplayId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            string label = $"Display 1 ({bounds.Width}×{bounds.Height}) • Primary";
+                            result.Add(new DisplayMonitorInfo(id, label, bounds.X, bounds.Y, bounds.Width, bounds.Height, true));
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return result;
+        }
+
+        private DisplayMonitorInfo GetActiveMonitorBounds()
+        {
+            var monitors = GetConnectedMonitors();
+            if (IslandLayoutMath.TrySelectTargetMonitor(monitors, _targetMonitorId, out var selected))
+            {
+                ApplyActiveMonitorInfo(selected);
+                return selected;
+            }
+            return GetCachedMonitorInfo();
+        }
+
+        private void RefreshActiveMonitorBounds(bool updateMonitorSelector)
+        {
+            var monitors = GetConnectedMonitors();
+            if (IslandLayoutMath.TrySelectTargetMonitor(monitors, _targetMonitorId, out var selected))
+            {
+                ApplyActiveMonitorInfo(selected);
+            }
+
+            if (updateMonitorSelector)
+            {
+                SyncDisplayMonitorSelector(monitors);
+            }
+        }
+
+        private void SyncDisplayMonitorSelector(IReadOnlyList<DisplayMonitorInfo> monitors)
+        {
+            if (DisplayMonitorCombo == null) return;
+
+            _isUpdatingMonitorList = true;
+            try
+            {
+                DisplayMonitorCombo.Items.Clear();
+                var autoItem = new ComboBoxItem
+                {
+                    Content = "Primary (Auto)",
+                    Tag = string.Empty
+                };
+                DisplayMonitorCombo.Items.Add(autoItem);
+
+                int selectedIndex = 0;
+                if (monitors != null)
+                {
+                    for (int i = 0; i < monitors.Count; i++)
+                    {
+                        var monitor = monitors[i];
+                        var item = new ComboBoxItem
+                        {
+                            Content = monitor.Label,
+                            Tag = monitor.Id
+                        };
+                        DisplayMonitorCombo.Items.Add(item);
+
+                        if (!string.IsNullOrWhiteSpace(_targetMonitorId) &&
+                            string.Equals(monitor.Id, _targetMonitorId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            selectedIndex = i + 1;
+                        }
+                    }
+                }
+
+                DisplayMonitorCombo.SelectedIndex = selectedIndex;
+            }
+            catch { }
+            finally
+            {
+                _isUpdatingMonitorList = false;
+            }
+        }
+
+        private void DisplayMonitorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isLoadingSettings || _isUpdatingMonitorList || !_isUiInitialized || DisplayMonitorCombo == null)
+            {
+                return;
+            }
+
+            if (DisplayMonitorCombo.SelectedItem is ComboBoxItem item && item.Tag is string monitorId)
+            {
+                _targetMonitorId = monitorId ?? string.Empty;
+                RefreshActiveMonitorBounds(updateMonitorSelector: false);
+                PlaceCanvasWindow();
+                SaveSettings();
+            }
+        }
+
+        private void StartDisplayAreaWatcher()
+        {
+            if (_displayAreaWatcher != null) return;
+            try
+            {
+                _displayAreaWatcher = DisplayArea.CreateWatcher();
+                _displayAreaWatcher.Added += DisplayAreaWatcher_Changed;
+                _displayAreaWatcher.Removed += DisplayAreaWatcher_Changed;
+                _displayAreaWatcher.Updated += DisplayAreaWatcher_Changed;
+                _displayAreaWatcher.Start();
+            }
+            catch
+            {
+                _displayAreaWatcher = null;
+            }
+        }
+
+        private void StopDisplayAreaWatcher()
+        {
+            var watcher = _displayAreaWatcher;
+            _displayAreaWatcher = null;
+            if (watcher == null) return;
+
+            try
+            {
+                watcher.Added -= DisplayAreaWatcher_Changed;
+                watcher.Removed -= DisplayAreaWatcher_Changed;
+                watcher.Updated -= DisplayAreaWatcher_Changed;
+                if (watcher.Status == DisplayAreaWatcherStatus.Started ||
+                    watcher.Status == DisplayAreaWatcherStatus.EnumerationCompleted)
+                {
+                    watcher.Stop();
+                }
+            }
+            catch { }
+        }
+
+        private void DisplayAreaWatcher_Changed(DisplayAreaWatcher sender, DisplayArea args)
+        {
+            ScheduleDisplayTopologyRefresh();
+        }
+
+        private void ScheduleDisplayTopologyRefresh()
+        {
+            try
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_hardwareMonitorsDisposed || _displayChangeDebounceTimer == null) return;
+                    _displayChangeDebounceTimer.Stop();
+                    _displayChangeDebounceTimer.Start();
+                });
+            }
+            catch { }
+        }
+
+        private void DisplayChangeDebounceTimer_Tick(object sender, object e)
+        {
+            _displayChangeDebounceTimer?.Stop();
+            if (_hardwareMonitorsDisposed || _isDraggingWindow || _appWindow == null || _hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            RefreshActiveMonitorBounds(updateMonitorSelector: true);
+            PlaceCanvasWindow();
         }
 
         private double MeasureExpandedHeight(double logicalWidth)
@@ -1932,40 +2232,41 @@ namespace IslandOS.UI
             }
         }
 
-        private void PlaceCanvasWindow()
+        private void PlaceCanvasWindow(double? dpiScaleOverride = null)
         {
-            if (_appWindow == null || _hwnd == IntPtr.Zero) return;
+            if (_appWindow == null || _hwnd == IntPtr.Zero || _isPlacingWindow) return;
 
-            _dpiScale = GetDpiScale();
-            _canvasW = (int)Math.Round(CanvasLogicalW * _dpiScale);
-            _canvasH = (int)Math.Round(CanvasLogicalH * _dpiScale);
+            _isPlacingWindow = true;
+            try
+            {
+                _dpiScale = IslandLayoutMath.NormalizeDpiScale(dpiScaleOverride ?? GetDpiScale());
+                var activeMonitor = GetCachedMonitorInfo();
+                CanvasPlacementResult placement = IslandLayoutMath.ComputeClampedCanvasPlacement(
+                    activeMonitor,
+                    _customOffsetX,
+                    _customOffsetY,
+                    _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine,
+                    _dpiScale,
+                    CanvasLogicalW,
+                    CanvasLogicalH);
 
-            int baseCenterX = _screenX + (_screenWidth - _canvasW) / 2;
-            int desiredX = baseCenterX + (int)Math.Round(_customOffsetX * _dpiScale);
-            double effectiveOffsetY = (_collapsedShellStyle == CollapsedShellStyle.TopEdgeLine && Math.Abs(_customOffsetY - 8) < 2)
-                ? 0
-                : _customOffsetY;
-            int desiredY = _screenY + (int)Math.Round(effectiveOffsetY * _dpiScale);
+                _canvasW = placement.CanvasW;
+                _canvasH = placement.CanvasH;
+                _canvasX = placement.CanvasX;
+                _canvasY = placement.CanvasY;
 
-            int minX = _screenX - (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
-            int maxX = _screenX + _screenWidth - _canvasW + (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
-            int minY = _screenY;
-            int maxY = Math.Max(_screenY, _screenY + _screenHeight - (int)Math.Round(60 * _dpiScale));
-
-            _canvasX = Math.Clamp(desiredX, minX, maxX);
-            _canvasY = Math.Clamp(desiredY, minY, maxY);
-
-            double scale = _dpiScale > 0 ? _dpiScale : 1.0;
-            _customOffsetX = (_canvasX - baseCenterX) / scale;
-            _customOffsetY = (_canvasY - _screenY) / scale;
-
-            _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
-            StripDwmOuterFrame();
-            EnsureShellVisualClip();
-            InvalidatePillClipCache();
-            ApplyPillRegionAndVisuals();
-            UpdateCanvasClickThroughForCursor();
-            UpdatePositionCoordsLabel();
+                _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
+                StripDwmOuterFrame();
+                EnsureShellVisualClip();
+                InvalidatePillClipCache();
+                ApplyPillRegionAndVisuals();
+                UpdateCanvasClickThroughForCursor();
+                UpdatePositionCoordsLabel();
+            }
+            finally
+            {
+                _isPlacingWindow = false;
+            }
         }
 
         private void UpdatePositionCoordsLabel()
@@ -2321,10 +2622,13 @@ namespace IslandOS.UI
             if (MoreTabsButton == null || _hwnd == IntPtr.Zero) return false;
             try
             {
-                double scale = _dpiScale > 0 ? _dpiScale : 1.0;
+                double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale);
+                int originX = _canvasX;
+                int originY = _canvasY;
+
                 var ptDip = MoreTabsButton.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-                int btnLeft = _windowX + (int)Math.Round(ptDip.X * scale);
-                int btnTop = _windowY + (int)Math.Round(ptDip.Y * scale);
+                int btnLeft = originX + (int)Math.Round(ptDip.X * scale);
+                int btnTop = originY + (int)Math.Round(ptDip.Y * scale);
                 int btnRight = btnLeft + (int)Math.Round(MoreTabsButton.ActualWidth * scale);
                 int btnBottom = btnTop + (int)Math.Round(MoreTabsButton.ActualHeight * scale);
                 var buttonRect = new ScreenRect(btnLeft, btnTop, btnRight, btnBottom);
@@ -2339,8 +2643,8 @@ namespace IslandOS.UI
                         if (popups[i]?.Child is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
                         {
                             var popOrigin = fe.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-                            int pLeft = _windowX + (int)Math.Round(popOrigin.X * scale);
-                            int pTop = _windowY + (int)Math.Round(popOrigin.Y * scale);
+                            int pLeft = originX + (int)Math.Round(popOrigin.X * scale);
+                            int pTop = originY + (int)Math.Round(popOrigin.Y * scale);
                             int pRight = pLeft + (int)Math.Round(fe.ActualWidth * scale);
                             int pBottom = pTop + (int)Math.Round(fe.ActualHeight * scale);
                             popupRects.Add(new ScreenRect(pLeft, pTop, pRight, pBottom));
@@ -2399,7 +2703,7 @@ namespace IslandOS.UI
 
             if (HasOpenPopups()) return;
 
-            int margin = 16;
+            int margin = IslandLayoutMath.GetScaledHoverMarginPx(_dpiScale);
             bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
                             pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
 
@@ -2713,6 +3017,7 @@ namespace IslandOS.UI
                 _dragStartCanvasX = _canvasX;
                 _dragStartCanvasY = _canvasY;
                 _dragMovedDistance = 0;
+                _dragMonitors = GetConnectedMonitors();
                 captureElement.CapturePointer(e.Pointer);
             }
         }
@@ -2762,28 +3067,39 @@ namespace IslandOS.UI
                 int dy = pt.Y - _dragStartCursor.Y;
                 _dragMovedDistance = Math.Max(_dragMovedDistance, Math.Sqrt(dx * dx + dy * dy));
 
-                if (_dragMovedDistance > 3)
+                if (_dragMovedDistance > IslandLayoutMath.GetScaledDragThresholdPx(_dpiScale))
                 {
-                    int minX = _screenX - (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
-                    int maxX = _screenX + _screenWidth - _canvasW + (_canvasW - (int)Math.Round(160 * _dpiScale)) / 2;
-                    int minY = _screenY;
-                    int maxY = Math.Max(_screenY, _screenY + _screenHeight - (int)Math.Round(60 * _dpiScale));
+                    var monitors = _dragMonitors != null && _dragMonitors.Count > 0
+                        ? _dragMonitors
+                        : GetConnectedMonitors();
 
-                    int newCanvasX = Math.Clamp(_dragStartCanvasX + dx, minX, maxX);
-                    int newCanvasY = Math.Clamp(_dragStartCanvasY + dy, minY, maxY);
+                    CrossMonitorDragResult drag = IslandLayoutMath.ComputeCrossMonitorDrag(
+                        monitors,
+                        GetCachedMonitorInfo(),
+                        pt.X,
+                        pt.Y,
+                        _dragStartCanvasX + dx,
+                        _dragStartCanvasY + dy,
+                        _canvasW,
+                        _canvasH,
+                        _dpiScale);
 
-                    if (newCanvasX != _canvasX || newCanvasY != _canvasY)
+                    bool monitorChanged = !string.Equals(drag.ActiveMonitor.Id, _activeMonitorId, StringComparison.OrdinalIgnoreCase);
+                    if (monitorChanged)
                     {
-                        _canvasX = newCanvasX;
-                        _canvasY = newCanvasY;
+                        ApplyActiveMonitorInfo(drag.ActiveMonitor);
+                    }
+
+                    if (drag.CanvasX != _canvasX || drag.CanvasY != _canvasY || monitorChanged)
+                    {
+                        _canvasX = drag.CanvasX;
+                        _canvasY = drag.CanvasY;
                         int leftInCanvas = (_canvasW - _windowW) / 2;
                         _windowX = _canvasX + leftInCanvas;
                         _windowY = _canvasY;
 
-                        int baseCenterX = _screenX + (_screenWidth - _canvasW) / 2;
-                        double scale = _dpiScale > 0 ? _dpiScale : 1.0;
-                        _customOffsetX = (_canvasX - baseCenterX) / scale;
-                        _customOffsetY = (_canvasY - _screenY) / scale;
+                        _customOffsetX = drag.OffsetX;
+                        _customOffsetY = drag.OffsetY;
 
                         _appWindow.Move(new Windows.Graphics.PointInt32(_canvasX, _canvasY));
                         UpdatePositionCoordsLabel();
@@ -2795,13 +3111,25 @@ namespace IslandOS.UI
         private void IslandDrag_PointerReleased(object sender, PointerRoutedEventArgs e)
         {
             if (!_isDraggingWindow) return;
-            bool wasClick = _dragMovedDistance <= 4;
+            bool wasClick = _dragMovedDistance <= IslandLayoutMath.GetScaledClickThresholdPx(_dpiScale);
             _isDraggingWindow = false;
+            _dragMonitors = null;
             try { (sender as UIElement)?.ReleasePointerCapture(e.Pointer); } catch { }
 
             if (!wasClick)
             {
                 if (sender == CollapsedContent) _suppressNextCollapsedClick = true;
+                if (!string.IsNullOrWhiteSpace(_activeMonitorId))
+                {
+                    _targetMonitorId = _activeMonitorId;
+                }
+                var monitors = GetConnectedMonitors();
+                SyncDisplayMonitorSelector(monitors);
+                double currentScale = GetDpiScale();
+                if (Math.Abs(currentScale - _dpiScale) > 0.001)
+                {
+                    PlaceCanvasWindow(dpiScaleOverride: currentScale);
+                }
                 SaveSettings();
             }
             else if (sender == CollapsedContent && !_isExpanded)
@@ -3875,6 +4203,7 @@ namespace IslandOS.UI
                         _isPositionLocked = doc.IsPositionLocked;
                         _customOffsetX = doc.CustomOffsetX;
                         _customOffsetY = Math.Max(0, doc.CustomOffsetY);
+                        _targetMonitorId = doc.TargetMonitorId ?? string.Empty;
                         _ramAlertEnabled = doc.RamAlertEnabled;
                         _ramAlertThreshold = Math.Clamp(doc.RamAlertThreshold, 50, 95);
                         _showSystemHuds = doc.ShowSystemHuds;
@@ -3942,6 +4271,7 @@ namespace IslandOS.UI
 
                 if (_startupConfigurationComplete)
                 {
+                    RefreshActiveMonitorBounds(updateMonitorSelector: true);
                     UpdateWindowSwitcherVisibility(_isExpanded);
                     PlaceCanvasWindow();
                     UpdateCollapsedState();
@@ -3965,6 +4295,7 @@ namespace IslandOS.UI
                     IsPositionLocked = _isPositionLocked,
                     CustomOffsetX = _customOffsetX,
                     CustomOffsetY = _customOffsetY,
+                    TargetMonitorId = _targetMonitorId,
                     RamAlertEnabled = _ramAlertEnabled,
                     RamAlertThreshold = _ramAlertThreshold,
                     ShowSystemHuds = _showSystemHuds,
@@ -4817,6 +5148,8 @@ namespace IslandOS.UI
             try { _voicePollTimer?.Stop(); } catch { }
             try { _textFocusTimer?.Stop(); } catch { }
             try { _topLineContrastTimer?.Stop(); } catch { }
+            try { _displayChangeDebounceTimer?.Stop(); } catch { }
+            StopDisplayAreaWatcher();
             _isTopLineContrastMonitoringActive = false;
             UnregisterTopLineWinEventHooks();
             try { _tinyAsrService?.Dispose(); } catch { }
@@ -10334,17 +10667,18 @@ namespace IslandOS.UI
             if (hdc == IntPtr.Zero) return;
             try
             {
+                var monitor = GetActiveMonitorBounds();
                 int centerX = _canvasX + (_canvasW / 2);
                 int spread = (int)Math.Round(36 * _dpiScale);
                 // Sample a few pixels below the 9px top line so we never self-sample our own pixels
-                int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), _screenY, _screenY + _screenHeight - 1);
+                int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), monitor.Y, monitor.Y + Math.Max(1, monitor.Height) - 1);
 
                 Span<(byte R, byte G, byte B)> samples = stackalloc (byte R, byte G, byte B)[3];
                 Span<int> xs = stackalloc int[3] { centerX - spread, centerX, centerX + spread };
                 int sampleCount = 0;
                 for (int i = 0; i < xs.Length; i++)
                 {
-                    int sx = Math.Clamp(xs[i], _screenX, _screenX + _screenWidth - 1);
+                    int sx = Math.Clamp(xs[i], monitor.X, monitor.X + Math.Max(1, monitor.Width) - 1);
                     uint raw = GetPixel(hdc, sx, sampleY);
                     if (raw == 0xFFFFFFFF) continue;
                     byte r = (byte)(raw & 0xFF);
@@ -11478,8 +11812,9 @@ namespace IslandOS.UI
 
                     case VoiceIntentKind.TakeScreenshot:
                     {
+                        var monitor = GetActiveMonitorBounds();
                         var shot = await ScreenshotService.CaptureScreenToPngAsync(
-                            _screenX, _screenY, _screenWidth, _screenHeight, _hwnd, _isRecordingActive);
+                            monitor.X, monitor.Y, monitor.Width, monitor.Height, _hwnd, _isRecordingActive);
                         if (!shot.Ok)
                         {
                             reply = $"Screenshot failed: {shot.Error}";
@@ -12058,6 +12393,7 @@ namespace IslandOS.UI
         public bool IsPositionLocked { get; set; } = true;
         public double CustomOffsetX { get; set; } = 0;
         public double CustomOffsetY { get; set; } = 8;
+        public string TargetMonitorId { get; set; } = string.Empty;
         public bool RamAlertEnabled { get; set; } = true;
         public int RamAlertThreshold { get; set; } = 80;
         public bool ShowSystemHuds { get; set; } = true;
