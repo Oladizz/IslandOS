@@ -206,8 +206,8 @@
                                 HorizontalContentAlignment="Center"
                                 VerticalContentAlignment="Center"
                                 Click="CollapsedUpdateIndicator_Click"
-                                ToolTipService.ToolTip="Update downloaded — click to restart and install"
-                                AutomationProperties.Name="Update ready. Click to restart and install">
+                                ToolTipService.ToolTip="Update ready — open Settings to install"
+                                AutomationProperties.Name="Update ready. Open Settings to install">
                             <StackPanel Orientation="Horizontal" Spacing="4">
                                 <FontIcon Glyph="&#xE896;" FontSize="10" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedUpdateText" Text="Update" Foreground="#A7F3D0" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -1536,7 +1536,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="0" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" CornerRadius="6" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged"/>
+                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="0" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" CornerRadius="6" AutomationProperties.Name="Window to record" AutomationProperties.HelpText="Choose which open application window to capture when recording a window" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged"/>
                                 <Button x:Name="RecordRefreshWindowsBtn" Grid.Column="1" Click="RecordRefreshWindows_Click" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0" ToolTipService.ToolTip="Refresh open windows" AutomationProperties.Name="Refresh open windows">
                                     <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#A1A1AA" AutomationProperties.AccessibilityView="Raw"/>
                                 </Button>
@@ -1624,9 +1624,9 @@
                                         <TextBlock x:Name="RecordLastFileNameText" Text="" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                        <controls:AccessibleIconButton Click="RecordOpenLastVideo_Click" AccessibleName="Play recording" Glyph="&#xE768;" GlyphSize="11.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
-                                        <controls:AccessibleIconButton Click="RecordOpenFolder_Click" AccessibleName="Open folder" Glyph="&#xE8B7;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
-                                        <controls:AccessibleIconButton Click="RecordAddToShelf_Click" AccessibleName="Add to Shelf" Glyph="&#xE8F1;" GlyphSize="11.5" GlyphForeground="#EC4899" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="RecordOpenLastVideo_Click" AccessibleName="Play last recording" Glyph="&#xE768;" GlyphSize="11.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="RecordOpenFolder_Click" AccessibleName="Open recordings folder" Glyph="&#xE8B7;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="RecordAddToShelf_Click" AccessibleName="Add last recording to Shelf" Glyph="&#xE8F1;" GlyphSize="11.5" GlyphForeground="#EC4899" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                         <Button x:Name="RecordDeleteLastVideoBtn" Click="RecordDeleteLastVideo_Click" Background="#26EF4444" BorderBrush="#33EF4444" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="Delete last recording" AutomationProperties.Name="Delete last recording">
                                             <FontIcon Glyph="&#xE74D;" FontSize="11" Foreground="#FCA5A5" AutomationProperties.AccessibilityView="Raw"/>
                                         </Button>
@@ -1679,7 +1679,7 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Voice typing" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
+                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
                                     <ComboBoxItem Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
                                     <ComboBoxItem Content="Show mic when typing" Tag="SmartPillPrompt"/>
                                     <ComboBoxItem Content="Listen automatically when typing" Tag="AutoListenOnFocus"/>
@@ -1704,8 +1704,8 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="VoiceAssistantCommandBox" Grid.Column="0" PlaceholderText="Ask Lola anything..." KeyDown="VoiceAssistantCommandBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12"/>
-                                <controls:AccessibleIconButton Grid.Column="1" Click="VoiceRunAssistantCommand_Click" AccessibleName="Send command" Glyph="&#xE724;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
+                                <TextBox x:Name="VoiceAssistantCommandBox" Grid.Column="0" AutomationProperties.Name="Lola command" AutomationProperties.HelpText="Type a command or question for Lola, then press Enter to run" PlaceholderText="Ask Lola anything..." KeyDown="VoiceAssistantCommandBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="32" Padding="10,5" FontSize="12"/>
+                                <controls:AccessibleIconButton Grid.Column="1" Click="VoiceRunAssistantCommand_Click" AccessibleName="Run Lola command" Glyph="&#xE724;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                             </Grid>
 
                             <!-- Live Output / Feedback -->

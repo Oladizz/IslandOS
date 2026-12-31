@@ -2,9 +2,12 @@ using System;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using IslandOS.UI.Accessibility;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -185,6 +188,7 @@ namespace IslandOS.UI
                     RenderTransform = new ScaleTransform { ScaleX = -1 } // Mirror front camera naturally
                 };
                 _playerElement.SetMediaPlayer(_mediaPlayer);
+                AutomationHelper.SetDecorative(_playerElement);
 
                 var rootBorder = new Border
                 {
@@ -196,6 +200,12 @@ namespace IslandOS.UI
                     Background = new SolidColorBrush(Colors.Black),
                     Child = _playerElement
                 };
+
+                AutomationHelper.SetAccessibleName(
+                    rootBorder,
+                    "Camera preview overlay",
+                    helpText: "Drag to move the camera preview bubble");
+                AutomationProperties.SetAccessibilityView(rootBorder, AccessibilityView.Control);
 
                 rootBorder.PointerPressed += OnPointerPressed;
                 rootBorder.PointerMoved += OnPointerMoved;
