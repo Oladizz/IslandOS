@@ -3,25 +3,30 @@ name: Build IslandOS Windows App
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-windows:
+  verify:
     runs-on: windows-2022
     permissions:
-      contents: write
-      actions: write
+      contents: read
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Setup MSBuild
-      uses: microsoft/setup-msbuild@v2
+      uses: microsoft/setup-msbuild@v3
 
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: '8.0.x'
+        global-json-file: global.json
 
     - name: Run Unit Tests
       run: |
@@ -31,14 +36,17 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@1.100.1
       with:
         targets: x86_64-pc-windows-msvc
 
+    - name: Run Rust Core Unit Tests
+      working-directory: IslandOS.Core
+      run: cargo test
+
     - name: Build Rust Core (DLL)
-      run: |
-        cd IslandOS.Core
-        cargo build --release
+      working-directory: IslandOS.Core
+      run: cargo build --release
 
     - name: Restore NuGet Packages
       run: |
@@ -99,34 +107,85 @@ jobs:
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length
 
+    - name: Upload Verified Release Bundle
+      if: github.event_name != 'pull_request'
+      uses: actions/upload-artifact@v7
+      with:
+        name: IslandOS-Release
+        path: IslandOS-Release\
+        retention-days: 1
+
+  release:
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2022
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Download Verified Release Bundle
+      uses: actions/download-artifact@v8
+      with:
+        name: IslandOS-Release
+        path: IslandOS-Release
+
     - name: Build Setup Wizard (Inno Setup)
-      uses: Minionguyjpro/Inno-Setup-Action@v1.2.2
+      uses: Minionguyjpro/Inno-Setup-Action@v1.3.1
       with:
         path: installer.iss
         options: /DMyAppVersion=1.0.${{ github.run_number }}
 
-    - name: Package Standalone Zip & Publish to GitHub Release
+    - name: Package Standalone Zip & Publish Versioned Release
       shell: bash
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
+        set -euo pipefail
         APP_VERSION="1.0.${{ github.run_number }}"
+        RELEASE_TAG="v${APP_VERSION}"
         powershell -Command "Compress-Archive -Path 'IslandOS-Release\*' -DestinationPath 'IslandOS-Windows-App.zip' -Force"
         INSTALLER_SHA256=$(powershell -Command "(Get-FileHash -Algorithm SHA256 'IslandOS-Installer\IslandOS-Setup.exe').Hash.ToLowerInvariant()" | tr -d '\r\n')
+        if [ -z "${INSTALLER_SHA256}" ]; then
+          echo "ERROR: Failed to compute SHA-256 for IslandOS-Setup.exe" >&2
+          exit 1
+        fi
         cat <<EOF > update.json
         {
           "version": "${APP_VERSION}",
           "sha256": "${INSTALLER_SHA256}",
-          "installerUrl": "https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe",
+          "installerUrl": "https://github.com/Oladizz/IslandOS/releases/download/${RELEASE_TAG}/IslandOS-Setup.exe",
           "commit": "${{ github.sha }}"
         }
         EOF
         cat update.json
-        gh release delete latest --yes --cleanup-tag || true
-        gh release create latest "IslandOS-Installer/IslandOS-Setup.exe" "IslandOS-Windows-App.zip" "update.json" --title "IslandOS Latest Build (v${APP_VERSION})" --notes "Automated Windows build of IslandOS v${APP_VERSION} (commit ${{ github.sha }})"
+        gh release create "${RELEASE_TAG}" \
+          "IslandOS-Installer/IslandOS-Setup.exe" \
+          "IslandOS-Windows-App.zip" \
+          "update.json" \
+          --target "${{ github.sha }}" \
+          --title "IslandOS ${RELEASE_TAG}" \
+          --notes "Automated Windows build of IslandOS ${RELEASE_TAG} (commit ${{ github.sha }})"
+
+    - name: Update Latest Manifest Pointer
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        if ! gh release view latest >/dev/null 2>&1; then
+          gh release create latest \
+            --target "${{ github.sha }}" \
+            --title "IslandOS Latest Update Pointer" \
+            --notes "Rolling update manifest pointer for IslandOS auto-updates." \
+            --latest=false
+        fi
+        gh release upload latest update.json --clobber
 
     - name: Upload Setup Wizard (.exe)
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       continue-on-error: true
       with:
         name: IslandOS-Installer-Setup
@@ -134,7 +193,7 @@ jobs:
         retention-days: 1
 
     - name: Upload Standalone App (.zip)
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       continue-on-error: true
       with:
         name: IslandOS-Windows-App

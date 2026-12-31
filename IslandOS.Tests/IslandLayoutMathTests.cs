@@ -455,5 +455,59 @@ namespace IslandOS.Tests
             }
             throw new DirectoryNotFoundException("Could not locate IslandOS repository root.");
         }
+
+        [Fact]
+        public void IsSpringSettled_ReturnsTrue_WhenDimensionsMatchTargetsWithZeroVelocity()
+        {
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                currentWidth: 142, targetWidth: 142, velocityWidth: 0,
+                currentHeight: 42, targetHeight: 42, velocityHeight: 0,
+                currentRadius: 8, targetRadius: 8, velocityRadius: 0);
+
+            Assert.True(settled);
+        }
+
+        [Theory]
+        [InlineData(0.24, 0.0, 0.24, 0.0, 0.19, 0.0)]
+        [InlineData(-0.24, 0.0, -0.24, 0.0, -0.19, 0.0)]
+        [InlineData(0.1, 2.49, -0.1, -2.49, 0.05, 2.49)]
+        [InlineData(0.0, -2.49, 0.0, 2.49, 0.0, -2.49)]
+        public void IsSpringSettled_ReturnsTrue_WhenDeltasAndVelocitiesAreBelowThresholds(
+            double dw, double vw, double dh, double vh, double dr, double vr)
+        {
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                currentWidth: 252 + dw, targetWidth: 252, velocityWidth: vw,
+                currentHeight: 42 + dh, targetHeight: 42, velocityHeight: vh,
+                currentRadius: 8 + dr, targetRadius: 8, velocityRadius: vr);
+
+            Assert.True(settled);
+        }
+
+        [Theory]
+        [InlineData(0.25, 0.0, 0.0, 0.0, 0.0, 0.0)]   // Width at boundary
+        [InlineData(-0.25, 0.0, 0.0, 0.0, 0.0, 0.0)]  // Negative width at boundary
+        [InlineData(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)]    // Width above threshold
+        [InlineData(0.0, 0.0, 0.25, 0.0, 0.0, 0.0)]   // Height at boundary
+        [InlineData(0.0, 0.0, -0.25, 0.0, 0.0, 0.0)]  // Negative height at boundary
+        [InlineData(0.0, 0.0, 1.0, 0.0, 0.0, 0.0)]    // Height above threshold
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.2, 0.0)]    // Radius at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, -0.2, 0.0)]   // Negative radius at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.5, 0.0)]    // Radius above threshold
+        [InlineData(0.0, 2.5, 0.0, 0.0, 0.0, 0.0)]    // Width velocity at boundary
+        [InlineData(0.0, -2.5, 0.0, 0.0, 0.0, 0.0)]   // Negative width velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, 2.5, 0.0, 0.0)]    // Height velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, -2.5, 0.0, 0.0)]   // Negative height velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.0, 2.5)]    // Radius velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.0, -2.5)]   // Negative radius velocity at boundary
+        public void IsSpringSettled_ReturnsFalse_WhenAnyDeltaOrVelocityMeetsOrExceedsThreshold(
+            double dw, double vw, double dh, double vh, double dr, double vr)
+        {
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                currentWidth: 252 + dw, targetWidth: 252, velocityWidth: vw,
+                currentHeight: 42 + dh, targetHeight: 42, velocityHeight: vh,
+                currentRadius: dr, targetRadius: 0, velocityRadius: vr);
+
+            Assert.False(settled);
+        }
     }
 }
