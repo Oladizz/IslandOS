@@ -5139,7 +5139,10 @@ namespace IslandOS.UI
 
         private void QuickAction_TaskMgr_Click(object sender, RoutedEventArgs e)
         {
-            ProcessLauncher.TryStartShell("taskmgr.exe");
+            if (ExecutablePathResolver.TryResolveTaskManagerPath(out string taskMgrPath))
+            {
+                ProcessLauncher.TryStartShell(taskMgrPath);
+            }
         }
 
         private void QuickAction_Sound_Click(object sender, RoutedEventArgs e)
@@ -6185,7 +6188,14 @@ namespace IslandOS.UI
                 }
                 else if (app == "VLC")
                 {
-                    launched = ProcessLauncher.TryStartShell("vlc.exe");
+                    if (ExecutablePathResolver.TryResolveVlcPath(out string vlcPath))
+                    {
+                        launched = ProcessLauncher.TryStart(new ProcessStartInfo
+                        {
+                            FileName = vlcPath,
+                            UseShellExecute = false
+                        });
+                    }
                 }
 
                 // Wait for SMTC session to attach and automatically trigger playback
