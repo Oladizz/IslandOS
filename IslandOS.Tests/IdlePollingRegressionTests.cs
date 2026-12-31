@@ -193,5 +193,102 @@ namespace IslandOS.Tests
             Assert.Contains("BluetoothMonitor.StartWatching()", mainWindowCs);
             Assert.Contains("CleanupHardwareMonitors()", mainWindowCs);
         }
+
+        [Theory]
+        [InlineData(VoiceTriggerMode.HotkeyOnly, false)]
+        [InlineData(VoiceTriggerMode.SmartPillPrompt, true)]
+        [InlineData(VoiceTriggerMode.AutoListenOnFocus, true)]
+        public void TextFocusTimer_RunsOnlyWhenCollapsedIdleAndFocusTriggerEnabled(
+            VoiceTriggerMode mode,
+            bool expectedRunning)
+        {
+            Assert.Equal(expectedRunning, IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+        }
+
+        [Theory]
+        [InlineData(VoiceTriggerMode.SmartPillPrompt)]
+        [InlineData(VoiceTriggerMode.AutoListenOnFocus)]
+        public void TextFocusTimer_StopsWhenHiddenExpandedRecordingOrListening(VoiceTriggerMode mode)
+        {
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: true,
+                isExpanded: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: true,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: false,
+                isRecordingActive: true,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: true,
+                voiceTriggerMode: mode));
+        }
+
+        [Fact]
+        public void TextFocusTimerAndTinyAsr_UsePolicyGatingAndZeroAllocClassNameBuffer()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string tinyAsrCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "TinyAsrService.cs"));
+
+            Assert.Contains("IdleTimerPolicy.ShouldRunTextFocusTimer(", mainWindowCs);
+            Assert.Contains("stackalloc char[128]", tinyAsrCs);
+            Assert.Contains("ReadOnlySpan<char>", tinyAsrCs);
+            Assert.DoesNotContain("new StringBuilder(128)", tinyAsrCs);
+        }
+
+        [Fact]
+        public void MainWindow_TopLineContrastSampling_IsEventDrivenAndAllocationFree()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // Must not run a continuous 650 ms polling timer for top-line contrast
+            Assert.DoesNotContain("_topLineContrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) }", mainWindowCs);
+
+            // Must wire WinEvent hooks and display/setting/DPI triggers with one-shot debounce
+            Assert.Contains("SetWinEventHook", mainWindowCs);
+            Assert.Contains("UnhookWinEvent", mainWindowCs);
+            Assert.Contains("EVENT_SYSTEM_FOREGROUND", mainWindowCs);
+            Assert.Contains("EVENT_SYSTEM_MOVESIZEEND", mainWindowCs);
+            Assert.Contains("WM_DISPLAYCHANGE", mainWindowCs);
+            Assert.Contains("WM_SETTINGCHANGE", mainWindowCs);
+            Assert.Contains("WM_DPICHANGED", mainWindowCs);
+            Assert.Contains("ScheduleTopLineContrastRefresh", mainWindowCs);
+            Assert.Contains("RegisterTopLineWinEventHooks()", mainWindowCs);
+            Assert.Contains("UnregisterTopLineWinEventHooks()", mainWindowCs);
+
+            // TopLineContrastTimer_Tick must stop the one-shot debounce timer before sampling
+            int tickIdx = mainWindowCs.IndexOf("private void TopLineContrastTimer_Tick(", StringComparison.Ordinal);
+            Assert.True(tickIdx > 0, "Expected TopLineContrastTimer_Tick to exist.");
+            string tickSnippet = mainWindowCs.Substring(tickIdx, Math.Min(260, mainWindowCs.Length - tickIdx));
+            Assert.Contains("_topLineContrastTimer?.Stop();", tickSnippet);
+
+            // SampleTopLineBackdropContrast must use stackalloc spans instead of per-sample heap allocations
+            int sampleIdx = mainWindowCs.IndexOf("private void SampleTopLineBackdropContrast()", StringComparison.Ordinal);
+            Assert.True(sampleIdx > 0, "Expected SampleTopLineBackdropContrast to exist.");
+            string sampleSnippet = mainWindowCs.Substring(sampleIdx, Math.Min(1600, mainWindowCs.Length - sampleIdx));
+            Assert.Contains("stackalloc (byte R, byte G, byte B)[3]", sampleSnippet);
+            Assert.Contains("stackalloc int[3]", sampleSnippet);
+            Assert.DoesNotContain("new List<(byte R, byte G, byte B)>", sampleSnippet);
+            Assert.DoesNotContain("samples.ToArray()", sampleSnippet);
+        }
     }
 }

@@ -226,7 +226,9 @@ namespace IslandOS.UI.Tests
                 "ClipboardSearchBox",
                 "CustomFocusMinutesBox",
                 "DataGuardSearchBox",
-                "VoiceAssistantCommandBox"
+                "VoiceAssistantCommandBox",
+                "VoiceLearnFromBox",
+                "VoiceLearnToBox"
             };
 
             foreach (string name in requiredNames)

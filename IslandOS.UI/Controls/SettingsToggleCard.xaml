@@ -17,6 +17,7 @@
                 <StackPanel VerticalAlignment="Center" Spacing="1">
                     <TextBlock x:Name="TitleTextBlock"
                                Text="{x:Bind Title, Mode=OneWay}"
+                               AutomationProperties.HeadingLevel="{x:Bind HeadingLevel, Mode=OneWay}"
                                Foreground="#F4F4F6"
                                FontSize="13"
                                FontWeight="SemiBold"/>
