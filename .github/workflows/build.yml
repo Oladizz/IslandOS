@@ -34,6 +34,15 @@ jobs:
       uses: dtolnay/rust-toolchain@stable
       with:
         targets: x86_64-pc-windows-msvc
+        components: clippy
+
+    - name: Lint & Test Rust Core
+      run: |
+        cd IslandOS.Core
+        cargo clippy --lib -- -D clippy::unwrap_used -D clippy::expect_used
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        cargo test
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Build Rust Core (DLL)
       run: |

@@ -43,19 +43,22 @@ pub fn init_audio_loopback() -> windows::core::Result<()> {
 
 /// Retrieves the current audio frequency bins using Fast Fourier Transform (FFT).
 /// The C# UI will call this 60 times a second to animate the green bouncing bars.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn get_fft_bins(out_buffer: *mut f32, max_len: usize) -> usize {
     // In a full implementation, we would read the raw PCM audio frames from the
     // WASAPI capture client, pass them through an FFT algorithm (like RustFFT),
     // and map the frequencies into visual bins (bass, mid, treble).
-    
+
     // For this blueprint, we simulate returning the calculated FFT magnitudes.
-    unsafe {
-        let slice = std::slice::from_raw_parts_mut(out_buffer, max_len);
-        for i in 0..max_len {
-            // Simulated frequency bounce
-            slice[i] = 0.5 + (0.5 * (i as f32).sin()); 
-        }
+    let slice = match unsafe { crate::ffi::slice_from_raw_parts_mut_checked(out_buffer, max_len) } {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+
+    for (i, slot) in slice.iter_mut().enumerate() {
+        // Simulated frequency bounce
+        *slot = 0.5 + (0.5 * (i as f32).sin());
     }
-    
-    max_len
+
+    slice.len()
 }

@@ -1,6 +1,8 @@
 use rusqlite::{Connection, Result};
-use std::sync::Mutex;
 use std::path::Path;
+use std::sync::Mutex;
+
+use crate::ffi::lock_or_recover;
 
 ::lazy_static::lazy_static! {
     // 100% Local, secure SQLite connection. No cloud syncing, no external network calls.
@@ -8,12 +10,12 @@ use std::path::Path;
 }
 
 /// Initializes the local-first SQLite database.
-pub fn init_db() {
+pub fn init_db() -> Result<()> {
     // We store the DB strictly on the local machine (e.g., AppData directory)
     // For this blueprint, we'll use a file named "islandos_local.db"
     let db_path = Path::new("islandos_local.db");
-    
-    let conn = Connection::open(db_path).expect("Failed to open local SQLite database");
+
+    let conn = Connection::open(db_path)?;
 
     // Initialize tables for our tabs (Tasks, Clipboard History, Activity)
     conn.execute(
@@ -24,7 +26,7 @@ pub fn init_db() {
             timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
         )",
         [],
-    ).expect("Failed to create clipboard_history table");
+    )?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS tasks (
@@ -35,7 +37,7 @@ pub fn init_db() {
             is_completed BOOLEAN DEFAULT 0
         )",
         [],
-    ).expect("Failed to create tasks table");
+    )?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS activity_log (
@@ -45,19 +47,20 @@ pub fn init_db() {
             log_date DATE DEFAULT CURRENT_DATE
         )",
         [],
-    ).expect("Failed to create activity_log table");
+    )?;
 
-    *DB_CONN.lock().unwrap() = Some(conn);
+    *lock_or_recover(&DB_CONN) = Some(conn);
     println!("100% Local Database Initialized successfully.");
+    Ok(())
 }
 
 /// Helper function to save a clipboard item to the local database
 pub fn save_clipboard_item(content: &str, item_type: &str) -> Result<()> {
-    let guard = DB_CONN.lock().unwrap();
+    let guard = lock_or_recover(&DB_CONN);
     if let Some(ref conn) = *guard {
         conn.execute(
             "INSERT INTO clipboard_history (content, item_type) VALUES (?1, ?2)",
-            &[content, item_type],
+            [content, item_type],
         )?;
     }
     Ok(())
