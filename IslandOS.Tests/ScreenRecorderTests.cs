@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
@@ -191,6 +192,73 @@ namespace IslandOS.Tests
             var cmd = ScreenRecorderCommandParser.Parse(input);
             Assert.True(cmd.IsValid);
             Assert.Equal(RecorderCommandAction.TestMic, cmd.Action);
+        }
+
+        [Fact]
+        public void CommandPipeHardening_EnforcesFirstInstanceCurrentUserAndIdentification()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+
+            // Server enforces first-instance ownership, current-user scope, and reuses the pipe via Disconnect()
+            Assert.Contains("PipeOptions.FirstPipeInstance", controllerCs);
+            Assert.Contains("PipeOptions.CurrentUserOnly", controllerCs);
+            Assert.Contains("server.Disconnect()", controllerCs);
+
+            // Client restricts server ownership and prevents token impersonation
+            Assert.Contains("PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly", controllerCs);
+            Assert.Contains("TokenImpersonationLevel.Identification", controllerCs);
+
+            // Dispose releases the persistent pipe server handle immediately
+            Assert.Contains("pipeServer?.Dispose()", controllerCs);
+        }
+
+        [Fact]
+        public async Task CommandPipe_SameUserRoundTrip_SucceedsAndReusesPipeOnWindows()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            string testPipeName = "IslandOS.RecorderCmd.Test." + Guid.NewGuid().ToString("N");
+
+            using (var controller = new ScreenRecorderController())
+            {
+                controller.StartCommandPipeServer(
+                    cmd => Task.FromResult($"ACK:{cmd}"),
+                    testPipeName);
+
+                // First command succeeds over the hardened same-user pipe
+                var first = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+                Assert.True(first.Ok, $"Expected first command to succeed, got: {first.Response}");
+                Assert.Equal("ACK:status", first.Response);
+
+                // Second command succeeds over the same reused pipe instance (Disconnect + WaitForConnectionAsync)
+                var second = await ScreenRecorderController.SendCliCommandAsync("help", testPipeName, timeoutMs: 2500);
+                Assert.True(second.Ok, $"Expected second command to succeed, got: {second.Response}");
+                Assert.Equal("ACK:help", second.Response);
+
+                // A second controller instance fails cleanly on FirstPipeInstance without disrupting the owner
+                using var duplicate = new ScreenRecorderController();
+                duplicate.StartCommandPipeServer(
+                    cmd => Task.FromResult($"DUP:{cmd}"),
+                    testPipeName);
+
+                var third = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+                Assert.True(third.Ok, $"Expected original server to remain active, got: {third.Response}");
+                Assert.Equal("ACK:status", third.Response);
+            }
+
+            // After Dispose(), the pipe handle is released immediately so a new instance can bind cleanly
+            using var replacement = new ScreenRecorderController();
+            replacement.StartCommandPipeServer(
+                cmd => Task.FromResult($"NEW:{cmd}"),
+                testPipeName);
+
+            var afterDispose = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+            Assert.True(afterDispose.Ok, $"Expected replacement server to bind after Dispose, got: {afterDispose.Response}");
+            Assert.Equal("NEW:status", afterDispose.Response);
         }
     }
 }

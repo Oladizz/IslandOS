@@ -50,7 +50,8 @@ namespace IslandOS.UI
         ClipboardControl,
         ShelfControl,
         OptimizeMemory,
-        Help
+        Help,
+        ActiveWindowAction
     }
 
     public sealed class VoiceIntent
@@ -248,6 +249,7 @@ namespace IslandOS.UI
                 return VoiceIntent.Unmatched(raw);
 
             string clean = WakePrefixRegex.Replace(raw, "").Trim();
+            clean = VoicePersonalizer.StripPolitePrefixes(clean);
             clean = clean.TrimEnd('.', '!', '?').Trim();
             if (clean.Length == 0) return VoiceIntent.Unmatched(raw);
 
@@ -258,6 +260,21 @@ namespace IslandOS.UI
                 lower == "what can you do" || lower == "list commands" || lower == "show commands")
             {
                 return VoiceIntent.Match(VoiceIntentKind.Help, raw);
+            }
+
+            // 1b. Active-window context commands ("record this", "allow this", "block this")
+            if (lower == "record this" || lower == "record this window" || lower == "record current window" ||
+                lower == "record this app")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "record");
+            }
+            if (lower == "allow this" || lower == "allow this app" || lower == "allow current app")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "allow", boolValue: true);
+            }
+            if (lower == "block this" || lower == "block this app" || lower == "block current app")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "block", boolValue: false);
             }
 
             // 2. Lock screen
