@@ -281,6 +281,10 @@ namespace IslandOS.UI
         private bool _focusUiMode = true;
         private bool _topLineIsWhite = true;
         private DispatcherTimer _topLineContrastTimer;
+        private WinEventDelegate _topLineWinEventProc;
+        private IntPtr _topLineForegroundHook = IntPtr.Zero;
+        private IntPtr _topLineMoveSizeHook = IntPtr.Zero;
+        private bool _isTopLineContrastMonitoringActive = false;
 
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
@@ -446,6 +450,31 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
 
+        private delegate void WinEventDelegate(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr SetWinEventHook(
+            uint eventMin,
+            uint eventMax,
+            IntPtr hmodWinEventProc,
+            WinEventDelegate lpfnWinEventProc,
+            uint idProcess,
+            uint idThread,
+            uint dwFlags);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
         [DllImport("winmm.dll", CharSet = CharSet.Unicode, EntryPoint = "PlaySoundW")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool PlaySoundFile(string pszSound, IntPtr hmod, uint fdwSound);
@@ -519,8 +548,15 @@ namespace IslandOS.UI
             ref uint pcbSize,
             uint cbSizeHeader);
 
+        private const uint WM_SETTINGCHANGE = 0x001A;
+        private const uint WM_DISPLAYCHANGE = 0x007E;
         private const uint WM_INPUT = 0x00FF;
         private const uint WM_POWERBROADCAST = 0x0218;
+        private const uint WM_DPICHANGED = 0x02E0;
+        private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        private const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+        private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
         private const uint RID_INPUT = 0x10000003;
         private const uint RIM_TYPEKEYBOARD = 1;
@@ -1475,10 +1511,18 @@ namespace IslandOS.UI
                 }
                 catch { }
             }
-            else if (uMsg == 0x02E0) // WM_DPICHANGED -> re-place the canvas at the new scale
+            else if (uMsg == WM_DISPLAYCHANGE || uMsg == WM_SETTINGCHANGE)
+            {
+                DispatcherQueue.TryEnqueue(ScheduleTopLineContrastRefresh);
+            }
+            else if (uMsg == WM_DPICHANGED) // WM_DPICHANGED -> re-place the canvas at the new scale
             {
                 IntPtr result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
-                DispatcherQueue.TryEnqueue(PlaceCanvasWindow);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    PlaceCanvasWindow();
+                    ScheduleTopLineContrastRefresh();
+                });
                 return result;
             }
             return DefSubclassProc(hWnd, uMsg, wParam, lParam);
@@ -4367,6 +4411,8 @@ namespace IslandOS.UI
             try { _voicePollTimer?.Stop(); } catch { }
             try { _textFocusTimer?.Stop(); } catch { }
             try { _topLineContrastTimer?.Stop(); } catch { }
+            _isTopLineContrastMonitoringActive = false;
+            UnregisterTopLineWinEventHooks();
             try { _tinyAsrService?.Dispose(); } catch { }
             if (_hwnd != IntPtr.Zero)
             {
@@ -9575,7 +9621,7 @@ namespace IslandOS.UI
             _textFocusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
             _textFocusTimer.Tick += TextFocusTimer_Tick;
 
-            _topLineContrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            _topLineContrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
             _topLineContrastTimer.Tick += TopLineContrastTimer_Tick;
 
             _micMeterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
@@ -9638,8 +9684,9 @@ namespace IslandOS.UI
                 // Sample a few pixels below the 9px top line so we never self-sample our own pixels
                 int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), _screenY, _screenY + _screenHeight - 1);
 
-                var samples = new List<(byte R, byte G, byte B)>(3);
-                int[] xs = { centerX - spread, centerX, centerX + spread };
+                Span<(byte R, byte G, byte B)> samples = stackalloc (byte R, byte G, byte B)[3];
+                Span<int> xs = stackalloc int[3] { centerX - spread, centerX, centerX + spread };
+                int sampleCount = 0;
                 for (int i = 0; i < xs.Length; i++)
                 {
                     int sx = Math.Clamp(xs[i], _screenX, _screenX + _screenWidth - 1);
@@ -9648,12 +9695,12 @@ namespace IslandOS.UI
                     byte r = (byte)(raw & 0xFF);
                     byte g = (byte)((raw >> 8) & 0xFF);
                     byte b = (byte)((raw >> 16) & 0xFF);
-                    samples.Add((r, g, b));
+                    samples[sampleCount++] = (r, g, b);
                 }
 
-                if (samples.Count > 0)
+                if (sampleCount > 0)
                 {
-                    double avgLum = TopLineContrastHelper.ComputeAverageLuminance(samples.ToArray());
+                    double avgLum = TopLineContrastHelper.ComputeAverageLuminance(samples.Slice(0, sampleCount));
                     bool nextWhite = TopLineContrastHelper.ShouldUseWhiteLine(avgLum, _topLineIsWhite);
                     if (nextWhite != _topLineIsWhite)
                     {
@@ -9671,7 +9718,101 @@ namespace IslandOS.UI
 
         private void TopLineContrastTimer_Tick(object sender, object e)
         {
+            _topLineContrastTimer?.Stop();
             SampleTopLineBackdropContrast();
+        }
+
+        private void ScheduleTopLineContrastRefresh()
+        {
+            if (_hardwareMonitorsDisposed || _isHidden || !IsCollapsedTopLineActive() || _topLineContrastTimer == null)
+            {
+                return;
+            }
+
+            _topLineContrastTimer.Stop();
+            _topLineContrastTimer.Start();
+        }
+
+        private void OnTopLineWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            if (_hardwareMonitorsDisposed || _isHidden || !IsCollapsedTopLineActive()) return;
+            if (eventType != EVENT_SYSTEM_FOREGROUND && eventType != EVENT_SYSTEM_MOVESIZEEND) return;
+            if (hwnd == _hwnd) return;
+            ScheduleTopLineContrastRefresh();
+        }
+
+        private void RegisterTopLineWinEventHooks()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            try
+            {
+                _topLineWinEventProc ??= OnTopLineWinEvent;
+                const uint flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+
+                if (_topLineForegroundHook == IntPtr.Zero)
+                {
+                    _topLineForegroundHook = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        IntPtr.Zero,
+                        _topLineWinEventProc,
+                        0,
+                        0,
+                        flags);
+                }
+
+                if (_topLineMoveSizeHook == IntPtr.Zero)
+                {
+                    _topLineMoveSizeHook = SetWinEventHook(
+                        EVENT_SYSTEM_MOVESIZEEND,
+                        EVENT_SYSTEM_MOVESIZEEND,
+                        IntPtr.Zero,
+                        _topLineWinEventProc,
+                        0,
+                        0,
+                        flags);
+                }
+            }
+            catch
+            {
+                // Fall back to sampling on shell transitions without throwing if hooks cannot be registered.
+            }
+        }
+
+        private void UnregisterTopLineWinEventHooks()
+        {
+            try
+            {
+                if (_topLineForegroundHook != IntPtr.Zero)
+                {
+                    UnhookWinEvent(_topLineForegroundHook);
+                    _topLineForegroundHook = IntPtr.Zero;
+                }
+            }
+            catch
+            {
+                _topLineForegroundHook = IntPtr.Zero;
+            }
+
+            try
+            {
+                if (_topLineMoveSizeHook != IntPtr.Zero)
+                {
+                    UnhookWinEvent(_topLineMoveSizeHook);
+                    _topLineMoveSizeHook = IntPtr.Zero;
+                }
+            }
+            catch
+            {
+                _topLineMoveSizeHook = IntPtr.Zero;
+            }
         }
 
         private void ApplyShellStyleButtonsUI()
@@ -9773,14 +9914,26 @@ namespace IslandOS.UI
             if (_topLineContrastTimer != null)
             {
                 bool runTopLine = !_isHidden && IsCollapsedTopLineActive();
-                if (runTopLine && !_topLineContrastTimer.IsEnabled)
+                if (runTopLine)
                 {
-                    SampleTopLineBackdropContrast();
-                    _topLineContrastTimer.Start();
+                    if (!_isTopLineContrastMonitoringActive)
+                    {
+                        _isTopLineContrastMonitoringActive = true;
+                        RegisterTopLineWinEventHooks();
+                        SampleTopLineBackdropContrast();
+                    }
                 }
-                else if (!runTopLine && _topLineContrastTimer.IsEnabled)
+                else
                 {
-                    _topLineContrastTimer.Stop();
+                    if (_isTopLineContrastMonitoringActive || _topLineForegroundHook != IntPtr.Zero || _topLineMoveSizeHook != IntPtr.Zero)
+                    {
+                        _isTopLineContrastMonitoringActive = false;
+                        UnregisterTopLineWinEventHooks();
+                    }
+                    if (_topLineContrastTimer.IsEnabled)
+                    {
+                        _topLineContrastTimer.Stop();
+                    }
                 }
             }
 
