@@ -10132,9 +10132,12 @@ namespace IslandOS.UI
 
             if (_textFocusTimer != null)
             {
-                bool runFocusWatch = !_isHidden &&
-                                     (_voiceTriggerMode == VoiceTriggerMode.SmartPillPrompt ||
-                                      _voiceTriggerMode == VoiceTriggerMode.AutoListenOnFocus);
+                bool runFocusWatch = IdleTimerPolicy.ShouldRunTextFocusTimer(
+                    _isHidden,
+                    _isExpanded,
+                    _isRecordingActive,
+                    _isVoiceListeningActive,
+                    _voiceTriggerMode);
                 if (runFocusWatch && !_textFocusTimer.IsEnabled)
                 {
                     _textFocusTimer.Start();
@@ -10142,6 +10145,10 @@ namespace IslandOS.UI
                 else if (!runFocusWatch && _textFocusTimer.IsEnabled)
                 {
                     _textFocusTimer.Stop();
+                }
+
+                if (_isHidden || _voiceTriggerMode == VoiceTriggerMode.HotkeyOnly)
+                {
                     _isExternalTextFocused = false;
                     _lastAutoTriggeredHwnd = IntPtr.Zero;
                 }
@@ -10636,12 +10643,12 @@ namespace IslandOS.UI
 
         private async void TextFocusTimer_Tick(object sender, object e)
         {
-            if (_isHidden || _isRecordingActive || _isVoiceListeningActive || _isExpanded)
-            {
-                return;
-            }
-
-            if (_voiceTriggerMode == VoiceTriggerMode.HotkeyOnly)
+            if (!IdleTimerPolicy.ShouldRunTextFocusTimer(
+                    _isHidden,
+                    _isExpanded,
+                    _isRecordingActive,
+                    _isVoiceListeningActive,
+                    _voiceTriggerMode))
             {
                 _textFocusTimer?.Stop();
                 return;
