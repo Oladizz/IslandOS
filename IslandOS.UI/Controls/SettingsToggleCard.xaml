@@ -33,6 +33,12 @@
                               OffContent=""
                               MinWidth="0"
                               VerticalAlignment="Center"
+                              UseSystemFocusVisuals="True"
+                              FocusVisualPrimaryBrush="{ThemeResource SystemControlFocusVisualPrimaryBrush}"
+                              FocusVisualSecondaryBrush="{ThemeResource SystemControlFocusVisualSecondaryBrush}"
+                              FocusVisualPrimaryThickness="2"
+                              FocusVisualSecondaryThickness="1"
+                              FocusVisualMargin="-2"
                               Toggled="CardToggleSwitch_Toggled"
                               AutomationProperties.LabeledBy="{x:Bind TitleTextBlock}"
                               AutomationProperties.FullDescription="{x:Bind SubtitleTextBlock.Text, Mode=OneWay}"/>

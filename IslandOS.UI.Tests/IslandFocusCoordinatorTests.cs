@@ -153,5 +153,71 @@ namespace IslandOS.UI.Tests
             Assert.False(coordinator.TryActivateIslandWindow(IntPtr.Zero));
             Assert.False(setCalled);
         }
+
+        [Fact]
+        public void ResolveFocusKind_ReturnsKeyboardForKeyboardHotkey_AndProgrammaticForPointerFlows()
+        {
+            var islandHwnd = new IntPtr(0x2002);
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => IntPtr.Zero,
+                isWindow: _ => false,
+                setForegroundWindow: _ => true);
+
+            Assert.False(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Programmatic, coordinator.ResolveFocusKind());
+
+            coordinator.BeginExpansion(IslandActivationSource.KeyboardHotkey, islandHwnd);
+            Assert.True(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Keyboard, coordinator.ResolveFocusKind());
+
+            coordinator.BeginExpansion(IslandActivationSource.PointerHover, islandHwnd);
+            Assert.False(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Programmatic, coordinator.ResolveFocusKind());
+
+            coordinator.BeginExpansion(IslandActivationSource.PointerClick, islandHwnd);
+            Assert.False(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Programmatic, coordinator.ResolveFocusKind());
+        }
+
+        [Fact]
+        public void ResolveFocusKind_PreservesKeyboardStateAcrossTextInputPromotion_AndResetsOnDemote()
+        {
+            var islandHwnd = new IntPtr(0x2002);
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => IntPtr.Zero,
+                isWindow: _ => false,
+                setForegroundWindow: _ => true);
+
+            coordinator.BeginExpansion(IslandActivationSource.KeyboardHotkey, islandHwnd);
+            coordinator.PromoteInputFocus(islandHwnd, IslandActivationSource.TextInput);
+
+            Assert.Equal(IslandActivationSource.KeyboardHotkey, coordinator.ActivationSource);
+            Assert.True(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Keyboard, coordinator.ResolveFocusKind());
+
+            coordinator.DemoteInputFocus(islandHwnd, restorePreviousFocus: false);
+            Assert.False(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Programmatic, coordinator.ResolveFocusKind());
+        }
+
+        [Fact]
+        public void ResolveFocusKind_NeverReturnsKeyboardForPassivePointerHover_WithoutExplicitOverride()
+        {
+            var islandHwnd = new IntPtr(0x2002);
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => IntPtr.Zero,
+                isWindow: _ => false,
+                setForegroundWindow: _ => true);
+
+            coordinator.BeginExpansion(IslandActivationSource.PointerHover, islandHwnd);
+            coordinator.RecordKeyboardInteraction();
+
+            Assert.Equal(IslandFocusKind.Programmatic, coordinator.ResolveFocusKind());
+            Assert.Equal(IslandFocusKind.Keyboard, coordinator.ResolveFocusKind(isKeyboardOverride: true));
+
+            coordinator.RecordPointerInteraction();
+            Assert.False(coordinator.IsKeyboardInitiated);
+            Assert.Equal(IslandFocusKind.Programmatic, coordinator.ResolveFocusKind());
+        }
     }
 }
