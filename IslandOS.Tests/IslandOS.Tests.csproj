@@ -29,6 +29,7 @@
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
     <Compile Include="..\IslandOS.UI\NativeInterop.cs" Link="NativeInterop.cs" />
+    <Compile Include="..\IslandOS.UI\PersistenceModels.cs" Link="PersistenceModels.cs" />
     <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderController.cs" Link="ScreenRecorderController.cs" />
     <Compile Include="..\IslandOS.UI\ScreenshotPathHelper.cs" Link="ScreenshotPathHelper.cs" />

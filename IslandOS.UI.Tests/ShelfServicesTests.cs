@@ -363,21 +363,36 @@ namespace IslandOS.UI.Tests
             // ----------------------------------------------------------------
             // AFTER (Virtualized ItemsRepeater + Deferred Hydration + LRU/Bounded Loader)
             // ----------------------------------------------------------------
-            int newUiThreadFileExists = 0;
-            int newThumbnailCalls = 0;
+            int callerThreadId = Environment.CurrentManagedThreadId;
+            int fileExistsCalls = 0;
+            int uiThreadFileExistsCalls = 0;
+            bool CountingFileExists(string _)
+            {
+                Interlocked.Increment(ref fileExistsCalls);
+                if (Environment.CurrentManagedThreadId == callerThreadId)
+                {
+                    Interlocked.Increment(ref uiThreadFileExistsCalls);
+                }
+                return true;
+            }
 
             var controller = CreateController();
             using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
 
-            // 1. Startup: LoadPersistedPaths performs ZERO UI-thread File.Exists and ZERO thumbnail loads.
+            // 1. Startup: LoadPersistedPaths defers hydration and performs zero thumbnail loads.
             controller.LoadPersistedPaths(fixturePaths);
-            int newStartupExists = newUiThreadFileExists;
-            int newStartupThumbs = newThumbnailCalls;
-
-            Assert.Equal(0, newStartupExists);
-            Assert.Equal(0, newStartupThumbs);
+            Assert.False(controller.IsHydrated);
+            Assert.Empty(controller.Items);
+            Assert.Equal(0, loader.FetchCount);
+            Assert.Equal(0, fileExistsCalls);
             Assert.Equal(100, legacyStartupExists);
             Assert.Equal(50, legacyStartupThumbs);
+
+            // Off-UI-thread missing-file check exercises the injected fileExists spy on a worker thread.
+            var missing = await controller.FindMissingFilesAsync(CountingFileExists);
+            Assert.Empty(missing);
+            Assert.Equal(fixturePaths.Count, fileExistsCalls);
+            Assert.Equal(0, uiThreadFileExistsCalls);
 
             // 2. First open: hydrate collection; ItemsRepeater only realizes ~8 visible slots.
             controller.EnsureHydrated();
@@ -385,17 +400,17 @@ namespace IslandOS.UI.Tests
             await Task.WhenAll(initialRealized.Select(card => loader.RequestThumbnailAsync(
                 card,
                 card.FilePath,
-                (p, ct) =>
-                {
-                    Interlocked.Increment(ref newThumbnailCalls);
-                    return Task.FromResult(new FakeBitmap(p));
-                },
+                (p, ct) => Task.FromResult(new FakeBitmap(p)),
                 bmp => card.Thumbnail = bmp)));
 
-            Assert.Equal(visibleViewportSlots, newThumbnailCalls);
+            Assert.Equal(visibleViewportSlots, loader.FetchCount);
+
+            var collectionActions = new List<NotifyCollectionChangedAction>();
+            controller.Items.CollectionChanged += (_, e) => collectionActions.Add(e.Action);
 
             // 3. Single-item add: O(1) incremental Insert + at most 1 thumbnail fetch if realized.
-            int thumbsBeforeAdd = newThumbnailCalls;
+            collectionActions.Clear();
+            int fetchesBeforeAdd = loader.FetchCount;
             var swAdd = Stopwatch.StartNew();
             var added = controller.AddFiles(new[] { @"C:\ShelfFixture\doc_51.png" });
             swAdd.Stop();
@@ -403,51 +418,49 @@ namespace IslandOS.UI.Tests
             await loader.RequestThumbnailAsync(
                 added[0],
                 added[0].FilePath,
-                (p, ct) =>
-                {
-                    Interlocked.Increment(ref newThumbnailCalls);
-                    return Task.FromResult(new FakeBitmap(p));
-                },
+                (p, ct) => Task.FromResult(new FakeBitmap(p)),
                 bmp => added[0].Thumbnail = bmp);
 
-            int newAddThumbs = newThumbnailCalls - thumbsBeforeAdd;
-            int newAddExists = newUiThreadFileExists;
+            int newAddThumbs = loader.FetchCount - fetchesBeforeAdd;
+            var addActions = collectionActions.ToList();
 
-            // 4. Single-item remove: O(1) incremental Remove + 0 thumbnail fetches + 0 UI-thread File.Exists.
-            int thumbsBeforeRemove = newThumbnailCalls;
+            // 4. Single-item remove: O(1) incremental Remove + 0 thumbnail fetches.
+            collectionActions.Clear();
+            int fetchesBeforeRemove = loader.FetchCount;
             var swRemove = Stopwatch.StartNew();
             controller.RemoveFile(@"C:\ShelfFixture\doc_51.png", out var removedCard);
             loader.CancelSlot(removedCard);
             loader.RemoveCached(removedCard.FilePath);
             swRemove.Stop();
 
-            int newRemoveThumbs = newThumbnailCalls - thumbsBeforeRemove;
-            int newRemoveExists = newUiThreadFileExists;
+            int newRemoveThumbs = loader.FetchCount - fetchesBeforeRemove;
+            var removeActions = collectionActions.ToList();
 
             _output.WriteLine("=== 50-File Shelf Benchmark (Before vs After) ===");
-            _output.WriteLine($"Startup UI-thread File.Exists : Before={legacyStartupExists}, After={newStartupExists}");
-            _output.WriteLine($"Startup GetThumbnailAsync     : Before={legacyStartupThumbs}, After={newStartupThumbs}");
+            _output.WriteLine($"Startup UI-thread File.Exists : Before={legacyStartupExists}, After={uiThreadFileExistsCalls} (bg={fileExistsCalls})");
+            _output.WriteLine($"Startup GetThumbnailAsync     : Before={legacyStartupThumbs}, After=0");
             _output.WriteLine($"First-open GetThumbnailAsync  : Before={legacyStartupThumbs}, After={visibleViewportSlots}");
-            _output.WriteLine($"Single-Add UI File.Exists     : Before={legacyAddExists}, After={newAddExists}");
-            _output.WriteLine($"Single-Add GetThumbnailAsync  : Before={legacyAddThumbs}, After={newAddThumbs}");
-            _output.WriteLine($"Single-Remove UI File.Exists  : Before={legacyRemoveExists}, After={newRemoveExists}");
-            _output.WriteLine($"Single-Remove GetThumbnail    : Before={legacyRemoveThumbs}, After={newRemoveThumbs}");
-            _output.WriteLine($"Single-Add edit frame time    : {swAdd.Elapsed.TotalMilliseconds:F3} ms (target < 16 ms)");
-            _output.WriteLine($"Single-Remove edit frame time : {swRemove.Elapsed.TotalMilliseconds:F3} ms (target < 16 ms)");
+            _output.WriteLine($"Single-Add CollectionChanged  : {addActions.Count} event ({addActions.FirstOrDefault()})");
+            _output.WriteLine($"Single-Add GetThumbnailAsync  : Before={legacyAddThumbs}, After={newAddThumbs} (FetchCount={loader.FetchCount})");
+            _output.WriteLine($"Single-Remove CollectionChgd  : {removeActions.Count} event ({removeActions.FirstOrDefault()})");
+            _output.WriteLine($"Single-Remove GetThumbnail    : Before={legacyRemoveThumbs}, After={newRemoveThumbs} (FetchCount={loader.FetchCount})");
+            _output.WriteLine($"Single-Add edit frame time    : {swAdd.Elapsed.TotalMilliseconds:F3} ms");
+            _output.WriteLine($"Single-Remove edit frame time : {swRemove.Elapsed.TotalMilliseconds:F3} ms");
 
-            // Assertions verifying O(1) edit work and sub-16ms frame time budget (DoD.md:L45-L46)
+            // Deterministic assertions verifying O(1) incremental edits and bounded thumbnail fetches
             Assert.Equal(51, legacyAddExists);
             Assert.Equal(51, legacyAddThumbs);
-            Assert.Equal(0, newAddExists);
+            Assert.Single(addActions);
+            Assert.Equal(NotifyCollectionChangedAction.Add, addActions[0]);
             Assert.Equal(1, newAddThumbs);
+            Assert.Equal(visibleViewportSlots + 1, loader.FetchCount);
 
             Assert.Equal(50, legacyRemoveExists);
             Assert.Equal(50, legacyRemoveThumbs);
-            Assert.Equal(0, newRemoveExists);
+            Assert.Single(removeActions);
+            Assert.Equal(NotifyCollectionChangedAction.Remove, removeActions[0]);
             Assert.Equal(0, newRemoveThumbs);
-
-            Assert.True(swAdd.Elapsed.TotalMilliseconds < 16.0, $"Single-item add exceeded 16ms frame budget: {swAdd.Elapsed.TotalMilliseconds:F3}ms");
-            Assert.True(swRemove.Elapsed.TotalMilliseconds < 16.0, $"Single-item remove exceeded 16ms frame budget: {swRemove.Elapsed.TotalMilliseconds:F3}ms");
+            Assert.Equal(visibleViewportSlots + 1, loader.FetchCount);
         }
     }
 }

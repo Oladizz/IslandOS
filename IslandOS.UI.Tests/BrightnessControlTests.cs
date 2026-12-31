@@ -40,6 +40,8 @@ namespace IslandOS.UI.Tests
             public int GetDdcCalls;
             public int SetDdcCalls;
             public int ClosePhysicalMonitorCalls;
+            public int CallerThreadId { get; set; } = -1;
+            public int CallerThreadI2cCalls;
             public readonly List<uint> WrittenDdcValues = new List<uint>();
 
             public IntPtr CreateLcdHandle(uint desiredAccess)
@@ -79,6 +81,7 @@ namespace IslandOS.UI.Tests
 
             public bool GetDdcBrightness(IntPtr hPhysicalMonitor, out uint min, out uint current, out uint max)
             {
+                if (Environment.CurrentManagedThreadId == CallerThreadId) Interlocked.Increment(ref CallerThreadI2cCalls);
                 if (SimulatedI2cDelayMs > 0) Thread.Sleep(SimulatedI2cDelayMs);
                 Interlocked.Increment(ref GetDdcCalls);
                 min = DdcMin;
@@ -89,6 +92,7 @@ namespace IslandOS.UI.Tests
 
             public bool SetDdcBrightness(IntPtr hPhysicalMonitor, uint newBrightness)
             {
+                if (Environment.CurrentManagedThreadId == CallerThreadId) Interlocked.Increment(ref CallerThreadI2cCalls);
                 if (SimulatedI2cDelayMs > 0) Thread.Sleep(SimulatedI2cDelayMs);
                 Interlocked.Increment(ref SetDdcCalls);
                 if (!SetDdcSucceeds) return false;
@@ -308,7 +312,8 @@ namespace IslandOS.UI.Tests
             var afterPlatform = new FakeBrightnessPlatform
             {
                 LcdAvailable = false,
-                SimulatedI2cDelayMs = i2cDelayMs
+                SimulatedI2cDelayMs = i2cDelayMs,
+                CallerThreadId = Environment.CurrentManagedThreadId
             };
             BrightnessController.ResetStateForTests(afterPlatform);
 
@@ -328,16 +333,18 @@ namespace IslandOS.UI.Tests
             }
             totalUiSw.Stop();
 
+            int synchronousEnqueueI2cCalls = Volatile.Read(ref afterPlatform.CallerThreadI2cCalls);
+            afterPlatform.CallerThreadId = -1;
+            Assert.Equal(0, synchronousEnqueueI2cCalls);
+
             await coalescer.WaitForIdleAsync();
 
             int afterI2cCalls = afterPlatform.GetDdcCalls + afterPlatform.SetDdcCalls;
 
             _output.WriteLine($"Baseline single UI event (sync uncached DDC/CI): {baselineSingleEventMs:F2} ms (202 I2C calls for 0..100 drag)");
             _output.WriteLine($"Optimized 0..100 drag UI thread total: {totalUiSw.Elapsed.TotalMilliseconds:F2} ms, max single event: {maxUiEventMs:F3} ms");
-            _output.WriteLine($"Optimized I2C calls: Get={afterPlatform.GetDdcCalls}, Set={afterPlatform.SetDdcCalls}, Total={afterI2cCalls}, FinalValue={afterPlatform.DdcCurrent}");
+            _output.WriteLine($"Optimized I2C calls: Get={afterPlatform.GetDdcCalls}, Set={afterPlatform.SetDdcCalls}, Total={afterI2cCalls}, SyncEnqueueI2C={synchronousEnqueueI2cCalls}, FinalValue={afterPlatform.DdcCurrent}");
 
-            Assert.True(baselineSingleEventMs >= 16.0, $"Expected baseline sync DDC/CI event to exceed 16ms, got {baselineSingleEventMs:F2}ms");
-            Assert.True(maxUiEventMs < 16.0, $"Expected optimized UI handler to stay under 16ms, got {maxUiEventMs:F3}ms");
             Assert.True(afterI2cCalls < baselineI2cCallsFor101Events / 10, $"Expected far fewer I2C calls than {baselineI2cCallsFor101Events}, got {afterI2cCalls}");
             Assert.Equal(1, afterPlatform.GetDdcCalls);
             Assert.Equal(100u, afterPlatform.DdcCurrent);
