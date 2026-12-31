@@ -332,14 +332,67 @@ namespace IslandOS.Tests
 
             int smokeIdx = workflow.IndexOf("--smoke-test", StringComparison.Ordinal);
             int verifyIdx = workflow.IndexOf("Verify Installer Lifecycle", StringComparison.Ordinal);
+            int versionedReleaseIdx = workflow.IndexOf("gh release create \"${RELEASE_TAG}\"", StringComparison.Ordinal);
             int releaseIdx = workflow.IndexOf("gh release create latest", StringComparison.Ordinal);
             Assert.True(smokeIdx >= 0, "Workflow must invoke IslandOS.exe --smoke-test.");
             Assert.True(verifyIdx > smokeIdx, "Installer lifecycle verification must run after smoke test.");
+            Assert.True(versionedReleaseIdx > verifyIdx, "Installer lifecycle verification must run before versioned release publication.");
             Assert.True(releaseIdx > verifyIdx, "Installer lifecycle verification must run before gh release create latest.");
             Assert.Contains("unins000.exe", workflow);
             Assert.Contains("/RELAUNCH=1", workflow);
             Assert.Contains("islandos.log", workflow);
             Assert.Contains("launch.log", workflow);
+        }
+
+        [Fact]
+        public void ParseManifest_VersionedImmutableInstallerUrl_Succeeds()
+        {
+            string json = $@"{{
+                ""version"": ""1.0.110"",
+                ""sha256"": ""{SampleSha256}"",
+                ""installerUrl"": ""https://github.com/Oladizz/IslandOS/releases/download/v1.0.110/IslandOS-Setup.exe"",
+                ""commit"": ""deadbeef""
+            }}";
+
+            var manifest = AppUpdatePolicy.ParseManifest(json, out var version, out string error);
+            Assert.NotNull(manifest);
+            Assert.Equal("", error);
+            Assert.Equal(new Version(1, 0, 110, 0), version);
+            Assert.Equal("https://github.com/Oladizz/IslandOS/releases/download/v1.0.110/IslandOS-Setup.exe", manifest.InstallerUrl);
+        }
+
+        [Fact]
+        public void BuildWorkflow_PublishesImmutableVersionedReleasesWithLatestManifestPointer()
+        {
+            string root = GetRepoRoot();
+            string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "build.yml"));
+
+            // Concurrency guard serializes runs without canceling in-flight uploads.
+            Assert.Contains("concurrency:", workflow);
+            Assert.Contains("cancel-in-progress: false", workflow);
+            Assert.DoesNotContain("cancel-in-progress: true", workflow);
+
+            // Never delete the live latest release.
+            Assert.DoesNotContain("gh release delete latest", workflow);
+
+            // Publish an immutable versioned release containing installer, zip, and update.json.
+            Assert.Contains("APP_VERSION=\"1.0.${{ github.run_number }}\"", workflow);
+            Assert.Contains("RELEASE_TAG=\"v${APP_VERSION}\"", workflow);
+            Assert.Contains("https://github.com/Oladizz/IslandOS/releases/download/${RELEASE_TAG}/IslandOS-Setup.exe", workflow);
+            Assert.DoesNotContain("https://github.com/Oladizz/IslandOS/releases/download/latest/IslandOS-Setup.exe", workflow);
+            Assert.Contains("gh release create \"${RELEASE_TAG}\"", workflow);
+            Assert.Contains("\"IslandOS-Installer/IslandOS-Setup.exe\"", workflow);
+            Assert.Contains("\"IslandOS-Windows-App.zip\"", workflow);
+            Assert.Contains("\"update.json\"", workflow);
+
+            // Update latest/update.json pointer only after the versioned release is created.
+            Assert.Contains("gh release view latest", workflow);
+            Assert.Contains("gh release upload latest update.json --clobber", workflow);
+
+            int createVersionedIndex = workflow.IndexOf("gh release create \"${RELEASE_TAG}\"", StringComparison.Ordinal);
+            int updateLatestIndex = workflow.IndexOf("gh release upload latest update.json --clobber", StringComparison.Ordinal);
+            Assert.True(createVersionedIndex >= 0, "Expected versioned release creation command.");
+            Assert.True(updateLatestIndex > createVersionedIndex, "latest/update.json must be updated only after the versioned release succeeds.");
         }
     }
 }
