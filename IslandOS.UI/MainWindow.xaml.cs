@@ -244,7 +244,9 @@ namespace IslandOS.UI
 
         // OS Callback Handles & Subscription State
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
-        private bool _rawInputRegistered = false;
+        private bool _mouseRawInputRegistered = false;
+        private bool _isCapsLockMonitoringActive = false;
+        private bool _capsLockEventSubscribed = false;
         private bool _hardwareMonitorsDisposed = false;
         private EventHandler<object> _batteryStatusChangedHandler;
         private EventHandler<object> _batteryChargeChangedHandler;
@@ -659,24 +661,6 @@ namespace IslandOS.UI
             public IntPtr wParam;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RAWKEYBOARD
-        {
-            public ushort MakeCode;
-            public ushort Flags;
-            public ushort Reserved;
-            public ushort VKey;
-            public uint Message;
-            public uint ExtraInformation;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RAWINPUT_KEYBOARD
-        {
-            public RAWINPUTHEADER Header;
-            public RAWKEYBOARD Keyboard;
-        }
-
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool RegisterRawInputDevices(
@@ -693,14 +677,6 @@ namespace IslandOS.UI
             ref uint pcbSize,
             uint cbSizeHeader);
 
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern uint GetRawInputData(
-            IntPtr hRawInput,
-            uint uiCommand,
-            ref RAWINPUT_KEYBOARD pData,
-            ref uint pcbSize,
-            uint cbSizeHeader);
-
         private const uint WM_SETTINGCHANGE = 0x001A;
         private const uint WM_DISPLAYCHANGE = 0x007E;
         private const uint WM_NCHITTEST = 0x0084;
@@ -713,10 +689,8 @@ namespace IslandOS.UI
         private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
         private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
-        private const uint RID_INPUT = 0x10000003;
         private const uint RID_HEADER = 0x10000005;
         private const uint RIM_TYPEMOUSE = 0;
-        private const uint RIM_TYPEKEYBOARD = 1;
         private const uint RIDEV_REMOVE = 0x00000001;
         private const uint RIDEV_INPUTSINK = 0x00000100;
         private const ushort VK_CAPITAL = 0x14;
@@ -1665,9 +1639,9 @@ namespace IslandOS.UI
                 _subclassProc = new SubclassProc(WindowProc);
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
 
-                // Event-driven OS callbacks for display brightness & Caps Lock raw input
+                // Event-driven OS callbacks for display brightness & boundary click-through mouse routing
                 _brightnessNotifyHandle = BrightnessController.RegisterBrightnessNotification(_hwnd);
-                RegisterCapsLockRawInput();
+                RegisterMouseClickThroughRawInput();
 
                 // Hover/click-outside hit-testing timer only runs while expanded (saves CPU when idle)
                 _instance = this;
@@ -1679,20 +1653,13 @@ namespace IslandOS.UI
             }
         }
 
-        private void RegisterCapsLockRawInput()
+        private void RegisterMouseClickThroughRawInput()
         {
-            if (_hwnd == IntPtr.Zero || _rawInputRegistered) return;
+            if (_hwnd == IntPtr.Zero || _mouseRawInputRegistered) return;
             try
             {
                 var rid = new RAWINPUTDEVICE[]
                 {
-                    new RAWINPUTDEVICE
-                    {
-                        usUsagePage = 0x01, // HID_USAGE_PAGE_GENERIC
-                        usUsage = 0x06,     // HID_USAGE_GENERIC_KEYBOARD
-                        dwFlags = RIDEV_INPUTSINK,
-                        hwndTarget = _hwnd
-                    },
                     new RAWINPUTDEVICE
                     {
                         usUsagePage = 0x01, // HID_USAGE_PAGE_GENERIC
@@ -1701,26 +1668,19 @@ namespace IslandOS.UI
                         hwndTarget = _hwnd
                     }
                 };
-                _rawInputRegistered = RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                _mouseRawInputRegistered = RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
             }
             catch { }
         }
 
-        private void UnregisterCapsLockRawInput()
+        private void UnregisterMouseClickThroughRawInput()
         {
-            if (!_rawInputRegistered) return;
-            _rawInputRegistered = false;
+            if (!_mouseRawInputRegistered) return;
+            _mouseRawInputRegistered = false;
             try
             {
                 var rid = new RAWINPUTDEVICE[]
                 {
-                    new RAWINPUTDEVICE
-                    {
-                        usUsagePage = 0x01,
-                        usUsage = 0x06,
-                        dwFlags = RIDEV_REMOVE,
-                        hwndTarget = IntPtr.Zero
-                    },
                     new RAWINPUTDEVICE
                     {
                         usUsagePage = 0x01,
@@ -1822,22 +1782,9 @@ namespace IslandOS.UI
                         var header = default(RAWINPUTHEADER);
                         uint headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
                         uint headerRead = GetRawInputData(lParam, RID_HEADER, ref header, ref headerSize, headerSize);
-                        if (headerRead != uint.MaxValue)
+                        if (headerRead != uint.MaxValue && header.dwType == RIM_TYPEMOUSE)
                         {
-                            if (header.dwType == RIM_TYPEMOUSE)
-                            {
-                                UpdateCanvasClickThroughForCursor();
-                            }
-                            else if (header.dwType == RIM_TYPEKEYBOARD)
-                            {
-                                var raw = default(RAWINPUT_KEYBOARD);
-                                uint size = (uint)Marshal.SizeOf<RAWINPUT_KEYBOARD>();
-                                uint read = GetRawInputData(lParam, RID_INPUT, ref raw, ref size, headerSize);
-                                if (read != uint.MaxValue && raw.Keyboard.VKey == VK_CAPITAL)
-                                {
-                                    DispatcherQueue.TryEnqueue(HandleCapsLockRawInput);
-                                }
-                            }
+                            UpdateCanvasClickThroughForCursor();
                         }
                     }
                     catch (Exception ex)
@@ -4455,6 +4402,7 @@ namespace IslandOS.UI
             if (!_isUiInitialized || _isLoadingSettings) return;
             _showSystemHuds = SystemHudsToggle.IsOn;
             SaveSettings();
+            SyncActiveTimers();
         }
 
         private void IdleMetricsToggle_Toggled(object sender, RoutedEventArgs e)
@@ -4633,8 +4581,14 @@ namespace IslandOS.UI
         {
             try
             {
+                if (!_capsLockEventSubscribed)
+                {
+                    CapsLockMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
+                    _capsLockEventSubscribed = true;
+                }
                 _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
                 _capsLockInitialized = true;
+                SyncCapsLockMonitoring();
                 var initialRam = _metricsCollector.CollectRamOnly();
                 ApplyRamOnlySnapshot(initialRam, allowAlerts: false);
             }
@@ -4738,6 +4692,12 @@ namespace IslandOS.UI
             {
                 ShowOsdHud("Brightness", brightnessPercent, false);
             }
+        }
+
+        private void OnCapsLockKeyEvent()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(HandleCapsLockRawInput);
         }
 
         private void HandleCapsLockRawInput()
@@ -5291,6 +5251,38 @@ namespace IslandOS.UI
             }
 
             SyncVoiceAndTopLineTimers();
+            SyncCapsLockMonitoring();
+        }
+
+        private void SyncCapsLockMonitoring()
+        {
+            if (_hardwareMonitorsDisposed) return;
+
+            bool shouldMonitor = IdleTimerPolicy.ShouldMonitorCapsLock(_showSystemHuds, _isHidden, _isExpanded);
+            if (shouldMonitor)
+            {
+                if (!_isCapsLockMonitoringActive)
+                {
+                    if (!_capsLockEventSubscribed)
+                    {
+                        CapsLockMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
+                        _capsLockEventSubscribed = true;
+                    }
+                    try
+                    {
+                        _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                        _capsLockInitialized = true;
+                    }
+                    catch { }
+                    _isCapsLockMonitoringActive = true;
+                    CapsLockMonitor.StartMonitoring();
+                }
+            }
+            else if (_isCapsLockMonitoringActive)
+            {
+                _isCapsLockMonitoringActive = false;
+                CapsLockMonitor.StopMonitoring();
+            }
         }
 
         private void ScheduleNextMinuteClockTick()
@@ -5524,7 +5516,19 @@ namespace IslandOS.UI
             }
             catch { }
 
-            UnregisterCapsLockRawInput();
+            try
+            {
+                if (_capsLockEventSubscribed)
+                {
+                    CapsLockMonitor.CapsLockKeyEvent -= OnCapsLockKeyEvent;
+                    _capsLockEventSubscribed = false;
+                }
+                _isCapsLockMonitoringActive = false;
+                CapsLockMonitor.StopMonitoring();
+            }
+            catch { }
+
+            UnregisterMouseClickThroughRawInput();
 
             try
             {
@@ -12780,6 +12784,7 @@ namespace IslandOS.UI
                                 _showSystemHuds = on;
                                 if (SystemHudsToggle != null) SystemHudsToggle.IsOn = on;
                                 SaveSettings();
+                                SyncActiveTimers();
                                 reply = on ? "System HUDs ON." : "System HUDs OFF.";
                                 break;
                             case "idle_metrics":
