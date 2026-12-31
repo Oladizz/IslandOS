@@ -207,6 +207,104 @@ namespace IslandOS.Tests
         }
 
         [Theory]
+        [InlineData(@"C:\Users\TestUser\Downloads\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Downloads\extract\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Downloads\nested\deep\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Desktop\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Desktop\MyFolder\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Documents\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Documents\Projects\Tool\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Temp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Temp\staging\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Roaming\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\LocalLow\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\extract\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\a\b\c\app.exe")]
+        [InlineData(@"C:\Temp\app.exe")]
+        [InlineData(@"C:\Temp\extract\app.exe")]
+        [InlineData(@"C:\Tmp\nested\app.exe")]
+        [InlineData(@"C:\Downloads\extract\app.exe")]
+        [InlineData(@"C:\Desktop\extract\app.exe")]
+        [InlineData(@"D:\Temp\extract\app.exe")]
+        public void ExpandExecutableBundle_UnsafeSubdirectoriesDoNotExpandSiblings(string primary)
+        {
+            bool enumeratorCalled = false;
+            string dir = primary.Substring(0, primary.LastIndexOf('\\'));
+            string[] mockSiblings =
+            {
+                primary,
+                $@"{dir}\unrelated_sibling.exe",
+                $@"{dir}\helper.exe"
+            };
+
+            List<string> bundle = DataGuardAppResolver.ExpandExecutableBundle(
+                primary,
+                checkFileSystem: false,
+                enumerateExeFiles: _ =>
+                {
+                    enumeratorCalled = true;
+                    return mockSiblings;
+                });
+
+            Assert.Single(bundle);
+            Assert.Equal(primary, bundle[0]);
+            Assert.False(enumeratorCalled);
+        }
+
+        [Theory]
+        [InlineData(@"C:\Users\TestUser\Downloads\extract")]
+        [InlineData(@"C:\Users\TestUser\Desktop\extract")]
+        [InlineData(@"C:\Users\TestUser\Documents\extract")]
+        [InlineData(@"C:\Users\TestUser\Temp\extract")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\extract")]
+        [InlineData(@"C:\Temp\extract")]
+        public void CollectAllowedExecutablePaths_ExcludesSiblingsInUnsafeSubdirectories(string dir)
+        {
+            string primary = dir + @"\app.exe";
+            string sibling = dir + @"\unrelated_sibling.exe";
+            var saved = new[] { new DataGuardSavedApp { ExecutablePath = primary, IsAllowed = true } };
+
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(
+                saved,
+                Array.Empty<RunningAppProcessInfo>(),
+                _ => new[] { primary, sibling });
+
+            List<string> allowed = DataGuardAppResolver.CollectAllowedExecutablePaths(entries);
+
+            Assert.Single(allowed);
+            Assert.Equal(primary, allowed[0]);
+            Assert.DoesNotContain(allowed, p => p.EndsWith("unrelated_sibling.exe", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Theory]
+        [InlineData(@"C:\Program Files\MyApp\app.exe")]
+        [InlineData(@"C:\Program Files (x86)\MyApp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\MyApp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Roaming\MyApp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\DownloadsBackup\app.exe")]
+        [InlineData(@"C:\Users\TestUser\DesktopApps\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\TemporaryApp\app.exe")]
+        [InlineData(@"C:\TempApp\app.exe")]
+        [InlineData(@"D:\Apps\MyApp\app.exe")]
+        public void ExpandExecutableBundle_SafeInstallAndNonMatchingPrefixDirectoriesStillExpandCompanions(string primary)
+        {
+            string dir = primary.Substring(0, primary.LastIndexOf('\\'));
+            string helper = $@"{dir}\companion_helper.exe";
+
+            List<string> bundle = DataGuardAppResolver.ExpandExecutableBundle(
+                primary,
+                checkFileSystem: false,
+                enumerateExeFiles: _ => new[] { primary, helper });
+
+            Assert.Equal(2, bundle.Count);
+            Assert.Contains(primary, bundle);
+            Assert.Contains(helper, bundle);
+        }
+
+        [Theory]
         [InlineData(@"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome")]
         [InlineData(@"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge")]
         [InlineData(@"C:\Program Files\Mozilla Firefox\firefox.exe", "Mozilla Firefox")]
