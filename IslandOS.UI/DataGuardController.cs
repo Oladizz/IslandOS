@@ -41,11 +41,17 @@ namespace IslandOS.UI
 
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private readonly object _stateLock = new object();
+        private readonly DataGuardSyncCoalescer<DataGuardSyncSnapshot> _syncCoalescer;
 
         private DataGuardStatus _status = new DataGuardStatus();
         private Process _helperProcess;
         private NamedPipeClientStream _pipeClient;
         private int _disposed;
+
+        public DataGuardController()
+        {
+            _syncCoalescer = new DataGuardSyncCoalescer<DataGuardSyncSnapshot>(_stateLock);
+        }
 
         public event Action<DataGuardStatus> StatusChanged;
 
@@ -335,51 +341,63 @@ namespace IslandOS.UI
                 return;
             }
 
-            await _gate.WaitAsync().ConfigureAwait(false);
+            DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
+
             try
             {
-                if (Volatile.Read(ref _disposed) != 0)
-                {
-                    return;
-                }
-
-                if (!IsHelperConnectedLocked())
-                {
-                    bool wasEnabled;
-                    lock (_stateLock)
-                    {
-                        wasEnabled = _status.IsEnabled || _status.IsHelperRunning;
-                    }
-
-                    CleanupConnectionLocked(killHelper: true);
-                    if (wasEnabled)
-                    {
-                        SetStatus(
-                            false,
-                            false,
-                            false,
-                            0,
-                            0,
-                            "Off \u2014 Data Guard helper stopped. All apps can use data.",
-                            "Helper connection closed.");
-                    }
-
-                    return;
-                }
-
-                await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
+                await _syncCoalescer
+                    .EnqueueAndDrainAsync(snapshot, ExecuteCoalescedSyncLockedAsync, _gate)
+                    .ConfigureAwait(false);
             }
-            finally
+            catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
             {
-                _gate.Release();
+                // Ignore race with Dispose() closing _gate during shutdown.
             }
+        }
+
+        private async Task<bool> ExecuteCoalescedSyncLockedAsync(DataGuardSyncSnapshot snapshot)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            if (!IsHelperConnectedLocked())
+            {
+                bool wasEnabled;
+                lock (_stateLock)
+                {
+                    wasEnabled = _status.IsEnabled || _status.IsHelperRunning;
+                }
+
+                CleanupConnectionLocked(killHelper: true);
+                if (wasEnabled)
+                {
+                    SetStatus(
+                        false,
+                        false,
+                        false,
+                        0,
+                        0,
+                        "Off \u2014 Data Guard helper stopped. All apps can use data.",
+                        "Helper connection closed.");
+                }
+
+                return false;
+            }
+
+            await SendSyncLockedAsync(snapshot).ConfigureAwait(false);
+            return Volatile.Read(ref _disposed) == 0 && IsHelperConnectedLocked();
         }
 
         public async Task DisableAsync()
         {
+            _syncCoalescer.ClearPending();
+
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
+                _syncCoalescer.ClearPending();
                 await StopLockedAsync().ConfigureAwait(false);
             }
             finally
@@ -395,10 +413,13 @@ namespace IslandOS.UI
                 return;
             }
 
+            _syncCoalescer.ClearPending();
+
             bool acquired = false;
             try
             {
                 acquired = _gate.Wait(StopTimeout);
+                _syncCoalescer.ClearPending();
                 StopHelperSynchronously();
             }
             catch
@@ -414,7 +435,23 @@ namespace IslandOS.UI
             }
         }
 
-        private async Task<bool> SendSyncLockedAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials)
+        internal static DataGuardSyncSnapshot CreateSyncSnapshot(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials)
+        {
+            List<DataGuardAppEntry> entryList = apps != null
+                ? new List<DataGuardAppEntry>(apps)
+                : new List<DataGuardAppEntry>();
+
+            int allowedAppCount = CountAllowedApps(entryList);
+            List<string> allowedPaths = DataGuardAppResolver.CollectAllowedExecutablePaths(entryList);
+            return new DataGuardSyncSnapshot(allowedAppCount, allowedPaths, allowEssentials);
+        }
+
+        private Task<bool> SendSyncLockedAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials)
+        {
+            return SendSyncLockedAsync(CreateSyncSnapshot(apps, allowEssentials));
+        }
+
+        private async Task<bool> SendSyncLockedAsync(DataGuardSyncSnapshot snapshot)
         {
             NamedPipeClientStream pipe;
             lock (_stateLock)
@@ -436,18 +473,13 @@ namespace IslandOS.UI
                 return false;
             }
 
-            List<DataGuardAppEntry> entryList = apps != null
-                ? new List<DataGuardAppEntry>(apps)
-                : new List<DataGuardAppEntry>();
-
-            int allowedAppCount = CountAllowedApps(entryList);
-            List<string> allowedPaths = DataGuardAppResolver.CollectAllowedExecutablePaths(entryList);
+            int allowedAppCount = snapshot.AllowedAppCount;
 
             DataGuardCommand command = new DataGuardCommand
             {
                 Command = "sync",
-                AllowedExecutablePaths = allowedPaths,
-                AllowEssentials = allowEssentials
+                AllowedExecutablePaths = snapshot.AllowedExecutablePaths,
+                AllowEssentials = snapshot.AllowEssentials
             };
 
             try
@@ -783,6 +815,11 @@ namespace IslandOS.UI
 
         private static string GetCurrentUserSid()
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                return "";
+            }
+
             using WindowsIdentity identity = WindowsIdentity.GetCurrent();
             return identity.User?.Value ?? "";
         }
@@ -943,5 +980,177 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
+    }
+
+    internal sealed class DataGuardSyncSnapshot
+    {
+        public DataGuardSyncSnapshot(int allowedAppCount, List<string> allowedExecutablePaths, bool allowEssentials)
+        {
+            AllowedAppCount = allowedAppCount;
+            AllowedExecutablePaths = allowedExecutablePaths ?? new List<string>();
+            AllowEssentials = allowEssentials;
+        }
+
+        public int AllowedAppCount { get; }
+        public List<string> AllowedExecutablePaths { get; }
+        public bool AllowEssentials { get; }
+    }
+
+    internal sealed class DataGuardSyncCoalescer<TSnapshot>
+    {
+        private readonly object _lock;
+        private bool _isRunning;
+        private bool _hasPending;
+        private TSnapshot _pending;
+        private TaskCompletionSource<bool> _activeCompletion;
+
+        public DataGuardSyncCoalescer(object syncLock = null)
+        {
+            _lock = syncLock ?? new object();
+        }
+
+        public bool HasPending
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _hasPending;
+                }
+            }
+        }
+
+        public void ClearPending()
+        {
+            lock (_lock)
+            {
+                _hasPending = false;
+                _pending = default;
+            }
+        }
+
+        public Task EnqueueAndDrainAsync(
+            TSnapshot snapshot,
+            Func<TSnapshot, Task<bool>> executeSnapshotAsync,
+            SemaphoreSlim gate = null)
+        {
+            ArgumentNullException.ThrowIfNull(executeSnapshotAsync);
+
+            TaskCompletionSource<bool> ownedCompletion = null;
+            Task existingTask = null;
+
+            lock (_lock)
+            {
+                _pending = snapshot;
+                _hasPending = true;
+
+                if (_isRunning)
+                {
+                    existingTask = _activeCompletion.Task;
+                }
+                else
+                {
+                    _isRunning = true;
+                    _activeCompletion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    ownedCompletion = _activeCompletion;
+                }
+            }
+
+            if (existingTask != null)
+            {
+                return existingTask;
+            }
+
+            return DrainOwnedAsync(ownedCompletion, executeSnapshotAsync, gate);
+        }
+
+        private async Task DrainOwnedAsync(
+            TaskCompletionSource<bool> completion,
+            Func<TSnapshot, Task<bool>> executeSnapshotAsync,
+            SemaphoreSlim gate)
+        {
+            Exception failure = null;
+            bool gateAcquired = false;
+
+            try
+            {
+                if (gate != null)
+                {
+                    await gate.WaitAsync().ConfigureAwait(false);
+                    gateAcquired = true;
+                }
+
+                while (true)
+                {
+                    TSnapshot next;
+                    lock (_lock)
+                    {
+                        if (!_hasPending)
+                        {
+                            _isRunning = false;
+                            if (ReferenceEquals(_activeCompletion, completion))
+                            {
+                                _activeCompletion = null;
+                            }
+
+                            return;
+                        }
+
+                        next = _pending;
+                        _hasPending = false;
+                        _pending = default;
+                    }
+
+                    bool shouldContinue = await executeSnapshotAsync(next).ConfigureAwait(false);
+                    if (!shouldContinue)
+                    {
+                        lock (_lock)
+                        {
+                            _hasPending = false;
+                            _pending = default;
+                            _isRunning = false;
+                            if (ReferenceEquals(_activeCompletion, completion))
+                            {
+                                _activeCompletion = null;
+                            }
+                        }
+
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                lock (_lock)
+                {
+                    _hasPending = false;
+                    _pending = default;
+                    _isRunning = false;
+                    if (ReferenceEquals(_activeCompletion, completion))
+                    {
+                        _activeCompletion = null;
+                    }
+                }
+
+                throw;
+            }
+            finally
+            {
+                if (gateAcquired)
+                {
+                    gate.Release();
+                }
+
+                if (failure != null)
+                {
+                    completion.TrySetException(failure);
+                }
+                else
+                {
+                    completion.TrySetResult(true);
+                }
+            }
+        }
     }
 }

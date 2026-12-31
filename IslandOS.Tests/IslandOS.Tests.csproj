@@ -15,9 +15,11 @@
     <Compile Include="..\IslandOS.UI\ClipboardSecurityHelper.cs" Link="ClipboardSecurityHelper.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedShellStyleModels.cs" Link="CollapsedShellStyleModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
+    <Compile Include="..\IslandOS.UI\DataGuardController.cs" Link="DataGuardController.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardStore.cs" Link="DataGuardStore.cs" />
+    <Compile Include="..\IslandOS.UI\DataGuardWfpEngine.cs" Link="DataGuardWfpEngine.cs" />
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
