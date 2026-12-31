@@ -41,6 +41,7 @@ namespace IslandOS.UI
 
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private readonly object _stateLock = new object();
+        private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly DataGuardSyncCoalescer<DataGuardSyncSnapshot> _syncCoalescer;
 
         private DataGuardStatus _status = new DataGuardStatus();
@@ -92,8 +93,56 @@ namespace IslandOS.UI
             return description;
         }
 
+        private static List<DataGuardSavedApp> SnapshotSavedApps(IEnumerable<DataGuardSavedApp> savedApps)
+        {
+            if (savedApps == null)
+            {
+                return null;
+            }
+
+            List<DataGuardSavedApp> snapshot = new List<DataGuardSavedApp>();
+            foreach (DataGuardSavedApp saved in savedApps)
+            {
+                if (saved == null)
+                {
+                    continue;
+                }
+
+                snapshot.Add(new DataGuardSavedApp
+                {
+                    DisplayName = saved.DisplayName,
+                    ExecutablePath = saved.ExecutablePath,
+                    IsAllowed = saved.IsAllowed,
+                    IsUserAdded = saved.IsUserAdded
+                });
+            }
+
+            return snapshot;
+        }
+
         public List<DataGuardAppEntry> RefreshApps(IEnumerable<DataGuardSavedApp> savedApps)
         {
+            return RefreshAppsCore(savedApps, CancellationToken.None);
+        }
+
+        public Task<List<DataGuardAppEntry>> RefreshAppsAsync(
+            IEnumerable<DataGuardSavedApp> savedApps,
+            CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled<List<DataGuardAppEntry>>(cancellationToken);
+            }
+
+            List<DataGuardSavedApp> savedSnapshot = SnapshotSavedApps(savedApps);
+            return Task.Run(() => RefreshAppsCore(savedSnapshot, cancellationToken), cancellationToken);
+        }
+
+        private static List<DataGuardAppEntry> RefreshAppsCore(
+            IEnumerable<DataGuardSavedApp> savedApps,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             List<RunningAppProcessInfo> runningProcesses = new List<RunningAppProcessInfo>();
 
             if (OperatingSystem.IsWindows())
@@ -108,53 +157,90 @@ namespace IslandOS.UI
                     processes = Array.Empty<Process>();
                 }
 
-                for (int i = 0; i < processes.Length; i++)
+                char[] pathBuffer = new char[InitialPathBufferChars];
+                HashSet<string> seenExecutableKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                try
                 {
-                    Process proc = processes[i];
-                    try
+                    for (int i = 0; i < processes.Length; i++)
                     {
-                        int pid = proc.Id;
-                        if (pid <= 4)
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        Process proc = processes[i];
+                        if (proc == null)
                         {
                             continue;
                         }
 
-                        string exePath = TryGetProcessImagePath(pid);
-                        if (string.IsNullOrWhiteSpace(exePath))
-                        {
-                            continue;
-                        }
-
-                        string description = GetCachedFileDescription(exePath);
-
-                        string procName = "";
                         try
                         {
-                            procName = proc.ProcessName ?? "";
+                            int pid = proc.Id;
+                            if (pid <= 4)
+                            {
+                                continue;
+                            }
+
+                            string exePath = TryGetProcessImagePath(pid, pathBuffer);
+                            if (string.IsNullOrWhiteSpace(exePath))
+                            {
+                                continue;
+                            }
+
+                            string procName = "";
+                            try
+                            {
+                                procName = proc.ProcessName ?? "";
+                            }
+                            catch
+                            {
+                            }
+
+                            if (DataGuardAppResolver.IsSystemNoiseProcess(procName, exePath))
+                            {
+                                continue;
+                            }
+
+                            string pathKey = DataGuardAppResolver.NormalizePathKey(exePath);
+                            if (string.IsNullOrEmpty(pathKey) || !seenExecutableKeys.Add(pathKey))
+                            {
+                                continue;
+                            }
+
+                            string description = GetCachedFileDescription(exePath);
+
+                            runningProcesses.Add(new RunningAppProcessInfo
+                            {
+                                ProcessId = pid,
+                                ProcessName = procName,
+                                ExecutablePath = exePath,
+                                FileDescription = description
+                            });
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch
                         {
+                            // Skip exited or protected processes cleanly.
                         }
-
-                        runningProcesses.Add(new RunningAppProcessInfo
+                        finally
                         {
-                            ProcessId = pid,
-                            ProcessName = procName,
-                            ExecutablePath = exePath,
-                            FileDescription = description
-                        });
+                            proc.Dispose();
+                            processes[i] = null;
+                        }
                     }
-                    catch
+                }
+                finally
+                {
+                    for (int i = 0; i < processes.Length; i++)
                     {
-                        // Skip exited or protected processes cleanly.
-                    }
-                    finally
-                    {
-                        proc.Dispose();
+                        processes[i]?.Dispose();
                     }
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return DataGuardAppResolver.BuildAppList(savedApps, runningProcesses);
         }
 
@@ -171,7 +257,17 @@ namespace IslandOS.UI
                 return false;
             }
 
-            await _gate.WaitAsync().ConfigureAwait(false);
+            bool gateAcquired = false;
+            try
+            {
+                await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                gateAcquired = true;
+            }
+            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
             try
             {
                 if (Volatile.Read(ref _disposed) != 0)
@@ -240,17 +336,32 @@ namespace IslandOS.UI
                     return false;
                 }
 
+                bool disposedDuringStart = false;
                 lock (_stateLock)
                 {
-                    _helperProcess = helperProcess;
-                    _pipeClient = null;
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        disposedDuringStart = true;
+                    }
+                    else
+                    {
+                        _helperProcess = helperProcess;
+                        _pipeClient = null;
+                    }
+                }
+
+                if (disposedDuringStart)
+                {
+                    TerminateHelperInBackground(helperProcess);
+                    return false;
                 }
 
                 EventHandler exitHandler = null;
                 NamedPipeClientStream pipeClient = null;
                 try
                 {
-                    using CancellationTokenSource connectCts = new CancellationTokenSource(PipeConnectTimeout);
+                    using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                    connectCts.CancelAfter(PipeConnectTimeout);
                     exitHandler = (_, _) =>
                     {
                         try
@@ -282,6 +393,12 @@ namespace IslandOS.UI
                 catch (Exception ex)
                 {
                     pipeClient?.Dispose();
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        CleanupConnectionNonBlocking();
+                        return false;
+                    }
+
                     CleanupConnectionLocked(killHelper: true);
                     string error = ex is OperationCanceledException
                         ? "Timed out waiting for Data Guard helper to connect."
@@ -303,15 +420,36 @@ namespace IslandOS.UI
                     }
                 }
 
+                bool disposedDuringConnect = false;
                 lock (_stateLock)
                 {
-                    _pipeClient = pipeClient;
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        disposedDuringConnect = true;
+                    }
+                    else
+                    {
+                        _pipeClient = pipeClient;
+                    }
+                }
+
+                if (disposedDuringConnect)
+                {
+                    pipeClient?.Dispose();
+                    CleanupConnectionNonBlocking();
+                    return false;
                 }
 
                 SetStatus(false, true, true, 0, 0, "Applying Data Guard rules...", "");
                 bool synced = await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
                 if (!synced)
                 {
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        CleanupConnectionNonBlocking();
+                        return false;
+                    }
+
                     CleanupConnectionLocked(killHelper: true);
                     DataGuardStatus failedStatus = CurrentStatus;
                     if (failedStatus.IsEnabled || failedStatus.IsHelperRunning || failedStatus.IsBusy)
@@ -330,7 +468,10 @@ namespace IslandOS.UI
             }
             finally
             {
-                _gate.Release();
+                if (gateAcquired)
+                {
+                    _gate.Release();
+                }
             }
         }
 
@@ -394,15 +535,38 @@ namespace IslandOS.UI
         {
             _syncCoalescer.ClearPending();
 
-            await _gate.WaitAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            bool gateAcquired = false;
             try
             {
+                await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                gateAcquired = true;
+            }
+            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
                 _syncCoalescer.ClearPending();
                 await StopLockedAsync().ConfigureAwait(false);
             }
             finally
             {
-                _gate.Release();
+                if (gateAcquired)
+                {
+                    _gate.Release();
+                }
             }
         }
 
@@ -415,22 +579,42 @@ namespace IslandOS.UI
 
             _syncCoalescer.ClearPending();
 
+            try
+            {
+                _disposeCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            CleanupConnectionNonBlocking();
+
             bool acquired = false;
             try
             {
-                acquired = _gate.Wait(StopTimeout);
-                _syncCoalescer.ClearPending();
-                StopHelperSynchronously();
+                acquired = _gate.Wait(0);
+                if (acquired)
+                {
+                    _syncCoalescer.ClearPending();
+                }
             }
-            catch
+            catch (ObjectDisposedException)
             {
             }
             finally
             {
                 if (acquired)
                 {
-                    _gate.Release();
+                    try
+                    {
+                        _gate.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+
                     _gate.Dispose();
+                    _disposeCts.Dispose();
                 }
             }
         }
@@ -484,7 +668,8 @@ namespace IslandOS.UI
 
             try
             {
-                using CancellationTokenSource cts = new CancellationTokenSource(CommandTimeout);
+                using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                cts.CancelAfter(CommandTimeout);
                 await DataGuardPipeProtocol.WriteMessageAsync(pipe, command, cts.Token).ConfigureAwait(false);
                 DataGuardResponse response = await DataGuardPipeProtocol
                     .ReadMessageAsync<DataGuardResponse>(pipe, cts.Token)
@@ -526,6 +711,12 @@ namespace IslandOS.UI
                 ex is ObjectDisposedException ||
                 ex is InvalidDataException)
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    CleanupConnectionNonBlocking();
+                    return false;
+                }
+
                 CleanupConnectionLocked(killHelper: true);
                 SetStatus(
                     false,
@@ -541,11 +732,9 @@ namespace IslandOS.UI
 
         private async Task StopLockedAsync()
         {
-            Process helper;
             NamedPipeClientStream pipe;
             lock (_stateLock)
             {
-                helper = _helperProcess;
                 pipe = _pipeClient;
             }
 
@@ -553,7 +742,8 @@ namespace IslandOS.UI
             {
                 try
                 {
-                    using CancellationTokenSource cts = new CancellationTokenSource(StopTimeout);
+                    using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                    cts.CancelAfter(StopTimeout);
                     await DataGuardPipeProtocol
                         .WriteMessageAsync(pipe, new DataGuardCommand { Command = "stop" }, cts.Token)
                         .ConfigureAwait(false);
@@ -569,26 +759,43 @@ namespace IslandOS.UI
 
             DisposePipeOnly();
 
+            Process helper;
+            lock (_stateLock)
+            {
+                helper = _helperProcess;
+                _helperProcess = null;
+            }
+
             if (helper != null)
             {
                 try
                 {
                     if (!helper.HasExited)
                     {
-                        using CancellationTokenSource waitCts = new CancellationTokenSource(StopTimeout);
+                        using CancellationTokenSource waitCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                        waitCts.CancelAfter(StopTimeout);
                         try
                         {
                             await helper.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException)
                         {
-                            try
+                            if (Volatile.Read(ref _disposed) != 0)
                             {
-                                helper.Kill(entireProcessTree: false);
-                                helper.WaitForExit(1000);
+                                Process backgroundHelper = helper;
+                                helper = null;
+                                TerminateHelperInBackground(backgroundHelper);
                             }
-                            catch
+                            else
                             {
+                                try
+                                {
+                                    helper.Kill(entireProcessTree: false);
+                                    helper.WaitForExit(1000);
+                                }
+                                catch
+                                {
+                                }
                             }
                         }
                     }
@@ -598,56 +805,63 @@ namespace IslandOS.UI
                 }
                 finally
                 {
-                    lock (_stateLock)
-                    {
-                        if (ReferenceEquals(_helperProcess, helper))
-                        {
-                            _helperProcess = null;
-                        }
-                    }
-
-                    helper.Dispose();
+                    helper?.Dispose();
                 }
             }
 
             SetStatus(false, false, false, 0, 0, "Off \u2014 all apps can use data.", "");
         }
 
-        private void StopHelperSynchronously()
+        private void CleanupConnectionNonBlocking()
         {
             Process helper;
-            NamedPipeClientStream pipe;
             lock (_stateLock)
             {
                 helper = _helperProcess;
-                pipe = _pipeClient;
-            }
-
-            if (pipe != null && pipe.IsConnected)
-            {
-                try
-                {
-                    using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                    DataGuardPipeProtocol
-                        .WriteMessageAsync(pipe, new DataGuardCommand { Command = "stop" }, cts.Token)
-                        .GetAwaiter()
-                        .GetResult();
-                }
-                catch
-                {
-                }
+                _helperProcess = null;
             }
 
             DisposePipeOnly();
 
             if (helper != null)
             {
+                TerminateHelperInBackground(helper);
+            }
+        }
+
+        private static void TerminateHelperInBackground(Process helper)
+        {
+            if (helper == null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
                 try
                 {
-                    if (!helper.HasExited && !helper.WaitForExit(1000))
+                    if (!helper.HasExited)
                     {
-                        helper.Kill(entireProcessTree: false);
-                        helper.WaitForExit(1000);
+                        using CancellationTokenSource waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                        try
+                        {
+                            await helper.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            if (!helper.HasExited)
+                            {
+                                helper.Kill(entireProcessTree: false);
+                                using CancellationTokenSource killCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                                try
+                                {
+                                    await helper.WaitForExitAsync(killCts.Token).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                }
+                            }
+                        }
                     }
                 }
                 catch
@@ -655,17 +869,15 @@ namespace IslandOS.UI
                 }
                 finally
                 {
-                    lock (_stateLock)
+                    try
                     {
-                        if (ReferenceEquals(_helperProcess, helper))
-                        {
-                            _helperProcess = null;
-                        }
+                        helper.Dispose();
                     }
-
-                    helper.Dispose();
+                    catch
+                    {
+                    }
                 }
-            }
+            });
         }
 
         private bool IsHelperConnectedLocked()
@@ -843,7 +1055,7 @@ namespace IslandOS.UI
             return true;
         }
 
-        private static string TryGetProcessImagePath(int processId)
+        private static string TryGetProcessImagePath(int processId, char[] reusableBuffer = null)
         {
             IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, unchecked((uint)processId));
             if (hProcess == IntPtr.Zero)
@@ -853,7 +1065,9 @@ namespace IslandOS.UI
 
             try
             {
-                char[] buffer = new char[InitialPathBufferChars];
+                char[] buffer = (reusableBuffer != null && reusableBuffer.Length >= InitialPathBufferChars)
+                    ? reusableBuffer
+                    : new char[InitialPathBufferChars];
                 uint size = (uint)buffer.Length;
                 if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
                 {

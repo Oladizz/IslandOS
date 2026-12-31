@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\IslandOS.UI\Accessibility\AccessibleStateFormatter.cs" Link="AccessibleStateFormatter.cs" />
     <Compile Include="..\IslandOS.UI\AppUpdateModels.cs" Link="AppUpdateModels.cs" />
     <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
     <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
@@ -24,10 +25,13 @@
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
+    <Compile Include="..\IslandOS.UI\NativeInterop.cs" Link="NativeInterop.cs" />
+    <Compile Include="..\IslandOS.UI\ScreenRecorderController.cs" Link="ScreenRecorderController.cs" />
     <Compile Include="..\IslandOS.UI\ScreenshotPathHelper.cs" Link="ScreenshotPathHelper.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
     <Compile Include="..\IslandOS.UI\VoiceAssistantModels.cs" Link="VoiceAssistantModels.cs" />
+    <Compile Include="..\IslandOS.UI\VoicePersonalization.cs" Link="VoicePersonalization.cs" />
     <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />
   </ItemGroup>
 

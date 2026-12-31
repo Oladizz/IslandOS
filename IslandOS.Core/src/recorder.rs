@@ -3,7 +3,7 @@ use std::ffi::{c_char, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -16,9 +16,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVE_FORMAT_PCM,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+    WAVE_FORMAT_PCM,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC,
@@ -47,13 +48,17 @@ use crate::ffi::{
 };
 use crate::recorder_dsp::{
     convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
-    AudioDenoiser, MicSampleFormat, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
+    select_capture_action, AudioDenoiser, MicSampleFormat, RecordingClock, WindowCaptureAction,
+    RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 2;
 const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2; // 1 second cap
+const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const WASAPI_RECONNECT_INITIAL_MS: u64 = 100;
+const WASAPI_RECONNECT_MAX_MS: u64 = 2_000;
 
 struct RecorderShared {
     stop_requested: AtomicBool,
@@ -143,95 +148,169 @@ fn spawn_system_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     })
 }
 
+fn sleep_interruptible(shared: &RecorderShared, total: Duration) {
+    let deadline = Instant::now() + total;
+    while !shared.stop_requested.load(Ordering::Acquire) {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let step = (deadline - now).min(Duration::from_millis(25));
+        thread::sleep(step);
+    }
+}
+
+fn is_wasapi_reconnect_error(err: &windows::core::Error) -> bool {
+    err.code() == AUDCLNT_E_DEVICE_INVALIDATED || err.code().is_err()
+}
+
+unsafe fn open_default_system_audio_capture() -> WinResult<(IAudioClient, IAudioCaptureClient)> {
+    let enumerator: IMMDeviceEnumerator =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let device: IMMDevice = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+    let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+
+    let fmt = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: RECORDER_CHANNELS,
+        nSamplesPerSec: RECORDER_SAMPLE_RATE,
+        nAvgBytesPerSec: RECORDER_SAMPLE_RATE * (RECORDER_CHANNELS as u32) * 2,
+        nBlockAlign: RECORDER_CHANNELS * 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+
+    let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+    audio_client.Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        flags,
+        1_000_000, // 100 ms
+        0,
+        &fmt,
+        None,
+    )?;
+
+    let capture_client: IAudioCaptureClient = audio_client.GetService()?;
+    audio_client.Start()?;
+    Ok((audio_client, capture_client))
+}
+
 fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device: IMMDevice = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
-        let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-
-        let fmt = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
-            nChannels: RECORDER_CHANNELS,
-            nSamplesPerSec: RECORDER_SAMPLE_RATE,
-            nAvgBytesPerSec: RECORDER_SAMPLE_RATE * (RECORDER_CHANNELS as u32) * 2,
-            nBlockAlign: RECORDER_CHANNELS * 2,
-            wBitsPerSample: 16,
-            cbSize: 0,
-        };
-
-        let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
-            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-
-        audio_client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            flags,
-            1_000_000, // 100 ms
-            0,
-            &fmt,
-            None,
-        )?;
-
-        let capture_client: IAudioCaptureClient = audio_client.GetService()?;
-        audio_client.Start()?;
+        let mut backoff_ms = WASAPI_RECONNECT_INITIAL_MS;
 
         while !shared.stop_requested.load(Ordering::Acquire) {
-            let mut packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
-            if packet_len == 0 {
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
+            let (audio_client, capture_client) = match open_default_system_audio_capture() {
+                Ok(pair) => pair,
+                Err(_) => {
+                    sleep_interruptible(shared, Duration::from_millis(backoff_ms));
+                    backoff_ms = (backoff_ms * 2).min(WASAPI_RECONNECT_MAX_MS);
+                    continue;
+                }
+            };
 
-            while packet_len > 0 && !shared.stop_requested.load(Ordering::Acquire) {
-                let mut data_ptr: *mut u8 = std::ptr::null_mut();
-                let mut num_frames: u32 = 0;
-                let mut buf_flags: u32 = 0;
+            let mut needs_reconnect = false;
 
-                if capture_client
-                    .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
-                    .is_err()
-                {
-                    break;
+            while !shared.stop_requested.load(Ordering::Acquire) {
+                let mut packet_len = match capture_client.GetNextPacketSize() {
+                    Ok(len) => len,
+                    Err(e) if is_wasapi_reconnect_error(&e) => {
+                        needs_reconnect = true;
+                        break;
+                    }
+                    Err(_) => {
+                        needs_reconnect = true;
+                        break;
+                    }
+                };
+
+                if packet_len == 0 {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
                 }
 
-                let Some(sample_count) = (num_frames as usize).checked_mul(2) else {
-                    let _ = capture_client.ReleaseBuffer(num_frames);
-                    break;
-                };
-                let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
-                    || data_ptr.is_null()
-                    || sample_count == 0;
+                backoff_ms = WASAPI_RECONNECT_INITIAL_MS;
 
-                if !shared.is_paused.load(Ordering::Acquire) {
-                    let mut q = lock_or_recover(&shared.sys_audio_queue);
-                    if silent {
-                        for _ in 0..sample_count {
-                            q.push_back(0);
+                while packet_len > 0 && !shared.stop_requested.load(Ordering::Acquire) {
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut num_frames: u32 = 0;
+                    let mut buf_flags: u32 = 0;
+
+                    if let Err(e) = capture_client.GetBuffer(
+                        &mut data_ptr,
+                        &mut num_frames,
+                        &mut buf_flags,
+                        None,
+                        None,
+                    ) {
+                        if is_wasapi_reconnect_error(&e) {
+                            needs_reconnect = true;
                         }
-                    } else if let Some(byte_len) =
-                        sample_count.checked_mul(std::mem::size_of::<i16>())
-                    {
-                        if let Ok(raw_bytes) =
-                            slice_from_raw_parts_checked(data_ptr as *const u8, byte_len)
+                        break;
+                    }
+
+                    let Some(sample_count) = (num_frames as usize).checked_mul(2) else {
+                        let _ = capture_client.ReleaseBuffer(num_frames);
+                        break;
+                    };
+                    let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
+                        || data_ptr.is_null()
+                        || sample_count == 0;
+
+                    if !shared.is_paused.load(Ordering::Acquire) {
+                        let mut q = lock_or_recover(&shared.sys_audio_queue);
+                        if silent {
+                            for _ in 0..sample_count {
+                                q.push_back(0);
+                            }
+                        } else if let Some(byte_len) =
+                            sample_count.checked_mul(std::mem::size_of::<i16>())
                         {
-                            for chunk in raw_bytes.chunks_exact(2) {
-                                q.push_back(i16::from_le_bytes([chunk[0], chunk[1]]));
+                            if let Ok(raw_bytes) =
+                                slice_from_raw_parts_checked(data_ptr as *const u8, byte_len)
+                            {
+                                for chunk in raw_bytes.chunks_exact(2) {
+                                    q.push_back(i16::from_le_bytes([chunk[0], chunk[1]]));
+                                }
                             }
                         }
+                        if q.len() > MAX_AUDIO_QUEUE_SAMPLES {
+                            let excess = q.len() - MAX_AUDIO_QUEUE_SAMPLES;
+                            q.drain(..excess);
+                        }
                     }
-                    if q.len() > MAX_AUDIO_QUEUE_SAMPLES {
-                        let excess = q.len() - MAX_AUDIO_QUEUE_SAMPLES;
-                        q.drain(..excess);
+
+                    let _ = capture_client.ReleaseBuffer(num_frames);
+
+                    match capture_client.GetNextPacketSize() {
+                        Ok(next_len) => packet_len = next_len,
+                        Err(e) if is_wasapi_reconnect_error(&e) => {
+                            needs_reconnect = true;
+                            break;
+                        }
+                        Err(_) => {
+                            needs_reconnect = true;
+                            break;
+                        }
                     }
                 }
 
-                let _ = capture_client.ReleaseBuffer(num_frames);
-                packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+                if needs_reconnect {
+                    break;
+                }
+            }
+
+            let _ = audio_client.Stop();
+
+            if needs_reconnect && !shared.stop_requested.load(Ordering::Acquire) {
+                sleep_interruptible(shared, Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(WASAPI_RECONNECT_MAX_MS);
             }
         }
 
-        let _ = audio_client.Stop();
         Ok(())
     }
 }
@@ -389,92 +468,153 @@ fn spawn_mic_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
 
 fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
     unsafe {
-        let mic = open_default_mic_capture()?;
-
         let mut denoiser = AudioDenoiser::new();
         let mut scratch_mono = Vec::with_capacity(4096);
         let mut mono_48k = Vec::with_capacity(4096);
         let mut processed = Vec::with_capacity(4096);
+        let mut backoff_ms = WASAPI_RECONNECT_INITIAL_MS;
 
         while !shared.stop_requested.load(Ordering::Acquire) {
-            let mut packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
-            if packet_len == 0 {
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
+            let mic = match open_default_mic_capture() {
+                Ok(opened) => {
+                    denoiser.clear();
+                    opened
+                }
+                Err(_) => {
+                    reset_live_mic_level();
+                    sleep_interruptible(shared, Duration::from_millis(backoff_ms));
+                    backoff_ms = (backoff_ms * 2).min(WASAPI_RECONNECT_MAX_MS);
+                    continue;
+                }
+            };
 
-            while packet_len > 0 && !shared.stop_requested.load(Ordering::Acquire) {
-                let mut data_ptr: *mut u8 = std::ptr::null_mut();
-                let mut num_frames: u32 = 0;
-                let mut buf_flags: u32 = 0;
+            let mut needs_reconnect = false;
 
-                if mic
-                    .capture_client
-                    .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
-                    .is_err()
-                {
+            while !shared.stop_requested.load(Ordering::Acquire) {
+                let mut packet_len = match mic.capture_client.GetNextPacketSize() {
+                    Ok(len) => len,
+                    Err(e) if is_wasapi_reconnect_error(&e) => {
+                        needs_reconnect = true;
+                        break;
+                    }
+                    Err(_) => {
+                        needs_reconnect = true;
+                        break;
+                    }
+                };
+
+                if packet_len == 0 {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+
+                backoff_ms = WASAPI_RECONNECT_INITIAL_MS;
+
+                while packet_len > 0 && !shared.stop_requested.load(Ordering::Acquire) {
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut num_frames: u32 = 0;
+                    let mut buf_flags: u32 = 0;
+
+                    if let Err(e) = mic.capture_client.GetBuffer(
+                        &mut data_ptr,
+                        &mut num_frames,
+                        &mut buf_flags,
+                        None,
+                        None,
+                    ) {
+                        if is_wasapi_reconnect_error(&e) {
+                            needs_reconnect = true;
+                        }
+                        break;
+                    }
+
+                    let frame_count = num_frames as usize;
+                    let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
+                        || data_ptr.is_null()
+                        || frame_count == 0;
+
+                    if !shared.is_paused.load(Ordering::Acquire) {
+                        processed.clear();
+                        let nc_on = shared.noise_cancellation_enabled.load(Ordering::Acquire);
+                        if silent {
+                            let out_48k_frames = (((frame_count as u64)
+                                * (RECORDER_SAMPLE_RATE as u64))
+                                / (mic.sample_rate as u64))
+                                .max(1) as usize;
+                            mono_48k.clear();
+                            mono_48k.resize(out_48k_frames, 0.0);
+                            denoiser.process_chunk(&mono_48k, nc_on, &mut processed);
+                        } else if let Some(byte_len) = frame_count.checked_mul(mic.block_align) {
+                            if let Ok(raw) = slice_from_raw_parts_checked(data_ptr, byte_len) {
+                                convert_and_resample_to_48k_mono(
+                                    raw,
+                                    frame_count,
+                                    mic.channels,
+                                    mic.sample_rate,
+                                    mic.format,
+                                    &mut scratch_mono,
+                                    &mut mono_48k,
+                                );
+                                denoiser.process_chunk(&mono_48k, nc_on, &mut processed);
+                            }
+                        }
+
+                        if !processed.is_empty() {
+                            if shared.mic_enabled.load(Ordering::Acquire) {
+                                update_live_mic_level(&processed);
+                            } else {
+                                reset_live_mic_level();
+                            }
+                            if shared.captions_enabled.load(Ordering::Acquire)
+                                && shared.mic_enabled.load(Ordering::Acquire)
+                            {
+                                crate::tinyasr_bridge::append_recording_caption_audio_48k(
+                                    &processed,
+                                );
+                            }
+                            let mut q = lock_or_recover(&shared.mic_audio_queue);
+                            q.extend(processed.iter().copied());
+                            let max_mono = MAX_AUDIO_QUEUE_SAMPLES / 2;
+                            if q.len() > max_mono {
+                                let excess = q.len() - max_mono;
+                                q.drain(..excess);
+                            }
+                        }
+                    } else {
+                        denoiser.clear();
+                        reset_live_mic_level();
+                    }
+
+                    let _ = mic.capture_client.ReleaseBuffer(num_frames);
+
+                    match mic.capture_client.GetNextPacketSize() {
+                        Ok(next_len) => packet_len = next_len,
+                        Err(e) if is_wasapi_reconnect_error(&e) => {
+                            needs_reconnect = true;
+                            break;
+                        }
+                        Err(_) => {
+                            needs_reconnect = true;
+                            break;
+                        }
+                    }
+                }
+
+                if needs_reconnect {
                     break;
                 }
+            }
 
-                let frame_count = num_frames as usize;
-                let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
-                    || data_ptr.is_null();
+            let _ = mic.audio_client.Stop();
+            denoiser.clear();
+            reset_live_mic_level();
 
-                if !shared.is_paused.load(Ordering::Acquire) {
-                    processed.clear();
-                    let nc_on = shared.noise_cancellation_enabled.load(Ordering::Acquire);
-                    if silent {
-                        let out_48k_frames = (((frame_count as u64) * (RECORDER_SAMPLE_RATE as u64))
-                            / (mic.sample_rate as u64))
-                            .max(1) as usize;
-                        mono_48k.clear();
-                        mono_48k.resize(out_48k_frames, 0.0);
-                        denoiser.process_chunk(&mono_48k, nc_on, &mut processed);
-                    } else if let Some(byte_len) = frame_count.checked_mul(mic.block_align) {
-                        if let Ok(raw) = slice_from_raw_parts_checked(data_ptr, byte_len) {
-                            convert_and_resample_to_48k_mono(
-                                raw,
-                                frame_count,
-                                mic.channels,
-                                mic.sample_rate,
-                                mic.format,
-                                &mut scratch_mono,
-                                &mut mono_48k,
-                            );
-                            denoiser.process_chunk(&mono_48k, nc_on, &mut processed);
-                        }
-                    }
-
-                    if !processed.is_empty() {
-                        if shared.mic_enabled.load(Ordering::Acquire) {
-                            update_live_mic_level(&processed);
-                        } else {
-                            reset_live_mic_level();
-                        }
-                        if shared.captions_enabled.load(Ordering::Acquire)
-                            && shared.mic_enabled.load(Ordering::Acquire)
-                        {
-                            crate::tinyasr_bridge::append_recording_caption_audio_48k(&processed);
-                        }
-                        let mut q = lock_or_recover(&shared.mic_audio_queue);
-                        q.extend(processed.iter().copied());
-                        let max_mono = MAX_AUDIO_QUEUE_SAMPLES / 2;
-                        if q.len() > max_mono {
-                            let excess = q.len() - max_mono;
-                            q.drain(..excess);
-                        }
-                    }
-                } else {
-                    denoiser.clear();
-                    reset_live_mic_level();
-                }
-
-                let _ = mic.capture_client.ReleaseBuffer(num_frames);
-                packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
+            if needs_reconnect && !shared.stop_requested.load(Ordering::Acquire) {
+                sleep_interruptible(shared, Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(WASAPI_RECONNECT_MAX_MS);
             }
         }
 
-        let _ = mic.audio_client.Stop();
         Ok(())
     }
 }
@@ -687,14 +827,21 @@ fn run_recording_session(
     output_path: String,
     target_hwnd_raw: isize,
     fps: u32,
+    ready_tx: mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
+    let mut ready_tx = Some(ready_tx);
     let com_ok = create_com_guard();
     let mf_ok = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() };
     if !mf_ok {
+        let err = "Failed to initialize Windows Media Foundation.".to_string();
+        if let Some(tx) = ready_tx.take() {
+            let _ = tx.send(Err(err.clone()));
+        }
+        shared.is_recording.store(false, Ordering::Release);
         if com_ok {
             unsafe { CoUninitialize(); }
         }
-        return Err("Failed to initialize Windows Media Foundation.".to_string());
+        return Err(err);
     }
 
     let result = (|| -> Result<(), String> {
@@ -704,19 +851,18 @@ fn run_recording_session(
             create_sink_writer(&output_path, width, height, fps)
                 .map_err(|e| format!("Failed to create MP4 writer: {e}"))?;
 
-        let sys_thread = spawn_system_audio_thread(Arc::clone(&shared));
-        let mic_thread = spawn_mic_audio_thread(Arc::clone(&shared));
-
         unsafe {
             let screen_dc = GetDC(HWND(0));
             if screen_dc.is_invalid() {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = sys_thread.join();
-                let _ = mic_thread.join();
                 return Err("Failed to acquire desktop graphics context.".to_string());
             }
 
             let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_invalid() {
+                let _ = ReleaseDC(HWND(0), screen_dc);
+                return Err("Failed to create compatible capture graphics context.".to_string());
+            }
+
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -741,49 +887,67 @@ fn run_recording_session(
 
             let old_obj = SelectObject(mem_dc, dib);
 
-            let frame_dur_100ns: i64 = 10_000_000 / (fps as i64);
+            // Startup readiness achieved: Media Foundation, SinkWriter, and DIBSection all succeeded.
+            if let Some(tx) = ready_tx.take() {
+                let _ = tx.send(Ok(()));
+            }
+
+            let sys_thread = spawn_system_audio_thread(Arc::clone(&shared));
+            let mic_thread = spawn_mic_audio_thread(Arc::clone(&shared));
+
             let frame_interval = Duration::from_nanos(1_000_000_000 / (fps as u64));
-            let audio_frames_per_tick = (RECORDER_SAMPLE_RATE / fps) as usize;
-            let audio_dur_100ns: i64 =
-                (audio_frames_per_tick as i64 * 10_000_000) / (RECORDER_SAMPLE_RATE as i64);
+            let min_audio_frames_per_tick = (RECORDER_SAMPLE_RATE / fps).max(1) as usize;
+            let max_audio_frames_per_tick = RECORDER_SAMPLE_RATE as usize;
+            let frame_byte_len = (width as usize) * (height as usize) * 4;
 
-            let mut video_pts: i64 = 0;
-            let mut audio_pts: i64 = 0;
-            let mut sys_buf = Vec::with_capacity(audio_frames_per_tick * 2);
-            let mut mic_buf = Vec::with_capacity(audio_frames_per_tick);
-            let mut mixed_buf = Vec::with_capacity(audio_frames_per_tick * 2);
+            let mut clock = RecordingClock::new(fps);
+            let mut sys_buf = Vec::with_capacity(min_audio_frames_per_tick * 2);
+            let mut mic_buf = Vec::with_capacity(min_audio_frames_per_tick);
+            let mut mixed_buf = Vec::with_capacity(min_audio_frames_per_tick * 2);
+            let mut has_previous_window_frame = false;
 
-            let mut next_tick = Instant::now();
+            let session_start = Instant::now();
+            let mut next_tick = session_start;
 
             while !shared.stop_requested.load(Ordering::Acquire) {
                 let now = Instant::now();
                 if now < next_tick {
                     thread::sleep(next_tick - now);
                 }
-                next_tick = Instant::now() + frame_interval;
+                let tick_now = Instant::now();
+                next_tick += frame_interval;
+                if next_tick < tick_now {
+                    next_tick = tick_now;
+                }
 
                 if shared.is_paused.load(Ordering::Acquire) {
+                    clock.on_pause_tick();
                     lock_or_recover(&shared.sys_audio_queue).clear();
                     lock_or_recover(&shared.mic_audio_queue).clear();
                     continue;
                 }
 
                 // Capture frame (target window or primary screen)
+                let is_window_mode = target_hwnd.0 != 0;
                 let mut origin_x = 0i32;
                 let mut origin_y = 0i32;
-                let mut captured = false;
+                let mut window_captured = false;
 
-                if target_hwnd.0 != 0 && IsWindow(target_hwnd).as_bool() {
+                if is_window_mode && IsWindow(target_hwnd).as_bool() {
                     let mut rc = RECT::default();
                     if GetWindowRect(target_hwnd, &mut rc).as_bool() {
                         origin_x = rc.left;
                         origin_y = rc.top;
-                        if PrintWindow(target_hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT_FLAG))
-                            .as_bool()
+                        if PrintWindow(
+                            target_hwnd,
+                            mem_dc,
+                            PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT_FLAG),
+                        )
+                        .as_bool()
                         {
-                            captured = true;
+                            window_captured = true;
                         } else {
-                            captured = BitBlt(
+                            window_captured = BitBlt(
                                 mem_dc,
                                 0,
                                 0,
@@ -799,21 +963,42 @@ fn run_recording_session(
                     }
                 }
 
-                if !captured {
-                    let _ = BitBlt(
-                        mem_dc,
-                        0,
-                        0,
-                        width as i32,
-                        height as i32,
-                        screen_dc,
-                        0,
-                        0,
-                        SRCCOPY | CAPTUREBLT,
-                    );
+                match select_capture_action(
+                    is_window_mode,
+                    window_captured,
+                    has_previous_window_frame,
+                ) {
+                    WindowCaptureAction::CapturePrimaryDesktop => {
+                        let _ = BitBlt(
+                            mem_dc,
+                            0,
+                            0,
+                            width as i32,
+                            height as i32,
+                            screen_dc,
+                            0,
+                            0,
+                            SRCCOPY | CAPTUREBLT,
+                        );
+                        draw_cursor_on_dc(HDC(mem_dc.0), 0, 0);
+                    }
+                    WindowCaptureAction::UseCapturedWindowFrame => {
+                        has_previous_window_frame = true;
+                        draw_cursor_on_dc(HDC(mem_dc.0), origin_x, origin_y);
+                    }
+                    WindowCaptureAction::ReusePreviousFrame => {
+                        // Reuse the last captured target window frame in mem_dc without
+                        // falling back to desktop or drawing a cursor overlay.
+                    }
+                    WindowCaptureAction::EmitBlankBlackFrame => {
+                        if !bits_ptr.is_null() {
+                            std::ptr::write_bytes(bits_ptr as *mut u8, 0, frame_byte_len);
+                        }
+                    }
                 }
 
-                draw_cursor_on_dc(HDC(mem_dc.0), origin_x, origin_y);
+                let (video_pts, frame_dur_100ns, active_elapsed_ms) =
+                    clock.advance_video_frame(tick_now.saturating_duration_since(session_start));
 
                 let Some(pixel_byte_len) = (width as usize)
                     .checked_mul(height as usize)
@@ -842,16 +1027,21 @@ fn run_recording_session(
                     set_last_error(format!("Video encode error: {e}"));
                     break;
                 }
-                video_pts += frame_dur_100ns;
                 shared
                     .elapsed_ms
-                    .store((video_pts / 10_000) as u64, Ordering::Release);
+                    .store(active_elapsed_ms, Ordering::Release);
 
-                // Drain and mix matching audio slice
+                // Drain and mix matching audio slice aligned to active elapsed time
+                let audio_frames_to_write = clock.audio_frames_for_tick(
+                    RECORDER_SAMPLE_RATE,
+                    min_audio_frames_per_tick,
+                    max_audio_frames_per_tick,
+                );
+
                 sys_buf.clear();
                 {
                     let mut q = lock_or_recover(&shared.sys_audio_queue);
-                    let needed = audio_frames_per_tick * 2;
+                    let needed = audio_frames_to_write * 2;
                     let take = q.len().min(needed);
                     for _ in 0..take {
                         if let Some(s) = q.pop_front() {
@@ -863,7 +1053,7 @@ fn run_recording_session(
                 mic_buf.clear();
                 {
                     let mut q = lock_or_recover(&shared.mic_audio_queue);
-                    let take = q.len().min(audio_frames_per_tick);
+                    let take = q.len().min(audio_frames_to_write);
                     for _ in 0..take {
                         if let Some(s) = q.pop_front() {
                             mic_buf.push(s);
@@ -874,11 +1064,14 @@ fn run_recording_session(
                 mix_audio_to_stereo_i16(
                     &sys_buf,
                     &mic_buf,
-                    audio_frames_per_tick,
+                    audio_frames_to_write,
                     shared.system_audio_enabled.load(Ordering::Acquire),
                     shared.mic_enabled.load(Ordering::Acquire),
                     &mut mixed_buf,
                 );
+
+                let (audio_pts, audio_dur_100ns) =
+                    clock.next_audio_sample_timing(audio_frames_to_write, RECORDER_SAMPLE_RATE);
 
                 if let Err(e) = write_audio_frame(
                     &sink_writer,
@@ -890,18 +1083,17 @@ fn run_recording_session(
                     set_last_error(format!("Audio encode error: {e}"));
                     break;
                 }
-                audio_pts += audio_dur_100ns;
             }
 
             let _ = SelectObject(mem_dc, old_obj);
             let _ = DeleteObject(dib);
             let _ = DeleteDC(mem_dc);
             let _ = ReleaseDC(HWND(0), screen_dc);
-        }
 
-        shared.stop_requested.store(true, Ordering::Release);
-        let _ = sys_thread.join();
-        let _ = mic_thread.join();
+            shared.stop_requested.store(true, Ordering::Release);
+            let _ = sys_thread.join();
+            let _ = mic_thread.join();
+        }
 
         unsafe {
             sink_writer
@@ -910,6 +1102,12 @@ fn run_recording_session(
         }
         Ok(())
     })();
+
+    if let Err(ref err) = result {
+        if let Some(tx) = ready_tx.take() {
+            let _ = tx.send(Err(err.clone()));
+        }
+    }
 
     shared.is_recording.store(false, Ordering::Release);
 
@@ -962,6 +1160,13 @@ pub extern "C" fn islandos_recorder_start(
             }
         }
 
+        if let Some(mut stale) = guard.take() {
+            stale.shared.stop_requested.store(true, Ordering::Release);
+            if let Some(handle) = stale.worker.take() {
+                let _ = handle.join();
+            }
+        }
+
         crate::tinyasr_bridge::clear_recording_caption_audio();
 
         let safe_fps = fps.clamp(15, 60);
@@ -978,25 +1183,54 @@ pub extern "C" fn islandos_recorder_start(
             mic_audio_queue: Mutex::new(VecDeque::new()),
         });
 
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let worker_shared = Arc::clone(&shared);
         let worker = thread::spawn(move || {
             let flag_shared = Arc::clone(&worker_shared);
             catch_unwind_ffi((), Some(set_last_error_str), || {
-                if let Err(err) =
-                    run_recording_session(worker_shared, output_path, target_hwnd, safe_fps)
-                {
+                if let Err(err) = run_recording_session(
+                    worker_shared,
+                    output_path,
+                    target_hwnd,
+                    safe_fps,
+                    ready_tx,
+                ) {
                     set_last_error(err);
                 }
             });
             flag_shared.is_recording.store(false, Ordering::Release);
         });
 
-        *guard = Some(ActiveRecorder {
-            shared,
-            worker: Some(worker),
-        });
-
-        0
+        match ready_rx.recv_timeout(STARTUP_READY_TIMEOUT) {
+            Ok(Ok(())) => {
+                *guard = Some(ActiveRecorder {
+                    shared,
+                    worker: Some(worker),
+                });
+                0
+            }
+            Ok(Err(err)) => {
+                shared.stop_requested.store(true, Ordering::Release);
+                let _ = worker.join();
+                set_last_error(err);
+                -5
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                shared.stop_requested.store(true, Ordering::Release);
+                let _ = worker.join();
+                set_last_error("Recorder startup timed out.");
+                -6
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                shared.stop_requested.store(true, Ordering::Release);
+                let _ = worker.join();
+                let is_empty = lock_or_recover(&LAST_ERROR).is_empty();
+                if is_empty {
+                    set_last_error("Recorder worker exited unexpectedly during startup.");
+                }
+                -7
+            }
+        }
     })
 }
 

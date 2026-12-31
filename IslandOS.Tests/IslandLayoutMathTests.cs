@@ -203,5 +203,155 @@ namespace IslandOS.Tests
             Assert.True(grown);
             Assert.Equal(280, newTarget);
         }
+
+        [Fact]
+        public void ComputePillClipBounds_CentersAcrossPillStates()
+        {
+            var collapsed = IslandLayoutMath.ComputePillClipBounds(widthDip: 142, heightDip: 42, radiusDip: 8);
+            Assert.Equal(219f, collapsed.LeftDip, precision: 3);
+            Assert.Equal(0f, collapsed.TopDip, precision: 3);
+            Assert.Equal(142f, collapsed.WidthDip, precision: 3);
+            Assert.Equal(42f, collapsed.HeightDip, precision: 3);
+            Assert.Equal(8f, collapsed.CornerRadiusDip, precision: 3);
+
+            var topLine = IslandLayoutMath.ComputePillClipBounds(widthDip: 116, heightDip: 9, radiusDip: 4);
+            Assert.Equal(232f, topLine.LeftDip, precision: 3);
+            Assert.Equal(0f, topLine.TopDip, precision: 3);
+            Assert.Equal(116f, topLine.WidthDip, precision: 3);
+            Assert.Equal(9f, topLine.HeightDip, precision: 3);
+            Assert.Equal(4f, topLine.CornerRadiusDip, precision: 3);
+
+            var notification = IslandLayoutMath.ComputePillClipBounds(widthDip: 410, heightDip: 84, radiusDip: 8);
+            Assert.Equal(85f, notification.LeftDip, precision: 3);
+            Assert.Equal(410f, notification.WidthDip, precision: 3);
+            Assert.Equal(84f, notification.HeightDip, precision: 3);
+            Assert.Equal(8f, notification.CornerRadiusDip, precision: 3);
+
+            var expanded = IslandLayoutMath.ComputePillClipBounds(widthDip: 516, heightDip: 340, radiusDip: 8);
+            Assert.Equal(32f, expanded.LeftDip, precision: 3);
+            Assert.Equal(516f, expanded.WidthDip, precision: 3);
+            Assert.Equal(340f, expanded.HeightDip, precision: 3);
+            Assert.Equal(8f, expanded.CornerRadiusDip, precision: 3);
+        }
+
+        [Fact]
+        public void ComputePillClipBounds_ClampsDimensionsAndCornerRadius()
+        {
+            var small = IslandLayoutMath.ComputePillClipBounds(widthDip: 40, heightDip: 4, radiusDip: 30);
+            Assert.Equal(242f, small.LeftDip, precision: 3);
+            Assert.Equal(96f, small.WidthDip, precision: 3);
+            Assert.Equal(8f, small.HeightDip, precision: 3);
+            Assert.Equal(4f, small.CornerRadiusDip, precision: 3);
+
+            var large = IslandLayoutMath.ComputePillClipBounds(widthDip: 900, heightDip: 700, radiusDip: 1);
+            Assert.Equal(0f, large.LeftDip, precision: 3);
+            Assert.Equal(580f, large.WidthDip, precision: 3);
+            Assert.Equal(480f, large.HeightDip, precision: 3);
+            Assert.Equal(4f, large.CornerRadiusDip, precision: 3);
+        }
+
+        [Fact]
+        public void ShouldUpdatePillClip_SkipsSubEpsilonDeltasAndDetectsRealChanges()
+        {
+            var baseClip = new PillClipBounds(219f, 0f, 142f, 42f, 8f);
+            var subEpsilon = new PillClipBounds(219.004f, 0f, 141.996f, 42.005f, 8.004f);
+
+            Assert.False(IslandLayoutMath.ShouldUpdatePillClip(baseClip, baseClip));
+            Assert.False(IslandLayoutMath.ShouldUpdatePillClip(subEpsilon, baseClip));
+
+            Assert.True(IslandLayoutMath.ShouldUpdatePillClip(baseClip with { LeftDip = 219.1f }, baseClip));
+            Assert.True(IslandLayoutMath.ShouldUpdatePillClip(baseClip with { TopDip = 0.1f }, baseClip));
+            Assert.True(IslandLayoutMath.ShouldUpdatePillClip(baseClip with { WidthDip = 142.1f }, baseClip));
+            Assert.True(IslandLayoutMath.ShouldUpdatePillClip(baseClip with { HeightDip = 42.1f }, baseClip));
+            Assert.True(IslandLayoutMath.ShouldUpdatePillClip(baseClip with { CornerRadiusDip = 8.1f }, baseClip));
+        }
+
+        [Theory]
+        [InlineData(1.0, 580, 219, 0, 142, 42)]
+        [InlineData(1.25, 725, 273, 0, 178, 52)]
+        [InlineData(1.5, 870, 328, 0, 213, 63)]
+        public void IsPointInsidePillBounds_MatchesDpiScaledHitRect(
+            double dpiScale,
+            int canvasWidthPx,
+            int expectedLeft,
+            int expectedTop,
+            int expectedWidth,
+            int expectedHeight)
+        {
+            var bounds = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 142, heightDip: 42, radiusDip: 8, dpiScale: dpiScale, canvasWidthPx: canvasWidthPx);
+
+            Assert.Equal(expectedLeft, bounds.Left);
+            Assert.Equal(expectedTop, bounds.Top);
+            Assert.Equal(expectedWidth, bounds.Width);
+            Assert.Equal(expectedHeight, bounds.Height);
+
+            const int canvasX = 500;
+            const int canvasY = 12;
+            int pillLeft = canvasX + bounds.Left;
+            int pillTop = canvasY + bounds.Top;
+
+            Assert.True(IslandLayoutMath.IsPointInsidePillBounds(pillLeft, pillTop, pillLeft, pillTop, bounds.Width, bounds.Height));
+            Assert.True(IslandLayoutMath.IsPointInsidePillBounds(pillLeft + bounds.Width - 1, pillTop + bounds.Height - 1, pillLeft, pillTop, bounds.Width, bounds.Height));
+            Assert.False(IslandLayoutMath.IsPointInsidePillBounds(pillLeft - 1, pillTop, pillLeft, pillTop, bounds.Width, bounds.Height));
+            Assert.False(IslandLayoutMath.IsPointInsidePillBounds(pillLeft + bounds.Width, pillTop, pillLeft, pillTop, bounds.Width, bounds.Height));
+            Assert.False(IslandLayoutMath.IsPointInsidePillBounds(pillLeft, pillTop - 1, pillLeft, pillTop, bounds.Width, bounds.Height));
+            Assert.False(IslandLayoutMath.IsPointInsidePillBounds(pillLeft, pillTop + bounds.Height, pillLeft, pillTop, bounds.Width, bounds.Height));
+            Assert.False(IslandLayoutMath.IsPointInsidePillBounds(pillLeft, pillTop, pillLeft, pillTop, 0, bounds.Height));
+        }
+
+        [Fact]
+        public void IsSpringSettled_ReturnsTrue_WhenDimensionsMatchTargetsWithZeroVelocity()
+        {
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                currentWidth: 142, targetWidth: 142, velocityWidth: 0,
+                currentHeight: 42, targetHeight: 42, velocityHeight: 0,
+                currentRadius: 8, targetRadius: 8, velocityRadius: 0);
+
+            Assert.True(settled);
+        }
+
+        [Theory]
+        [InlineData(0.24, 0.0, 0.24, 0.0, 0.19, 0.0)]
+        [InlineData(-0.24, 0.0, -0.24, 0.0, -0.19, 0.0)]
+        [InlineData(0.1, 2.49, -0.1, -2.49, 0.05, 2.49)]
+        [InlineData(0.0, -2.49, 0.0, 2.49, 0.0, -2.49)]
+        public void IsSpringSettled_ReturnsTrue_WhenDeltasAndVelocitiesAreBelowThresholds(
+            double dw, double vw, double dh, double vh, double dr, double vr)
+        {
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                currentWidth: 252 + dw, targetWidth: 252, velocityWidth: vw,
+                currentHeight: 42 + dh, targetHeight: 42, velocityHeight: vh,
+                currentRadius: 8 + dr, targetRadius: 8, velocityRadius: vr);
+
+            Assert.True(settled);
+        }
+
+        [Theory]
+        [InlineData(0.25, 0.0, 0.0, 0.0, 0.0, 0.0)]   // Width at boundary
+        [InlineData(-0.25, 0.0, 0.0, 0.0, 0.0, 0.0)]  // Negative width at boundary
+        [InlineData(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)]    // Width above threshold
+        [InlineData(0.0, 0.0, 0.25, 0.0, 0.0, 0.0)]   // Height at boundary
+        [InlineData(0.0, 0.0, -0.25, 0.0, 0.0, 0.0)]  // Negative height at boundary
+        [InlineData(0.0, 0.0, 1.0, 0.0, 0.0, 0.0)]    // Height above threshold
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.2, 0.0)]    // Radius at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, -0.2, 0.0)]   // Negative radius at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.5, 0.0)]    // Radius above threshold
+        [InlineData(0.0, 2.5, 0.0, 0.0, 0.0, 0.0)]    // Width velocity at boundary
+        [InlineData(0.0, -2.5, 0.0, 0.0, 0.0, 0.0)]   // Negative width velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, 2.5, 0.0, 0.0)]    // Height velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, -2.5, 0.0, 0.0)]   // Negative height velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.0, 2.5)]    // Radius velocity at boundary
+        [InlineData(0.0, 0.0, 0.0, 0.0, 0.0, -2.5)]   // Negative radius velocity at boundary
+        public void IsSpringSettled_ReturnsFalse_WhenAnyDeltaOrVelocityMeetsOrExceedsThreshold(
+            double dw, double vw, double dh, double vh, double dr, double vr)
+        {
+            bool settled = IslandLayoutMath.IsSpringSettled(
+                currentWidth: 252 + dw, targetWidth: 252, velocityWidth: vw,
+                currentHeight: 42 + dh, targetHeight: 42, velocityHeight: vh,
+                currentRadius: dr, targetRadius: 0, velocityRadius: vr);
+
+            Assert.False(settled);
+        }
     }
 }

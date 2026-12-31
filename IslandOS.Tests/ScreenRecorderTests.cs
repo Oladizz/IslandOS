@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
@@ -191,6 +192,137 @@ namespace IslandOS.Tests
             var cmd = ScreenRecorderCommandParser.Parse(input);
             Assert.True(cmd.IsValid);
             Assert.Equal(RecorderCommandAction.TestMic, cmd.Action);
+        }
+
+        [Fact]
+        public void HadCaptionAudioThisSession_PersistsAfterMidSessionMute_AndResetsOnNewSession()
+        {
+            var state = new RecorderStateSnapshot
+            {
+                IsRecording = true,
+                CaptionsEnabled = true,
+                MicEnabled = true
+            };
+
+            state.ResetSessionCaptionAudio();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            // Muting the microphone or disabling captions mid-session must preserve the flag
+            state.MicEnabled = false;
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            state.CaptionsEnabled = false;
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            // Starting a new session with mic muted resets the flag to false
+            state.CaptionsEnabled = true;
+            state.MicEnabled = false;
+            state.ResetSessionCaptionAudio();
+            Assert.False(state.HadCaptionAudioThisSession);
+
+            // Enabling mic mid-session while captions are on sets the flag to true
+            state.MicEnabled = true;
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.True(state.HadCaptionAudioThisSession);
+
+            // Outside recording, enabling both does not mark a session as having caption audio
+            state.IsRecording = false;
+            state.ResetSessionCaptionAudio();
+            Assert.False(state.HadCaptionAudioThisSession);
+            state.UpdateSessionCaptionAudioFlag();
+            Assert.False(state.HadCaptionAudioThisSession);
+        }
+
+        [Fact]
+        public void RecorderLifecycleAndCaptionWiring_PollsNativeErrorsAndUsesSessionCaptionFlag()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // Controller exposes native status polling and updates session caption audio flag
+            Assert.Contains("PollNativeStatus()", controllerCs);
+            Assert.Contains("NativeInterop.islandos_recorder_is_recording()", controllerCs);
+            Assert.Contains("NativeInterop.GetRecorderLastError()", controllerCs);
+            Assert.Contains("State.ResetSessionCaptionAudio()", controllerCs);
+            Assert.Contains("State.UpdateSessionCaptionAudioFlag()", controllerCs);
+
+            // MainWindow polls native status on RecorderTimer_Tick and handles unexpected stops
+            Assert.Contains("_recorderController.PollNativeStatus()", codeBehind);
+            Assert.Contains("StopScreenRecording(unexpectedNativeError:", codeBehind);
+            Assert.Contains("ShowNotificationBanner(\"RECORDING ERROR\"", codeBehind);
+
+            // StopScreenRecording checks HadCaptionAudioThisSession instead of current MicEnabled
+            Assert.Contains("bool generateCaptions = _recorderController.State.HadCaptionAudioThisSession;", codeBehind);
+        }
+
+        [Fact]
+        public void CommandPipeHardening_EnforcesFirstInstanceCurrentUserAndIdentification()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+
+            // Server enforces first-instance ownership, current-user scope, and reuses the pipe via Disconnect()
+            Assert.Contains("PipeOptions.FirstPipeInstance", controllerCs);
+            Assert.Contains("PipeOptions.CurrentUserOnly", controllerCs);
+            Assert.Contains("server.Disconnect()", controllerCs);
+
+            // Client restricts server ownership and prevents token impersonation
+            Assert.Contains("PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly", controllerCs);
+            Assert.Contains("TokenImpersonationLevel.Identification", controllerCs);
+
+            // Dispose releases the persistent pipe server handle immediately
+            Assert.Contains("pipeServer?.Dispose()", controllerCs);
+        }
+
+        [Fact]
+        public async Task CommandPipe_SameUserRoundTrip_SucceedsAndReusesPipeOnWindows()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            string testPipeName = "IslandOS.RecorderCmd.Test." + Guid.NewGuid().ToString("N");
+
+            using (var controller = new ScreenRecorderController())
+            {
+                controller.StartCommandPipeServer(
+                    cmd => Task.FromResult($"ACK:{cmd}"),
+                    testPipeName);
+
+                // First command succeeds over the hardened same-user pipe
+                var first = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+                Assert.True(first.Ok, $"Expected first command to succeed, got: {first.Response}");
+                Assert.Equal("ACK:status", first.Response);
+
+                // Second command succeeds over the same reused pipe instance (Disconnect + WaitForConnectionAsync)
+                var second = await ScreenRecorderController.SendCliCommandAsync("help", testPipeName, timeoutMs: 2500);
+                Assert.True(second.Ok, $"Expected second command to succeed, got: {second.Response}");
+                Assert.Equal("ACK:help", second.Response);
+
+                // A second controller instance fails cleanly on FirstPipeInstance without disrupting the owner
+                using var duplicate = new ScreenRecorderController();
+                duplicate.StartCommandPipeServer(
+                    cmd => Task.FromResult($"DUP:{cmd}"),
+                    testPipeName);
+
+                var third = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+                Assert.True(third.Ok, $"Expected original server to remain active, got: {third.Response}");
+                Assert.Equal("ACK:status", third.Response);
+            }
+
+            // After Dispose(), the pipe handle is released immediately so a new instance can bind cleanly
+            using var replacement = new ScreenRecorderController();
+            replacement.StartCommandPipeServer(
+                cmd => Task.FromResult($"NEW:{cmd}"),
+                testPipeName);
+
+            var afterDispose = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+            Assert.True(afterDispose.Ok, $"Expected replacement server to bind after Dispose, got: {afterDispose.Response}");
+            Assert.Equal("NEW:status", afterDispose.Response);
         }
     }
 }

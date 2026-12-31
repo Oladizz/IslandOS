@@ -213,6 +213,63 @@ namespace IslandOS.Tests
             Assert.Null(await store.ReadAsync<SamplePayload>(corrupt));
         }
 
+        [Fact]
+        public async Task ReadAsync_EnforcesMaxBytesCap()
+        {
+            using var store = new AsyncJsonStore();
+            string path = Path.Combine(_tempDir, "capped.json");
+
+            var payload = new SamplePayload { Sequence = 7, Value = new string('x', 512) };
+            store.ScheduleSave(path, payload);
+            await store.FlushAllAsync(TimeSpan.FromSeconds(3));
+
+            long fileSize = new FileInfo(path).Length;
+            Assert.True(fileSize > 128);
+
+            // Exceeding maxBytes returns default(T).
+            var rejected = await store.ReadAsync<SamplePayload>(path, maxBytes: fileSize - 1);
+            Assert.Null(rejected);
+
+            // Exactly at maxBytes succeeds.
+            var accepted = await store.ReadAsync<SamplePayload>(path, maxBytes: fileSize);
+            Assert.NotNull(accepted);
+            Assert.Equal(7, accepted.Sequence);
+            Assert.Equal(512, accepted.Value.Length);
+        }
+
+        [Fact]
+        public async Task ScheduleSaveAndReadAsync_RespectPerCallSerializerOptions()
+        {
+            using var store = new AsyncJsonStore(defaultDebounceDelay: TimeSpan.FromMilliseconds(10));
+            string indentedPath = Path.Combine(_tempDir, "indented.json");
+            string compactPath = Path.Combine(_tempDir, "compact.json");
+
+            var indentedOptions = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNameCaseInsensitive = true
+            };
+
+            store.ScheduleSave(indentedPath, new SamplePayload { Sequence = 11, Value = "pretty" }, serializerOptions: indentedOptions);
+            store.ScheduleSave(compactPath, new SamplePayload { Sequence = 12, Value = "compact" });
+            await store.FlushAllAsync(TimeSpan.FromSeconds(3));
+
+            string indentedJson = await File.ReadAllTextAsync(indentedPath);
+            string compactJson = await File.ReadAllTextAsync(compactPath);
+            Assert.Contains("\n", indentedJson);
+            Assert.DoesNotContain("\n", compactJson);
+
+            string lowerCasePath = Path.Combine(_tempDir, "lowercase.json");
+            await File.WriteAllTextAsync(lowerCasePath, "{\"sequence\":99,\"value\":\"ci\"}");
+
+            var loadedCaseInsensitive = await store.ReadAsync<SamplePayload>(
+                lowerCasePath,
+                serializerOptions: indentedOptions);
+            Assert.NotNull(loadedCaseInsensitive);
+            Assert.Equal(99, loadedCaseInsensitive.Sequence);
+            Assert.Equal("ci", loadedCaseInsensitive.Value);
+        }
+
         private sealed class BlockingSyncContext : SynchronizationContext
         {
             public override void Post(SendOrPostCallback d, object state)
