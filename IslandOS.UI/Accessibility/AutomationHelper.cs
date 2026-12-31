@@ -13,7 +13,7 @@ namespace IslandOS.UI.Accessibility
     /// </summary>
     public static class AutomationHelper
     {
-        public static void SetAccessibleName(DependencyObject element, string name, bool syncToolTip = false)
+        public static void SetAccessibleName(DependencyObject element, string name, bool syncToolTip = false, string helpText = null)
         {
             if (element == null) return;
             string safeName = name ?? string.Empty;
@@ -21,10 +21,18 @@ namespace IslandOS.UI.Accessibility
             if (element is AccessibleIconButton iconButton)
             {
                 iconButton.AccessibleName = safeName;
+                if (!string.IsNullOrWhiteSpace(helpText))
+                {
+                    AutomationProperties.SetHelpText(iconButton, helpText);
+                }
                 return;
             }
 
             AutomationProperties.SetName(element, safeName);
+            if (!string.IsNullOrWhiteSpace(helpText))
+            {
+                AutomationProperties.SetHelpText(element, helpText);
+            }
             if (syncToolTip)
             {
                 ToolTipService.SetToolTip(element, string.IsNullOrWhiteSpace(safeName) ? null : safeName);
