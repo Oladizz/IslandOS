@@ -611,7 +611,7 @@
                     <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,8,0,0">
 
                         <!-- 1. MEDIA PANEL -->
-                        <StackPanel x:Name="MediaPanel" Visibility="Visible" Spacing="12">
+                        <StackPanel x:Name="MediaPanel" x:Load="False" Visibility="Visible" Spacing="12">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -682,7 +682,7 @@
                         </StackPanel>
 
                         <!-- 2. CALENDAR PANEL (Single-Month Grid + Colorful Agenda) -->
-                        <StackPanel x:Name="CalendarPanel" Visibility="Collapsed" Spacing="12">
+                        <StackPanel x:Name="CalendarPanel" x:Load="False" Visibility="Collapsed" Spacing="12">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -759,7 +759,7 @@
                         </StackPanel>
 
                         <!-- 3. TASKS PANEL -->
-                        <StackPanel x:Name="TasksPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="TasksPanel" x:Load="False" Visibility="Collapsed" Spacing="10">
                             <Grid x:Name="TaskInputContainer">
                                 <Grid x:Name="TaskDefaultInputGrid" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
@@ -839,7 +839,7 @@
                         </StackPanel>
 
                         <!-- 4. CLIPBOARD PANEL (Strictly Single-Line + Copied Image Preview) -->
-                        <StackPanel x:Name="ClipboardPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="ClipboardPanel" x:Load="False" Visibility="Collapsed" Spacing="10">
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -937,7 +937,7 @@
                         </StackPanel>
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->
-                        <StackPanel x:Name="ShelfPanel" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
+                        <StackPanel x:Name="ShelfPanel" x:Load="False" Visibility="Collapsed" Spacing="10" AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
                             <StackPanel.Resources>
                                 <DataTemplate x:Key="ShelfFileCardTemplate">
                                     <Grid CornerRadius="8"
@@ -1057,7 +1057,7 @@
                         </StackPanel>
 
                         <!-- 6. POMODORO / FOCUS PANEL (Circular Ring + Mode Switch + ETA + Live Steppers) -->
-                        <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="PomodoroPanel" x:Load="False" Visibility="Collapsed" Spacing="10">
                             <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,12">
                                 <Grid RowSpacing="12">
                                     <Grid.RowDefinitions>
@@ -1159,7 +1159,7 @@
                         </StackPanel>
 
                         <!-- 7. SYSTEM & LIVE METRICS PANEL (Interactive) -->
-                        <StackPanel x:Name="SystemPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="SystemPanel" x:Load="False" Visibility="Collapsed" Spacing="10">
                             <!-- Live Metrics Row: CPU, RAM, Network -->
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -1323,7 +1323,7 @@
                         </StackPanel>
 
                         <!-- 7B. DATA GUARD PANEL (Simple App Allowlist Firewall) -->
-                        <StackPanel x:Name="DataGuardPanel" Visibility="Collapsed" Spacing="10">
+                        <StackPanel x:Name="DataGuardPanel" x:Load="False" Visibility="Collapsed" Spacing="10">
                             <!-- Header & Master Switch -->
                             <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12,9">
                                 <Grid ColumnSpacing="10">
@@ -1500,7 +1500,7 @@
                         </StackPanel>
 
                         <!-- 7C. SCREEN RECORDER PANEL (Split Record Source + Split Mic Audio Mode Dropdowns) -->
-                        <StackPanel x:Name="RecordPanel" Visibility="Collapsed" Spacing="9">
+                        <StackPanel x:Name="RecordPanel" x:Load="False" Visibility="Collapsed" Spacing="9">
                             <!-- Header & Split Record Button (Record | ▾ Screen / Window) -->
                             <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12,9">
                                 <Grid ColumnSpacing="10">
@@ -1644,7 +1644,7 @@
                         </StackPanel>
 
                         <!-- 7D. LOLA PANEL (Offline Voice Typing + Commands + RNNoise) -->
-                        <StackPanel x:Name="VoicePanel" Visibility="Collapsed" Spacing="9">
+                        <StackPanel x:Name="VoicePanel" x:Load="False" Visibility="Collapsed" Spacing="9">
                             <!-- Unwrapped Header (sits directly on the Island canvas) -->
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -1721,7 +1721,7 @@
                         </StackPanel>
 
                         <!-- 8. SETTINGS PANEL -->
-                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="8">
+                        <StackPanel x:Name="SettingsPanel" x:Load="False" Visibility="Collapsed" Spacing="8">
                             <TextBlock Text="Settings" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold"/>
 
                             <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
