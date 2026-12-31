@@ -5,7 +5,8 @@ namespace IslandOS.UI
     public enum CollapsedShellStyle
     {
         FloatingPill = 0,
-        TopEdgeLine = 1
+        TopEdgeLine = 1,
+        TopBezelNotch = 2
     }
 
     /// <summary>

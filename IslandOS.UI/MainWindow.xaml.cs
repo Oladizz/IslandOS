@@ -84,8 +84,8 @@ namespace IslandOS.UI
         private double _currentHeight = 42;
         private double _targetWidth = 138;
         private double _targetHeight = 42;
-        private double _currentRadius = 8;
-        private double _targetRadius = 8;
+        private double _currentRadius = IslandLayoutMath.CollapsedPillCornerRadiusDip;
+        private double _targetRadius = IslandLayoutMath.CollapsedPillCornerRadiusDip;
         private int _screenWidth = 1920;
         private int _screenHeight = 1080;
 
@@ -95,10 +95,12 @@ namespace IslandOS.UI
         private int _windowW = 138;
         private int _windowH = 42;
 
-        // Fixed-size canvas window (resized only on startup / DPI change -> no per-frame swapchain resize)
-        private const double CanvasLogicalW = 580;
-        private const double CanvasLogicalH = 480;
+        // Fixed-size canvas window (resized only on startup / DPI change -> no per-frame swapchain resize).
+        // Reserves transparent margins around the max expanded shell (516x455) so CompositionDropShadow never clips during spring overshoot.
+        private const double CanvasLogicalW = 600;
+        private const double CanvasLogicalH = 520;
         private double _dpiScale = 1.0;
+        private double _shellTopInsetDip = IslandLayoutMath.MaxShadowTopInsetDip;
         private int _canvasX, _canvasY, _canvasW, _canvasH;
         private int _screenX = 0, _screenY = 0;
         private string _targetMonitorId = string.Empty;
@@ -107,10 +109,21 @@ namespace IslandOS.UI
         private bool _isPlacingWindow = false;
         private IReadOnlyList<DisplayMonitorInfo> _dragMonitors;
 
-        // GPU-composited rounded-rectangle clip geometry for the fixed transparent canvas
+        // GPU-composited clip geometry (attached to ShellClipContainer) and ambient DropShadow (hosted in ShellShadowHost)
         private Visual _shellVisual;
         private CompositionRoundedRectangleGeometry _shellClipGeometry;
+        private CompositionPathGeometry _shellPathClipGeometry;
         private CompositionGeometricClip _shellClip;
+        private SpriteVisual _shellShadowVisual;
+        private DropShadow _shellDropShadow;
+        private ShapeVisual _shellShadowMaskVisual;
+        private CompositionSpriteShape _shellShadowMaskShape;
+        private CompositionColorBrush _shellShadowMaskFillBrush;
+        private CompositionVisualSurface _shellShadowMaskSurface;
+        private CompositionSurfaceBrush _shellShadowMaskBrush;
+        private BezelNotchPathBuilder _bezelNotchPathBuilder;
+        private LinearGradientBrush _obsidianShellFillBrush;
+        private LinearGradientBrush _obsidianShellRimBrush;
         private PillClipBounds _lastClipBounds;
         private bool _hasAppliedPillClip = false;
         private bool _isClickThroughActive = false;
@@ -2453,18 +2466,53 @@ namespace IslandOS.UI
             }
         }
 
+        private bool IsTopBezelNotchActive()
+        {
+            return _collapsedShellStyle == CollapsedShellStyle.TopBezelNotch;
+        }
+
         private void EnsureShellVisualClip()
         {
-            if (_shellClipGeometry != null || RootLayout == null) return;
+            if (_shellClipGeometry != null || ShellClipContainer == null) return;
             try
             {
-                _shellVisual = ElementCompositionPreview.GetElementVisual(RootLayout);
+                _shellVisual = ElementCompositionPreview.GetElementVisual(ShellClipContainer);
                 if (_shellVisual == null) return;
 
                 var compositor = _shellVisual.Compositor;
                 _shellClipGeometry = compositor.CreateRoundedRectangleGeometry();
+                _shellPathClipGeometry = compositor.CreatePathGeometry();
                 _shellClip = compositor.CreateGeometricClip(_shellClipGeometry);
                 _shellVisual.Clip = _shellClip;
+
+                if (ShellShadowHost != null)
+                {
+                    _shellShadowMaskFillBrush = compositor.CreateColorBrush(Microsoft.UI.Colors.White);
+                    _shellShadowMaskShape = compositor.CreateSpriteShape(_shellClipGeometry);
+                    _shellShadowMaskShape.FillBrush = _shellShadowMaskFillBrush;
+
+                    _shellShadowMaskVisual = compositor.CreateShapeVisual();
+                    _shellShadowMaskVisual.Shapes.Add(_shellShadowMaskShape);
+
+                    _shellShadowMaskSurface = compositor.CreateVisualSurface();
+                    _shellShadowMaskSurface.SourceVisual = _shellShadowMaskVisual;
+                    _shellShadowMaskSurface.SourceOffset = Vector2.Zero;
+
+                    _shellShadowMaskBrush = compositor.CreateSurfaceBrush(_shellShadowMaskSurface);
+                    _shellShadowMaskBrush.Stretch = CompositionStretch.Fill;
+
+                    _shellDropShadow = compositor.CreateDropShadow();
+                    _shellDropShadow.BlurRadius = 22f;
+                    _shellDropShadow.Offset = new Vector3(0f, 6f, 0f);
+                    _shellDropShadow.Color = Windows.UI.Color.FromArgb(190, 0, 0, 0);
+                    _shellDropShadow.Opacity = IsCollapsedTopLineActive() ? 0f : 1f;
+                    _shellDropShadow.Mask = _shellShadowMaskBrush;
+
+                    _shellShadowVisual = compositor.CreateSpriteVisual();
+                    _shellShadowVisual.Shadow = _shellDropShadow;
+                    ElementCompositionPreview.SetElementChildVisual(ShellShadowHost, _shellShadowVisual);
+                }
+
                 _hasAppliedPillClip = false;
             }
             catch { }
@@ -2477,30 +2525,39 @@ namespace IslandOS.UI
 
         private void ApplyTargetContainerLayout(bool forceCollapsedSync = false)
         {
+            double maxHeight = Math.Max(IslandLayoutMath.MinPillHeightDip, CanvasLogicalH - _shellTopInsetDip);
             double targetW = Math.Clamp(_targetWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW);
-            double targetH = Math.Clamp(_targetHeight, IslandLayoutMath.MinPillHeightDip, CanvasLogicalH);
-            double targetR = Math.Clamp(_targetRadius, IslandLayoutMath.MinPillRadiusDip, Math.Min(targetW, targetH) / 2.0);
+            double targetH = Math.Clamp(_targetHeight, IslandLayoutMath.MinPillHeightDip, maxHeight);
+            bool flatTop = IsTopBezelNotchActive();
+            double maxR = flatTop ? Math.Min(targetW / 2.0, targetH) : Math.Min(targetW, targetH) / 2.0;
+            double targetR = Math.Clamp(_targetRadius, IslandLayoutMath.MinPillRadiusDip, Math.Max(IslandLayoutMath.MinPillRadiusDip, maxR));
             double borderW = Math.Max(targetW, Math.Clamp(_currentWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW));
-            double borderH = Math.Max(targetH, Math.Clamp(_currentHeight, IslandLayoutMath.MinPillHeightDip, CanvasLogicalH));
-            var corner = new CornerRadius(targetR);
+            double borderH = Math.Max(targetH, Math.Clamp(_currentHeight, IslandLayoutMath.MinPillHeightDip, maxHeight));
+            var corner = flatTop
+                ? new CornerRadius(0, 0, targetR, targetR)
+                : new CornerRadius(targetR);
+            var topMargin = new Thickness(0, _shellTopInsetDip, 0, 0);
 
             if (RootBorder.Width != borderW) RootBorder.Width = borderW;
             if (RootBorder.Height != borderH) RootBorder.Height = borderH;
             if (RootBorder.CornerRadius != corner) RootBorder.CornerRadius = corner;
+            if (RootBorder.Margin != topMargin) RootBorder.Margin = topMargin;
 
             if (_isExpanded)
             {
                 if (RootGrid.Width != targetW) RootGrid.Width = targetW;
                 if (!double.IsNaN(RootGrid.Height)) RootGrid.Height = double.NaN;
-                if (RootGrid.MaxHeight != CanvasLogicalH) RootGrid.MaxHeight = CanvasLogicalH;
+                if (RootGrid.MaxHeight != maxHeight) RootGrid.MaxHeight = maxHeight;
                 if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
+                if (RootGrid.Margin != topMargin) RootGrid.Margin = topMargin;
             }
             else if (_isNotificationShowing)
             {
                 if (RootGrid.Width != targetW) RootGrid.Width = targetW;
                 if (RootGrid.Height != targetH) RootGrid.Height = targetH;
-                if (RootGrid.MaxHeight != CanvasLogicalH) RootGrid.MaxHeight = CanvasLogicalH;
+                if (RootGrid.MaxHeight != maxHeight) RootGrid.MaxHeight = maxHeight;
                 if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
+                if (RootGrid.Margin != topMargin) RootGrid.Margin = topMargin;
             }
             else
             {
@@ -2510,8 +2567,9 @@ namespace IslandOS.UI
                 {
                     if (RootGrid.Width != targetW) RootGrid.Width = targetW;
                     if (RootGrid.Height != targetH) RootGrid.Height = targetH;
-                    if (RootGrid.MaxHeight != CanvasLogicalH) RootGrid.MaxHeight = CanvasLogicalH;
+                    if (RootGrid.MaxHeight != maxHeight) RootGrid.MaxHeight = maxHeight;
                     if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
+                    if (RootGrid.Margin != topMargin) RootGrid.Margin = topMargin;
                 }
             }
         }
@@ -2528,13 +2586,13 @@ namespace IslandOS.UI
 
         private void RecalculateTargetSize(bool immediate = false)
         {
+            bool isCollapsedTopLine = false;
             if (_isExpanded)
             {
                 double logicalW = IslandLayoutMath.GetExpandedTabLogicalWidth(_activeTab);
 
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
-                _targetRadius = IslandLayoutMath.DefaultPillCornerRadiusDip;
             }
             else if (_isNotificationShowing)
             {
@@ -2543,7 +2601,6 @@ namespace IslandOS.UI
                 double measuredH = NotificationBanner.DesiredSize.Height + 4;
                 _targetWidth = logicalW;
                 _targetHeight = Math.Clamp(measuredH, 72, 115);
-                _targetRadius = 8;
             }
             else
             {
@@ -2551,43 +2608,37 @@ namespace IslandOS.UI
                 {
                     _targetWidth = 382;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else if (_isVoiceListeningActive)
                 {
                     _targetWidth = 268;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else if (_isOsdHudActive)
                 {
                     _targetWidth = 252;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else if (_isDeviceAlertActive)
                 {
                     _targetWidth = string.IsNullOrWhiteSpace(DeviceAlertSubtitle.Text) ? 185 : 246;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else if (_isBatteryAlertActive)
                 {
                     _targetWidth = 195;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else if (_isClipboardChipActive)
                 {
                     _targetWidth = 152;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else if (IsCollapsedTopLineActive())
                 {
+                    isCollapsedTopLine = true;
                     _targetWidth = 116;
                     _targetHeight = 9;
-                    _targetRadius = 4;
                 }
                 else if (_isMediaActive)
                 {
@@ -2596,14 +2647,13 @@ namespace IslandOS.UI
                     CollapsedPillLayout mediaLayout = IslandLayoutMath.ComputeCollapsedMediaLayout(
                         hasTrackTitle,
                         badges,
-                        CanvasLogicalW);
+                        IslandLayoutMath.DefaultCanvasLogicalWidth);
                     if (CollapsedTrackTitle != null)
                     {
                         CollapsedTrackTitle.MaxWidth = mediaLayout.TrackTitleMaxWidthDip;
                     }
                     _targetWidth = mediaLayout.TargetWidthDip;
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
                 else
                 {
@@ -2612,11 +2662,16 @@ namespace IslandOS.UI
                     {
                         CollapsedTrackTitle.MaxWidth = IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip;
                     }
-                    _targetWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(badges, CanvasLogicalW);
+                    _targetWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(badges, IslandLayoutMath.DefaultCanvasLogicalWidth);
                     _targetHeight = 42;
-                    _targetRadius = 8;
                 }
             }
+
+            _targetRadius = IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                _isExpanded,
+                _isNotificationShowing,
+                isCollapsedTopLine,
+                _targetHeight);
 
             ApplyShellSurfaceForCurrentMode();
 
@@ -2645,11 +2700,15 @@ namespace IslandOS.UI
             {
                 _dpiScale = IslandLayoutMath.NormalizeDpiScale(dpiScaleOverride ?? GetDpiScale());
                 var activeMonitor = GetCachedMonitorInfo();
+                double effectiveOffsetY = IslandLayoutMath.ComputeEffectiveShellOffsetY(_collapsedShellStyle, _customOffsetY);
+                _shellTopInsetDip = IslandLayoutMath.ComputeShellTopInsetDip(_collapsedShellStyle, effectiveOffsetY);
+                double canvasOffsetY = Math.Max(0, effectiveOffsetY - _shellTopInsetDip);
+
                 CanvasPlacementResult placement = IslandLayoutMath.ComputeClampedCanvasPlacement(
                     activeMonitor,
                     _customOffsetX,
-                    _customOffsetY,
-                    _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine,
+                    canvasOffsetY,
+                    _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine || _collapsedShellStyle == CollapsedShellStyle.TopBezelNotch,
                     _dpiScale,
                     CanvasLogicalW,
                     CanvasLogicalH);
@@ -2662,6 +2721,7 @@ namespace IslandOS.UI
                 _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(_canvasX, _canvasY, _canvasW, _canvasH));
                 StripDwmOuterFrame();
                 EnsureShellVisualClip();
+                ApplyTargetContainerLayout();
                 InvalidatePillClipCache();
                 ApplyPillRegionAndVisuals();
                 UpdateCanvasClickThroughForCursor();
@@ -2676,7 +2736,8 @@ namespace IslandOS.UI
         private void UpdatePositionCoordsLabel()
         {
             if (PositionCoordsText == null) return;
-            bool isDefault = Math.Abs(_customOffsetX) < 2 && Math.Abs(_customOffsetY - 8) < 2;
+            bool isTopDockedStyle = _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine || _collapsedShellStyle == CollapsedShellStyle.TopBezelNotch;
+            bool isDefault = Math.Abs(_customOffsetX) < 2 && (isTopDockedStyle ? Math.Abs(_customOffsetY) < 2 : Math.Abs(_customOffsetY - 8) < 2);
             string lockTag = _isPositionLocked ? "Locked" : "Unlocked (drag or arrow keys)";
             PositionCoordsText.Text = isDefault
                 ? $"Top Center • {lockTag}"
@@ -2842,7 +2903,7 @@ namespace IslandOS.UI
 
         /// <summary>
         /// Zero-Win32, zero-XAML-layout pill update: updates only the GPU-composited
-        /// CompositionRoundedRectangleGeometry clip bounds/corner radius and the cached physical hit-test rect.
+        /// CompositionGeometricClip, ambient DropShadow mask/bounds, and the cached physical hit-test rect.
         /// </summary>
         private void ApplyPillRegionAndVisuals()
         {
@@ -2856,7 +2917,8 @@ namespace IslandOS.UI
                 scale,
                 _canvasW,
                 CanvasLogicalW,
-                CanvasLogicalH);
+                CanvasLogicalH,
+                _shellTopInsetDip);
 
             _windowX = _canvasX + region.Left;
             _windowY = _canvasY + region.Top;
@@ -2864,23 +2926,64 @@ namespace IslandOS.UI
             _windowH = region.Height;
 
             EnsureShellVisualClip();
-            if (_shellClipGeometry == null) return;
+            if (_shellClip == null || _shellClipGeometry == null) return;
 
+            bool flatTopCorners = IsTopBezelNotchActive();
             PillClipBounds clipBounds = IslandLayoutMath.ComputePillClipBounds(
                 _currentWidth,
                 _currentHeight,
                 _currentRadius,
                 CanvasLogicalW,
-                CanvasLogicalH);
+                CanvasLogicalH,
+                _shellTopInsetDip,
+                flatTopCorners);
 
             if (_hasAppliedPillClip && !IslandLayoutMath.ShouldUpdatePillClip(clipBounds, _lastClipBounds))
             {
                 return;
             }
 
-            _shellClipGeometry.Offset = new Vector2(clipBounds.LeftDip, clipBounds.TopDip);
-            _shellClipGeometry.Size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
-            _shellClipGeometry.CornerRadius = new Vector2(clipBounds.CornerRadiusDip, clipBounds.CornerRadiusDip);
+            CompositionGeometry activeGeometry = _shellClipGeometry;
+            if (clipBounds.FlatTopCorners && _shellPathClipGeometry != null)
+            {
+                _bezelNotchPathBuilder ??= new BezelNotchPathBuilder();
+                CompositionPath notchPath = _bezelNotchPathBuilder.TryCreateNotchPath(
+                    clipBounds.WidthDip,
+                    clipBounds.HeightDip,
+                    clipBounds.CornerRadiusDip);
+                if (notchPath != null)
+                {
+                    _shellPathClipGeometry.Path = notchPath;
+                    activeGeometry = _shellPathClipGeometry;
+                }
+            }
+
+            if (ReferenceEquals(activeGeometry, _shellClipGeometry))
+            {
+                _shellClipGeometry.Offset = Vector2.Zero;
+                _shellClipGeometry.Size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
+                _shellClipGeometry.CornerRadius = new Vector2(clipBounds.CornerRadiusDip, clipBounds.CornerRadiusDip);
+            }
+
+            if (!ReferenceEquals(_shellClip.Geometry, activeGeometry))
+            {
+                _shellClip.Geometry = activeGeometry;
+            }
+            _shellClip.Offset = new Vector2(clipBounds.LeftDip, clipBounds.TopDip);
+
+            if (_shellShadowVisual != null && _shellShadowMaskVisual != null && _shellShadowMaskSurface != null && _shellShadowMaskShape != null)
+            {
+                var size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
+                if (!ReferenceEquals(_shellShadowMaskShape.Geometry, activeGeometry))
+                {
+                    _shellShadowMaskShape.Geometry = activeGeometry;
+                }
+                _shellShadowMaskVisual.Size = size;
+                _shellShadowMaskSurface.SourceSize = size;
+                _shellShadowVisual.Size = size;
+                _shellShadowVisual.Offset = new Vector3(clipBounds.LeftDip, clipBounds.TopDip, 0f);
+            }
+
             _lastClipBounds = clipBounds;
             _hasAppliedPillClip = true;
         }
@@ -3805,11 +3908,12 @@ namespace IslandOS.UI
                         _canvasX = drag.CanvasX;
                         _canvasY = drag.CanvasY;
                         int leftInCanvas = (_canvasW - _windowW) / 2;
+                        int topInCanvas = Math.Max(0, (int)Math.Round(_shellTopInsetDip * _dpiScale));
                         _windowX = _canvasX + leftInCanvas;
-                        _windowY = _canvasY;
+                        _windowY = _canvasY + topInCanvas;
 
                         _customOffsetX = drag.OffsetX;
-                        _customOffsetY = drag.OffsetY;
+                        _customOffsetY = drag.OffsetY + _shellTopInsetDip;
 
                         _appWindow.Move(new Windows.Graphics.PointInt32(_canvasX, _canvasY));
                         UpdatePositionCoordsLabel();
@@ -4070,10 +4174,32 @@ namespace IslandOS.UI
                     _shellVisual.Clip = null;
                     _shellVisual = null;
                 }
+                if (ShellShadowHost != null)
+                {
+                    ElementCompositionPreview.SetElementChildVisual(ShellShadowHost, null);
+                }
+                _shellShadowVisual?.Dispose();
+                _shellShadowVisual = null;
+                _shellDropShadow?.Dispose();
+                _shellDropShadow = null;
+                _shellShadowMaskBrush?.Dispose();
+                _shellShadowMaskBrush = null;
+                _shellShadowMaskSurface?.Dispose();
+                _shellShadowMaskSurface = null;
+                _shellShadowMaskVisual?.Dispose();
+                _shellShadowMaskVisual = null;
+                _shellShadowMaskShape?.Dispose();
+                _shellShadowMaskShape = null;
+                _shellShadowMaskFillBrush?.Dispose();
+                _shellShadowMaskFillBrush = null;
                 _shellClip?.Dispose();
                 _shellClip = null;
+                _shellPathClipGeometry?.Dispose();
+                _shellPathClipGeometry = null;
                 _shellClipGeometry?.Dispose();
                 _shellClipGeometry = null;
+                _bezelNotchPathBuilder?.Dispose();
+                _bezelNotchPathBuilder = null;
             }
             catch { }
             try
@@ -14135,11 +14261,43 @@ namespace IslandOS.UI
                 isMediaPlaying: _isMediaPlaying);
         }
 
+        private LinearGradientBrush GetObsidianShellFillBrush()
+        {
+            if (_obsidianShellFillBrush != null) return _obsidianShellFillBrush;
+
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(0, 1)
+            };
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x14, 0x16, 0x1B), Offset = 0.0 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x0A, 0x0B, 0x0E), Offset = 0.45 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x05, 0x06, 0x08), Offset = 1.0 });
+            _obsidianShellFillBrush = brush;
+            return brush;
+        }
+
+        private LinearGradientBrush GetObsidianShellRimBrush()
+        {
+            if (_obsidianShellRimBrush != null) return _obsidianShellRimBrush;
+
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(0, 1)
+            };
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF), Offset = 0.0 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF), Offset = 0.35 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF), Offset = 1.0 });
+            _obsidianShellRimBrush = brush;
+            return brush;
+        }
+
         private void ApplyShellSurfaceForCurrentMode()
         {
             if (RootLayout == null || RootBorder == null) return;
 
-            // Keep the fixed 580x480 canvas root transparent so only the GPU-clipped pill surface renders opaque
+            // Keep the fixed transparent canvas root uncolored so only the GPU-clipped shell and ambient shadow render
             RootLayout.Background = GetCachedBrush(0, 0, 0, 0);
 
             if (IsCollapsedTopLineActive())
@@ -14149,6 +14307,12 @@ namespace IslandOS.UI
                     : GetCachedBrush(0xEB, 0x09, 0x09, 0x0B);
 
                 RootBorder.Background = lineBrush;
+                RootBorder.BorderBrush = GetCachedBrush(0, 0, 0, 0);
+                RootBorder.BorderThickness = new Thickness(0);
+                if (_shellDropShadow != null)
+                {
+                    _shellDropShadow.Opacity = 0f;
+                }
                 if (CollapsedTopLine != null)
                 {
                     CollapsedTopLine.Background = lineBrush;
@@ -14156,8 +14320,15 @@ namespace IslandOS.UI
             }
             else
             {
-                var blackBrush = GetCachedBrush(255, 0, 0, 0);
-                RootBorder.Background = blackBrush;
+                RootBorder.Background = GetObsidianShellFillBrush();
+                RootBorder.BorderBrush = GetObsidianShellRimBrush();
+                RootBorder.BorderThickness = IsTopBezelNotchActive()
+                    ? new Thickness(1, 0, 1, 1)
+                    : new Thickness(1);
+                if (_shellDropShadow != null)
+                {
+                    _shellDropShadow.Opacity = 1f;
+                }
             }
         }
 
@@ -14314,15 +14485,15 @@ namespace IslandOS.UI
 
         private void ApplyShellStyleButtonsUI()
         {
-            bool isLine = _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine;
-            if (ShellStylePillBtn != null) ShellStylePillBtn.IsChecked = !isLine;
-            if (ShellStyleLineBtn != null) ShellStyleLineBtn.IsChecked = isLine;
+            if (ShellStylePillBtn != null) ShellStylePillBtn.IsChecked = _collapsedShellStyle == CollapsedShellStyle.FloatingPill;
+            if (ShellStyleNotchBtn != null) ShellStyleNotchBtn.IsChecked = _collapsedShellStyle == CollapsedShellStyle.TopBezelNotch;
+            if (ShellStyleLineBtn != null) ShellStyleLineBtn.IsChecked = _collapsedShellStyle == CollapsedShellStyle.TopEdgeLine;
         }
 
         private void SetCollapsedShellStyle(CollapsedShellStyle style, bool persist = true)
         {
             _collapsedShellStyle = style;
-            if (style == CollapsedShellStyle.TopEdgeLine)
+            if (style == CollapsedShellStyle.TopEdgeLine || style == CollapsedShellStyle.TopBezelNotch)
             {
                 if (_customOffsetY <= 12) _customOffsetY = 0;
             }
@@ -15908,9 +16079,17 @@ namespace IslandOS.UI
 
                     case VoiceIntentKind.SetShellStyle:
                     {
-                        bool line = string.Equals(intent.Target, "TopEdgeLine", StringComparison.OrdinalIgnoreCase);
-                        SetCollapsedShellStyle(line ? CollapsedShellStyle.TopEdgeLine : CollapsedShellStyle.FloatingPill, persist: true);
-                        reply = line ? "Switched to Top Line." : "Switched to Floating Pill.";
+                        if (!Enum.TryParse<CollapsedShellStyle>(intent.Target, ignoreCase: true, out var targetStyle))
+                        {
+                            targetStyle = CollapsedShellStyle.FloatingPill;
+                        }
+                        SetCollapsedShellStyle(targetStyle, persist: true);
+                        reply = targetStyle switch
+                        {
+                            CollapsedShellStyle.TopEdgeLine => "Switched to Top Line.",
+                            CollapsedShellStyle.TopBezelNotch => "Switched to Bezel Notch.",
+                            _ => "Switched to Floating Pill."
+                        };
                         break;
                     }
 

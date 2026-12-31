@@ -256,7 +256,7 @@ namespace IslandOS.UI.Tests
         [InlineData("CalendarViewMode", new[] { "CalendarListViewBtn", "CalendarGridViewBtn" })]
         [InlineData("RamThresholdGroup", new[] { "RamThresh75Btn", "RamThresh80Btn", "RamThresh85Btn", "RamThresh90Btn" })]
         [InlineData("DataGuardSubViewGroup", new[] { "DataGuardAppsViewBtn", "DataGuardUsageViewBtn" })]
-        [InlineData("CollapsedShellStyleGroup", new[] { "ShellStylePillBtn", "ShellStyleLineBtn" })]
+        [InlineData("CollapsedShellStyleGroup", new[] { "ShellStylePillBtn", "ShellStyleNotchBtn", "ShellStyleLineBtn" })]
         public void SegmentedSelectors_UseGroupedRadioButtonsWithIslandSegmentedRadioStyle(string expectedGroupName, string[] controlNames)
         {
             var doc = LoadMainWindowXaml();
