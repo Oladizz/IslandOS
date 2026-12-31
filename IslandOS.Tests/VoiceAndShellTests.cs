@@ -104,6 +104,42 @@ namespace IslandOS.Tests
             Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(128.0, currentlyWhite: false));
         }
 
+        [Fact]
+        public void TopLineContrastHelper_SpanOverloadMatchesArrayAndPreservesHysteresis()
+        {
+            Assert.Equal(0.0, TopLineContrastHelper.ComputeAverageLuminance(ReadOnlySpan<(byte R, byte G, byte B)>.Empty));
+
+            Span<(byte R, byte G, byte B)> darkSamples = stackalloc (byte R, byte G, byte B)[3];
+            darkSamples[0] = (0, 0, 0);
+            darkSamples[1] = (15, 20, 25);
+            darkSamples[2] = (255, 255, 255); // excluded by slice
+
+            double darkSpanLum = TopLineContrastHelper.ComputeAverageLuminance(darkSamples.Slice(0, 2));
+            double darkArrayLum = TopLineContrastHelper.ComputeAverageLuminance((0, 0, 0), (15, 20, 25));
+            Assert.Equal(darkArrayLum, darkSpanLum, precision: 6);
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(darkSpanLum, currentlyWhite: false));
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(darkSpanLum, currentlyWhite: true));
+
+            Span<(byte R, byte G, byte B)> lightSamples = stackalloc (byte R, byte G, byte B)[3];
+            lightSamples[0] = (240, 240, 240);
+            lightSamples[1] = (250, 250, 250);
+            lightSamples[2] = (255, 255, 255);
+
+            double lightSpanLum = TopLineContrastHelper.ComputeAverageLuminance(lightSamples);
+            double lightArrayLum = TopLineContrastHelper.ComputeAverageLuminance((240, 240, 240), (250, 250, 250), (255, 255, 255));
+            Assert.Equal(lightArrayLum, lightSpanLum, precision: 6);
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(lightSpanLum, currentlyWhite: true));
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(lightSpanLum, currentlyWhite: false));
+
+            // Exact threshold boundaries (118.0 and 138.0)
+            Assert.Equal(118.0, TopLineContrastHelper.DarkThreshold);
+            Assert.Equal(138.0, TopLineContrastHelper.LightThreshold);
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(118.0, currentlyWhite: false));
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(118.1, currentlyWhite: false));
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(137.9, currentlyWhite: true));
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(138.0, currentlyWhite: true));
+        }
+
         [Theory]
         [InlineData("cc", RecorderCommandAction.ToggleCaptions, null)]
         [InlineData("cc on", RecorderCommandAction.SetCaptions, true)]
