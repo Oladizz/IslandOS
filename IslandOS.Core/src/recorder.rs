@@ -1,8 +1,7 @@
-use std::collections::VecDeque;
 use std::ffi::{c_char, CStr};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -10,9 +9,9 @@ use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, Result as WinResult};
 use windows::Win32::Foundation::{E_INVALIDARG, E_POINTER, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBRUSH, HDC,
-    SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, CreatedHDC, DeleteDC, DeleteObject, GetDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
+    HBITMAP, HBRUSH, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
@@ -25,12 +24,12 @@ use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC,
     MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown,
-    MFStartup, MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
-    MFSTARTUP_NOSOCKET, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION,
+    MFStartup, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_RGB32,
+    MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
@@ -46,86 +45,63 @@ use crate::ffi::{
     catch_unwind_ffi, copy_c_utf8_to_buf, copy_to_raw_buf_checked, lock_or_recover,
     slice_from_raw_parts_checked,
 };
+pub(crate) use crate::recorder_core::{reset_live_mic_level, update_live_mic_level};
+use crate::recorder_core::{
+    get_live_mic_level, get_mic_test_peak, set_mic_test_peak, AudioFrameScheduler,
+    AudioWorkersGuard, RecorderManager, RecorderShared, MAX_AUDIO_QUEUE_SAMPLES,
+};
 use crate::recorder_dsp::{
     convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
-    select_capture_action, AudioDenoiser, MicSampleFormat, RecordingClock, WindowCaptureAction,
-    RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
+    select_capture_action, AudioDenoiser, MicSampleFormat, RecorderDiagnostics, RecordingClock,
+    WindowCaptureAction, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
+use crate::recorder_lifecycle::StagingFileGuard;
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 2;
-const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2; // 1 second cap
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const WASAPI_RECONNECT_INITIAL_MS: u64 = 100;
 const WASAPI_RECONNECT_MAX_MS: u64 = 2_000;
 
-struct RecorderShared {
-    stop_requested: AtomicBool,
-    is_recording: AtomicBool,
-    is_paused: AtomicBool,
-    mic_enabled: AtomicBool,
-    system_audio_enabled: AtomicBool,
-    noise_cancellation_enabled: AtomicBool,
-    captions_enabled: AtomicBool,
-    elapsed_ms: AtomicU64,
-    sys_audio_queue: Mutex<VecDeque<i16>>,
-    mic_audio_queue: Mutex<VecDeque<f32>>,
-}
-
-struct ActiveRecorder {
-    shared: Arc<RecorderShared>,
-    worker: Option<JoinHandle<()>>,
-}
-
 lazy_static::lazy_static! {
-    static ref ACTIVE_RECORDER: Mutex<Option<ActiveRecorder>> = Mutex::new(None);
-    static ref LAST_ERROR: Mutex<String> = Mutex::new(String::new());
-}
-
-static MIC_LIVE_LEVEL_MILLI: AtomicU32 = AtomicU32::new(0);
-static MIC_TEST_PEAK_MILLI: AtomicU32 = AtomicU32::new(0);
-
-pub(crate) fn update_live_mic_level(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let mut sum_sq = 0.0f64;
-    let mut peak = 0.0f32;
-    for &s in samples {
-        let a = s.abs();
-        if a > peak {
-            peak = a;
-        }
-        sum_sq += (s as f64) * (s as f64);
-    }
-    let rms = (sum_sq / (samples.len() as f64)).sqrt() as f32;
-    // Perceptual boost so normal conversational speech (RMS ~0.03..0.20) drives 0.25..0.95 smoothly
-    let level = (rms * 4.5).max(peak * 1.1).clamp(0.0, 1.0);
-    let milli = (level * 1000.0).round() as u32;
-    MIC_LIVE_LEVEL_MILLI.store(milli, Ordering::Relaxed);
-    level
-}
-
-pub(crate) fn reset_live_mic_level() {
-    MIC_LIVE_LEVEL_MILLI.store(0, Ordering::Relaxed);
+    static ref RECORDER_MANAGER: RecorderManager = RecorderManager::new();
+    static ref RECORDER_DIAGNOSTICS: Mutex<RecorderDiagnostics> =
+        Mutex::new(RecorderDiagnostics::new());
 }
 
 fn set_last_error(msg: impl Into<String>) {
-    let mut guard = lock_or_recover(&LAST_ERROR);
-    *guard = msg.into();
+    let text = msg.into();
+    RECORDER_MANAGER.set_last_error(text.clone());
+    let mut guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+    guard.set_error(text);
 }
 
 fn set_last_error_str(msg: String) {
     set_last_error(msg);
 }
 
-fn clear_last_error() {
-    set_last_error(String::new());
+fn set_last_warning(msg: impl Into<String>) {
+    let mut guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+    guard.set_warning(msg);
 }
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    Path::new(s).as_os_str().encode_wide().chain(Some(0)).collect()
+fn set_last_warning_str(msg: String) {
+    set_last_warning(msg);
+}
+
+fn clear_last_error() {
+    RECORDER_MANAGER.clear_last_error();
+    let mut guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+    guard.clear_all();
+}
+
+fn clear_diagnostics() {
+    clear_last_error();
+}
+
+fn to_wide_null_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 fn create_com_guard() -> bool {
@@ -136,14 +112,135 @@ pub(crate) fn create_com_guard_pub() -> bool {
     create_com_guard()
 }
 
+/// RAII guard for COM initialization on a worker thread.
+struct ComGuard {
+    initialized: bool,
+}
+
+impl ComGuard {
+    fn new() -> Self {
+        Self {
+            initialized: create_com_guard(),
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// RAII guard for Windows Media Foundation startup/shutdown.
+struct MediaFoundationGuard;
+
+impl MediaFoundationGuard {
+    fn new() -> Result<Self, String> {
+        let ok = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() };
+        if ok {
+            Ok(Self)
+        } else {
+            Err("Failed to initialize Windows Media Foundation.".to_string())
+        }
+    }
+}
+
+impl Drop for MediaFoundationGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+        }
+    }
+}
+
+/// RAII guard owning desktop DC, compatible memory DC, and bottom-up RGB32 DIB section.
+/// Partial allocation failures and panics cleanly release all acquired GDI handles in reverse order.
+struct GdiCaptureSurface {
+    screen_dc: HDC,
+    mem_dc: CreatedHDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits_ptr: *mut core::ffi::c_void,
+}
+
+impl GdiCaptureSurface {
+    unsafe fn new(width: u32, height: u32) -> Result<Self, String> {
+        let mut surface = Self {
+            screen_dc: HDC::default(),
+            mem_dc: CreatedHDC::default(),
+            dib: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            bits_ptr: std::ptr::null_mut(),
+        };
+
+        let screen_dc = GetDC(HWND(0));
+        if screen_dc.is_invalid() {
+            return Err("Failed to acquire desktop graphics context.".to_string());
+        }
+        surface.screen_dc = screen_dc;
+
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_invalid() {
+            return Err("Failed to create compatible capture graphics context.".to_string());
+        }
+        surface.mem_dc = mem_dc;
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: height as i32, // Positive height = bottom-up DIB matching MFVideoFormat_RGB32
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0 as u32,
+                biSizeImage: width.saturating_mul(height).saturating_mul(4),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE(0), 0)
+            .map_err(|e| format!("Failed to allocate capture bitmap: {e}"))?;
+        if dib.is_invalid() || bits_ptr.is_null() {
+            return Err("Failed to allocate capture bitmap: null DIB buffer.".to_string());
+        }
+        surface.dib = dib;
+        surface.bits_ptr = bits_ptr;
+        surface.old_obj = SelectObject(mem_dc, dib);
+
+        Ok(surface)
+    }
+}
+
+impl Drop for GdiCaptureSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_invalid() && !self.old_obj.is_invalid() {
+                let _ = SelectObject(self.mem_dc, self.old_obj);
+            }
+            if !self.dib.is_invalid() {
+                let _ = DeleteObject(self.dib);
+            }
+            if !self.mem_dc.is_invalid() {
+                let _ = DeleteDC(self.mem_dc);
+            }
+            if !self.screen_dc.is_invalid() {
+                let _ = ReleaseDC(HWND(0), self.screen_dc);
+            }
+        }
+    }
+}
+
 fn spawn_system_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
-        catch_unwind_ffi((), Some(set_last_error_str), || {
-            let com_ok = create_com_guard();
+        catch_unwind_ffi((), Some(set_last_warning_str), || {
+            let _com_guard = ComGuard::new();
             let _ = run_system_audio_loop(&shared);
-            if com_ok {
-                unsafe { CoUninitialize(); }
-            }
         });
     })
 }
@@ -218,6 +315,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                 let mut packet_len = match capture_client.GetNextPacketSize() {
                     Ok(len) => len,
                     Err(e) if is_wasapi_reconnect_error(&e) => {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("System audio device invalidated; reconnecting...");
+                        }
                         needs_reconnect = true;
                         break;
                     }
@@ -246,6 +346,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                         None,
                         None,
                     ) {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("System audio device invalidated; reconnecting...");
+                        }
                         if is_wasapi_reconnect_error(&e) {
                             needs_reconnect = true;
                         }
@@ -288,6 +391,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                     match capture_client.GetNextPacketSize() {
                         Ok(next_len) => packet_len = next_len,
                         Err(e) if is_wasapi_reconnect_error(&e) => {
+                            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                                set_last_warning("System audio device invalidated; reconnecting...");
+                            }
                             needs_reconnect = true;
                             break;
                         }
@@ -451,17 +557,14 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
 
 fn spawn_mic_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
-        catch_unwind_ffi((), Some(set_last_error_str), || {
-            let com_ok = create_com_guard();
+        catch_unwind_ffi((), Some(set_last_warning_str), || {
+            let _com_guard = ComGuard::new();
             if let Err(err) = run_mic_audio_loop(&shared) {
                 if shared.mic_enabled.load(Ordering::Acquire) {
-                    set_last_error(format!("Mic warning: {err}"));
+                    set_last_warning(format!("Mic warning: {err}"));
                 }
             }
             reset_live_mic_level();
-            if com_ok {
-                unsafe { CoUninitialize(); }
-            }
         });
     })
 }
@@ -494,6 +597,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                 let mut packet_len = match mic.capture_client.GetNextPacketSize() {
                     Ok(len) => len,
                     Err(e) if is_wasapi_reconnect_error(&e) => {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("Microphone device invalidated; reconnecting...");
+                        }
                         needs_reconnect = true;
                         break;
                     }
@@ -522,6 +628,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                         None,
                         None,
                     ) {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("Microphone device invalidated; reconnecting...");
+                        }
                         if is_wasapi_reconnect_error(&e) {
                             needs_reconnect = true;
                         }
@@ -590,6 +699,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                     match mic.capture_client.GetNextPacketSize() {
                         Ok(next_len) => packet_len = next_len,
                         Err(e) if is_wasapi_reconnect_error(&e) => {
+                            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                                set_last_warning("Microphone device invalidated; reconnecting...");
+                            }
                             needs_reconnect = true;
                             break;
                         }
@@ -681,7 +793,7 @@ fn draw_cursor_on_dc(mem_dc: HDC, origin_x: i32, origin_y: i32) {
 }
 
 fn create_sink_writer(
-    output_path: &str,
+    output_path: &Path,
     width: u32,
     height: u32,
     fps: u32,
@@ -689,13 +801,13 @@ fn create_sink_writer(
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attrs, 2)?;
-        if let Some(ref a) = attrs {
-            let _ = a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        }
+        let attrs = attrs.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
 
-        let wide_path = to_wide_null(output_path);
+        let wide_path = to_wide_null_path(output_path);
         let sink_writer =
-            MFCreateSinkWriterFromURL(PCWSTR(wide_path.as_ptr()), None, attrs.as_ref())?;
+            MFCreateSinkWriterFromURL(PCWSTR(wide_path.as_ptr()), None, Some(&attrs))?;
 
         // 1. Video output type (H.264)
         let video_out: IMFMediaType = MFCreateMediaType()?;
@@ -830,62 +942,32 @@ fn run_recording_session(
     ready_tx: mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     let mut ready_tx = Some(ready_tx);
-    let com_ok = create_com_guard();
-    let mf_ok = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() };
-    if !mf_ok {
-        let err = "Failed to initialize Windows Media Foundation.".to_string();
-        if let Some(tx) = ready_tx.take() {
-            let _ = tx.send(Err(err.clone()));
-        }
-        shared.is_recording.store(false, Ordering::Release);
-        if com_ok {
-            unsafe { CoUninitialize(); }
-        }
-        return Err(err);
-    }
+
+    // Drop order (reverse of declaration):
+    // 1. AudioThreadsGuard -> signals stop and joins sys/mic threads
+    // 2. GdiCaptureSurface -> restores old object, deletes DIB & mem_dc, releases screen_dc
+    // 3. IMFSinkWriter     -> closes the open handle on the .mp4.tmp staging file
+    // 4. StagingFileGuard  -> deletes .mp4.tmp if not committed via rename after Finalize()
+    // 5. MediaFoundationGuard -> MFShutdown()
+    // 6. ComGuard          -> CoUninitialize()
+    // 7. RecordingFlagGuard -> resets shared.is_recording = false
+    let _recording_flag_guard = RecordingFlagGuard::new(Arc::clone(&shared.is_recording));
+    let _com_guard = ComGuard::new();
 
     let result = (|| -> Result<(), String> {
+        let _mf_guard = MediaFoundationGuard::new()?;
+        let staging_guard = StagingFileGuard::new(PathBuf::from(&output_path));
+
         let target_hwnd = HWND(target_hwnd_raw);
         let (width, height) = determine_capture_size(target_hwnd);
         let (sink_writer, video_stream, audio_stream) =
-            create_sink_writer(&output_path, width, height, fps)
+            create_sink_writer(staging_guard.staging_path(), width, height, fps)
                 .map_err(|e| format!("Failed to create MP4 writer: {e}"))?;
 
         unsafe {
-            let screen_dc = GetDC(HWND(0));
-            if screen_dc.is_invalid() {
-                return Err("Failed to acquire desktop graphics context.".to_string());
-            }
-
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            if mem_dc.is_invalid() {
-                let _ = ReleaseDC(HWND(0), screen_dc);
-                return Err("Failed to create compatible capture graphics context.".to_string());
-            }
-
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width as i32,
-                    biHeight: height as i32, // Positive height = bottom-up DIB matching MFVideoFormat_RGB32
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0 as u32,
-                    biSizeImage: width * height * 4,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-
-            let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-            let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE(0), 0)
-                .map_err(|e| {
-                    let _ = DeleteDC(mem_dc);
-                    let _ = ReleaseDC(HWND(0), screen_dc);
-                    format!("Failed to allocate capture bitmap: {e}")
-                })?;
-
-            let old_obj = SelectObject(mem_dc, dib);
+            // Allocate all GDI resources BEFORE spawning audio capture threads so
+            // allocation failures never spawn or leak background threads.
+            let gdi_surface = GdiCaptureSurface::new(width, height)?;
 
             // Startup readiness achieved: Media Foundation, SinkWriter, and DIBSection all succeeded.
             if let Some(tx) = ready_tx.take() {
@@ -894,16 +976,19 @@ fn run_recording_session(
 
             let sys_thread = spawn_system_audio_thread(Arc::clone(&shared));
             let mic_thread = spawn_mic_audio_thread(Arc::clone(&shared));
+            let mut audio_workers =
+                AudioWorkersGuard::new(Arc::clone(&shared), vec![sys_thread, mic_thread]);
 
             let frame_interval = Duration::from_nanos(1_000_000_000 / (fps as u64));
-            let min_audio_frames_per_tick = (RECORDER_SAMPLE_RATE / fps).max(1) as usize;
+            let mut audio_scheduler = AudioFrameScheduler::new(RECORDER_SAMPLE_RATE, fps);
+            let initial_audio_frames = (RECORDER_SAMPLE_RATE / fps).max(1) as usize;
             let max_audio_frames_per_tick = RECORDER_SAMPLE_RATE as usize;
             let frame_byte_len = (width as usize) * (height as usize) * 4;
 
             let mut clock = RecordingClock::new(fps);
-            let mut sys_buf = Vec::with_capacity(min_audio_frames_per_tick * 2);
-            let mut mic_buf = Vec::with_capacity(min_audio_frames_per_tick);
-            let mut mixed_buf = Vec::with_capacity(min_audio_frames_per_tick * 2);
+            let mut sys_buf = Vec::with_capacity(initial_audio_frames * 2);
+            let mut mic_buf = Vec::with_capacity(initial_audio_frames);
+            let mut mixed_buf = Vec::with_capacity(initial_audio_frames * 2);
             let mut has_previous_window_frame = false;
 
             let session_start = Instant::now();
@@ -940,7 +1025,7 @@ fn run_recording_session(
                         origin_y = rc.top;
                         if PrintWindow(
                             target_hwnd,
-                            mem_dc,
+                            gdi_surface.mem_dc,
                             PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT_FLAG),
                         )
                         .as_bool()
@@ -948,12 +1033,12 @@ fn run_recording_session(
                             window_captured = true;
                         } else {
                             window_captured = BitBlt(
-                                mem_dc,
+                                gdi_surface.mem_dc,
                                 0,
                                 0,
                                 width as i32,
                                 height as i32,
-                                screen_dc,
+                                gdi_surface.screen_dc,
                                 rc.left,
                                 rc.top,
                                 SRCCOPY | CAPTUREBLT,
@@ -970,29 +1055,33 @@ fn run_recording_session(
                 ) {
                     WindowCaptureAction::CapturePrimaryDesktop => {
                         let _ = BitBlt(
-                            mem_dc,
+                            gdi_surface.mem_dc,
                             0,
                             0,
                             width as i32,
                             height as i32,
-                            screen_dc,
+                            gdi_surface.screen_dc,
                             0,
                             0,
                             SRCCOPY | CAPTUREBLT,
                         );
-                        draw_cursor_on_dc(HDC(mem_dc.0), 0, 0);
+                        draw_cursor_on_dc(HDC(gdi_surface.mem_dc.0), 0, 0);
                     }
                     WindowCaptureAction::UseCapturedWindowFrame => {
                         has_previous_window_frame = true;
-                        draw_cursor_on_dc(HDC(mem_dc.0), origin_x, origin_y);
+                        draw_cursor_on_dc(HDC(gdi_surface.mem_dc.0), origin_x, origin_y);
                     }
                     WindowCaptureAction::ReusePreviousFrame => {
                         // Reuse the last captured target window frame in mem_dc without
                         // falling back to desktop or drawing a cursor overlay.
                     }
                     WindowCaptureAction::EmitBlankBlackFrame => {
-                        if !bits_ptr.is_null() {
-                            std::ptr::write_bytes(bits_ptr as *mut u8, 0, frame_byte_len);
+                        if !gdi_surface.bits_ptr.is_null() {
+                            std::ptr::write_bytes(
+                                gdi_surface.bits_ptr as *mut u8,
+                                0,
+                                frame_byte_len,
+                            );
                         }
                     }
                 }
@@ -1004,37 +1093,30 @@ fn run_recording_session(
                     .checked_mul(height as usize)
                     .and_then(|n| n.checked_mul(4))
                 else {
-                    set_last_error("Capture frame byte size overflow.");
-                    break;
+                    return Err("Capture frame byte size overflow.".to_string());
                 };
-                let pixel_bytes = match slice_from_raw_parts_checked(
-                    bits_ptr as *const u8,
+                let pixel_bytes = slice_from_raw_parts_checked(
+                    gdi_surface.bits_ptr as *const u8,
                     pixel_byte_len,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        set_last_error(format!("Invalid capture bitmap buffer: {e}"));
-                        break;
-                    }
-                };
-                if let Err(e) = write_video_frame(
+                )
+                .map_err(|e| format!("Invalid capture bitmap buffer: {e}"))?;
+                write_video_frame(
                     &sink_writer,
                     video_stream,
                     pixel_bytes,
                     video_pts,
                     frame_dur_100ns,
-                ) {
-                    set_last_error(format!("Video encode error: {e}"));
-                    break;
-                }
+                )
+                .map_err(|e| format!("Video encode error: {e}"))?;
                 shared
                     .elapsed_ms
                     .store(active_elapsed_ms, Ordering::Release);
 
                 // Drain and mix matching audio slice aligned to active elapsed time
+                let scheduled_audio_frames = audio_scheduler.next_tick_frames();
                 let audio_frames_to_write = clock.audio_frames_for_tick(
                     RECORDER_SAMPLE_RATE,
-                    min_audio_frames_per_tick,
+                    scheduled_audio_frames,
                     max_audio_frames_per_tick,
                 );
 
@@ -1073,26 +1155,18 @@ fn run_recording_session(
                 let (audio_pts, audio_dur_100ns) =
                     clock.next_audio_sample_timing(audio_frames_to_write, RECORDER_SAMPLE_RATE);
 
-                if let Err(e) = write_audio_frame(
+                write_audio_frame(
                     &sink_writer,
                     audio_stream,
                     &mixed_buf,
                     audio_pts,
                     audio_dur_100ns,
-                ) {
-                    set_last_error(format!("Audio encode error: {e}"));
-                    break;
-                }
+                )
+                .map_err(|e| format!("Audio encode error: {e}"))?;
             }
 
-            let _ = SelectObject(mem_dc, old_obj);
-            let _ = DeleteObject(dib);
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(HWND(0), screen_dc);
-
-            shared.stop_requested.store(true, Ordering::Release);
-            let _ = sys_thread.join();
-            let _ = mic_thread.join();
+            audio_workers.stop_and_join();
+            drop(gdi_surface);
         }
 
         unsafe {
@@ -1100,21 +1174,15 @@ fn run_recording_session(
                 .Finalize()
                 .map_err(|e| format!("Failed to finalize MP4 file: {e}"))?;
         }
+        // Drop the sink writer before renaming so Windows releases the file handle on `.mp4.tmp`.
+        drop(sink_writer);
+        staging_guard.commit()?;
         Ok(())
     })();
 
     if let Err(ref err) = result {
         if let Some(tx) = ready_tx.take() {
             let _ = tx.send(Err(err.clone()));
-        }
-    }
-
-    shared.is_recording.store(false, Ordering::Release);
-
-    unsafe {
-        let _ = MFShutdown();
-        if com_ok {
-            CoUninitialize();
         }
     }
 
@@ -1136,7 +1204,7 @@ pub extern "C" fn islandos_recorder_start(
     nc_enabled: i32,
 ) -> i32 {
     catch_unwind_ffi(-99, Some(set_last_error_str), || {
-        clear_last_error();
+        clear_diagnostics();
 
         if output_path_utf8.is_null() {
             set_last_error("Output path is null.");
@@ -1151,85 +1219,33 @@ pub extern "C" fn islandos_recorder_start(
             }
         };
 
-        let mut guard = lock_or_recover(&ACTIVE_RECORDER);
-
-        if let Some(ref existing) = *guard {
-            if existing.shared.is_recording.load(Ordering::Acquire) {
-                set_last_error("A recording is already active.");
-                return -4;
-            }
-        }
-
-        if let Some(mut stale) = guard.take() {
-            stale.shared.stop_requested.store(true, Ordering::Release);
-            if let Some(handle) = stale.worker.take() {
-                let _ = handle.join();
-            }
-        }
-
-        crate::tinyasr_bridge::clear_recording_caption_audio();
-
         let safe_fps = fps.clamp(15, 60);
-        let shared = Arc::new(RecorderShared {
-            stop_requested: AtomicBool::new(false),
-            is_recording: AtomicBool::new(true),
-            is_paused: AtomicBool::new(false),
-            mic_enabled: AtomicBool::new(mic_enabled != 0),
-            system_audio_enabled: AtomicBool::new(sys_audio_enabled != 0),
-            noise_cancellation_enabled: AtomicBool::new(nc_enabled != 0),
-            captions_enabled: AtomicBool::new(false),
-            elapsed_ms: AtomicU64::new(0),
-            sys_audio_queue: Mutex::new(VecDeque::new()),
-            mic_audio_queue: Mutex::new(VecDeque::new()),
-        });
-
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::spawn(move || {
-            let flag_shared = Arc::clone(&worker_shared);
-            catch_unwind_ffi((), Some(set_last_error_str), || {
-                if let Err(err) = run_recording_session(
-                    worker_shared,
-                    output_path,
-                    target_hwnd,
-                    safe_fps,
-                    ready_tx,
-                ) {
-                    set_last_error(err);
-                }
-            });
-            flag_shared.is_recording.store(false, Ordering::Release);
-        });
-
-        match ready_rx.recv_timeout(STARTUP_READY_TIMEOUT) {
-            Ok(Ok(())) => {
-                *guard = Some(ActiveRecorder {
-                    shared,
-                    worker: Some(worker),
-                });
-                0
-            }
-            Ok(Err(err)) => {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
-                set_last_error(err);
-                -5
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
-                set_last_error("Recorder startup timed out.");
-                -6
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                shared.stop_requested.store(true, Ordering::Release);
-                let _ = worker.join();
-                let is_empty = lock_or_recover(&LAST_ERROR).is_empty();
-                if is_empty {
-                    set_last_error("Recorder worker exited unexpectedly during startup.");
-                }
-                -7
-            }
+        match RECORDER_MANAGER.start_session(
+            mic_enabled != 0,
+            sys_audio_enabled != 0,
+            nc_enabled != 0,
+            STARTUP_READY_TIMEOUT,
+            move |worker_shared, ready_tx| {
+                crate::tinyasr_bridge::clear_recording_caption_audio();
+                thread::spawn(move || {
+                    let flag_shared = Arc::clone(&worker_shared);
+                    catch_unwind_ffi((), Some(set_last_error_str), || {
+                        if let Err(err) = run_recording_session(
+                            worker_shared,
+                            output_path,
+                            target_hwnd,
+                            safe_fps,
+                            ready_tx,
+                        ) {
+                            set_last_error(err);
+                        }
+                    });
+                    flag_shared.is_recording.store(false, Ordering::Release);
+                })
+            },
+        ) {
+            Ok(()) => 0,
+            Err(err) => err.ffi_code(),
         }
     })
 }
@@ -1237,33 +1253,18 @@ pub extern "C" fn islandos_recorder_start(
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_captions(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .captions_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_captions(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_stop() -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let active = {
-            let mut guard = lock_or_recover(&ACTIVE_RECORDER);
-            guard.take()
-        };
-
-        if let Some(mut rec) = active {
-            rec.shared.stop_requested.store(true, Ordering::Release);
-            if let Some(handle) = rec.worker.take() {
-                let _ = handle.join();
-            }
-            return 0;
-        }
-
+        RECORDER_MANAGER.stop_session();
         0
     })
 }
@@ -1271,80 +1272,62 @@ pub extern "C" fn islandos_recorder_stop() -> i32 {
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_paused(paused: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared.is_paused.store(paused != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_paused(paused != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_mic(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .mic_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_mic(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_system_audio(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .system_audio_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_system_audio(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_set_noise_cancellation(enabled: i32) -> i32 {
     catch_unwind_ffi(-1, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            rec.shared
-                .noise_cancellation_enabled
-                .store(enabled != 0, Ordering::Release);
-            return 0;
+        if RECORDER_MANAGER.set_noise_cancellation(enabled != 0) {
+            0
+        } else {
+            -1
         }
-        -1
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_get_elapsed_ms() -> u64 {
     catch_unwind_ffi(0, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            return rec.shared.elapsed_ms.load(Ordering::Acquire);
-        }
-        0
+        RECORDER_MANAGER.elapsed_ms()
     })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_is_recording() -> i32 {
     catch_unwind_ffi(0, Some(set_last_error_str), || {
-        let guard = lock_or_recover(&ACTIVE_RECORDER);
-        if let Some(ref rec) = *guard {
-            return if rec.shared.is_recording.load(Ordering::Acquire) {
-                1
-            } else {
-                0
-            };
+        if RECORDER_MANAGER.is_recording() {
+            1
+        } else {
+            0
         }
-        0
     })
 }
 
@@ -1352,8 +1335,17 @@ pub extern "C" fn islandos_recorder_is_recording() -> i32 {
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_recorder_get_last_error(buf: *mut u8, max_len: usize) -> usize {
     catch_unwind_ffi(0, None, || {
-        let guard = lock_or_recover(&LAST_ERROR);
-        unsafe { copy_c_utf8_to_buf(&guard, buf, max_len) }
+        let err = RECORDER_MANAGER.last_error();
+        unsafe { copy_c_utf8_to_buf(&err, buf, max_len) }
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn islandos_recorder_get_last_warning(buf: *mut u8, max_len: usize) -> usize {
+    catch_unwind_ffi(0, None, || {
+        let guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+        unsafe { copy_c_utf8_to_buf(guard.warning(), buf, max_len) }
     })
 }
 
@@ -1368,7 +1360,7 @@ pub extern "C" fn islandos_recorder_test_mic(
     nc_enabled: i32,
 ) -> i32 {
     catch_unwind_ffi(-99, Some(set_last_error_str), || {
-        clear_last_error();
+        clear_diagnostics();
 
         if output_wav_utf8.is_null() {
             set_last_error("Test WAV path is null.");
@@ -1385,11 +1377,11 @@ pub extern "C" fn islandos_recorder_test_mic(
 
         let dur_ms = duration_ms.clamp(1000, 8000);
         let use_nc = nc_enabled != 0;
-        MIC_TEST_PEAK_MILLI.store(0, Ordering::Relaxed);
+        set_mic_test_peak(0.0);
         reset_live_mic_level();
 
         let result = (|| -> Result<(), String> {
-            let com_ok = create_com_guard();
+            let _com_guard = ComGuard::new();
             let capture_res = unsafe {
                 let mic = open_default_mic_capture()?;
                 let mut denoiser = AudioDenoiser::new();
@@ -1402,7 +1394,17 @@ pub extern "C" fn islandos_recorder_test_mic(
                 let deadline = Instant::now() + Duration::from_millis(dur_ms as u64);
 
                 while Instant::now() < deadline {
-                    let mut packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
+                    let mut packet_len = match mic.capture_client.GetNextPacketSize() {
+                        Ok(len) => len,
+                        Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => {
+                            let _ = mic.audio_client.Stop();
+                            return Err("Microphone device was disconnected during test.".to_string());
+                        }
+                        Err(e) => {
+                            let _ = mic.audio_client.Stop();
+                            return Err(format!("Microphone capture error: {e}"));
+                        }
+                    };
                     if packet_len == 0 {
                         thread::sleep(Duration::from_millis(5));
                         continue;
@@ -1413,11 +1415,14 @@ pub extern "C" fn islandos_recorder_test_mic(
                         let mut num_frames: u32 = 0;
                         let mut buf_flags: u32 = 0;
 
-                        if mic
+                        if let Err(e) = mic
                             .capture_client
                             .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
-                            .is_err()
                         {
+                            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                                let _ = mic.audio_client.Stop();
+                                return Err("Microphone device was disconnected during test.".to_string());
+                            }
                             break;
                         }
 
@@ -1458,24 +1463,26 @@ pub extern "C" fn islandos_recorder_test_mic(
                         }
 
                         let _ = mic.capture_client.ReleaseBuffer(num_frames);
-                        packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
+                        packet_len = match mic.capture_client.GetNextPacketSize() {
+                            Ok(next_len) => next_len,
+                            Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => {
+                                let _ = mic.audio_client.Stop();
+                                return Err("Microphone device was disconnected during test.".to_string());
+                            }
+                            Err(e) => {
+                                let _ = mic.audio_client.Stop();
+                                return Err(format!("Microphone capture error: {e}"));
+                            }
+                        };
                     }
                 }
 
                 let _ = mic.audio_client.Stop();
-                MIC_TEST_PEAK_MILLI.store(
-                    (max_level.clamp(0.0, 1.0) * 1000.0).round() as u32,
-                    Ordering::Relaxed,
-                );
+                set_mic_test_peak(max_level);
                 Ok::<Vec<f32>, String>(recorded)
             };
 
             reset_live_mic_level();
-            if com_ok {
-                unsafe {
-                    CoUninitialize();
-                }
-            }
 
             let samples = capture_res?;
             let wav_bytes =
@@ -1497,14 +1504,144 @@ pub extern "C" fn islandos_recorder_test_mic(
 
 #[no_mangle]
 pub extern "C" fn islandos_get_live_mic_level() -> f32 {
-    catch_unwind_ffi(0.0, Some(set_last_error_str), || {
-        (MIC_LIVE_LEVEL_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
-    })
+    catch_unwind_ffi(0.0, Some(set_last_error_str), get_live_mic_level)
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_recorder_get_last_test_peak() -> f32 {
-    catch_unwind_ffi(0.0, Some(set_last_error_str), || {
-        (MIC_TEST_PEAK_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
-    })
+    catch_unwind_ffi(0.0, Some(set_last_error_str), get_mic_test_peak)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_fatal_warning_does_not_overwrite_fatal_error() {
+        clear_diagnostics();
+        set_last_error("Video encode error: fatal");
+        set_last_warning("Mic warning: device invalidated");
+
+        let mut err_buf = [0u8; 128];
+        let err_len = islandos_recorder_get_last_error(err_buf.as_mut_ptr(), err_buf.len());
+        let err_str = std::str::from_utf8(&err_buf[..err_len]).unwrap_or("");
+
+        let mut warn_buf = [0u8; 128];
+        let warn_len = islandos_recorder_get_last_warning(warn_buf.as_mut_ptr(), warn_buf.len());
+        let warn_str = std::str::from_utf8(&warn_buf[..warn_len]).unwrap_or("");
+
+        assert_eq!(err_str, "Video encode error: fatal");
+        assert_eq!(warn_str, "Mic warning: device invalidated");
+
+        clear_diagnostics();
+        assert_eq!(
+            islandos_recorder_get_last_error(err_buf.as_mut_ptr(), err_buf.len()),
+            0
+        );
+        assert_eq!(
+            islandos_recorder_get_last_warning(warn_buf.as_mut_ptr(), warn_buf.len()),
+            0
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    lazy_static::lazy_static! {
+        static ref RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
+    }
+
+    fn make_test_shared() -> Arc<RecorderShared> {
+        Arc::new(RecorderShared {
+            stop_requested: AtomicBool::new(false),
+            is_recording: AtomicBool::new(true),
+            is_paused: AtomicBool::new(false),
+            mic_enabled: AtomicBool::new(false),
+            system_audio_enabled: AtomicBool::new(false),
+            noise_cancellation_enabled: AtomicBool::new(false),
+            captions_enabled: AtomicBool::new(false),
+            elapsed_ms: AtomicU64::new(0),
+            sys_audio_queue: Mutex::new(VecDeque::new()),
+            mic_audio_queue: Mutex::new(VecDeque::new()),
+        })
+    }
+
+    #[test]
+    fn stop_active_recorder_returns_timeout_error_when_worker_stalls() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_last_error();
+
+        let shared = make_test_shared();
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
+            // Simulate a stalled audio thread join or Media Foundation Finalize().
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            worker_shared.is_recording.store(false, Ordering::Release);
+        });
+
+        {
+            let mut active = lock_or_recover(&ACTIVE_RECORDER);
+            *active = Some(ActiveRecorder {
+                shared: Arc::clone(&shared),
+                worker: Some(worker),
+                done_rx: Some(done_rx),
+            });
+        }
+
+        let start = Instant::now();
+        let rc = stop_active_recorder_with_timeout(Duration::from_millis(80));
+        let elapsed = start.elapsed();
+        let _ = release_tx.try_send(());
+
+        assert_eq!(rc, STOP_TIMEOUT_ERROR_CODE);
+        assert!(shared.stop_requested.load(Ordering::Acquire));
+        assert!(!shared.is_recording.load(Ordering::Acquire));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "Expected stop to return near timeout bound, took {elapsed:?}"
+        );
+        let last_err = lock_or_recover(&LAST_ERROR).clone();
+        assert!(
+            last_err.to_lowercase().contains("timed out"),
+            "Expected timeout error message, got: {last_err}"
+        );
+    }
+
+    #[test]
+    fn islandos_recorder_stop_succeeds_promptly_when_worker_exits() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_last_error();
+
+        let shared = make_test_shared();
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _done_guard = SignalOnDrop::new(done_tx);
+            while !worker_shared.stop_requested.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            worker_shared.is_recording.store(false, Ordering::Release);
+        });
+
+        {
+            let mut active = lock_or_recover(&ACTIVE_RECORDER);
+            *active = Some(ActiveRecorder {
+                shared: Arc::clone(&shared),
+                worker: Some(worker),
+                done_rx: Some(done_rx),
+            });
+        }
+
+        let start = Instant::now();
+        let rc = islandos_recorder_stop();
+        assert_eq!(rc, 0);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(!shared.is_recording.load(Ordering::Acquire));
+        assert!(lock_or_recover(&LAST_ERROR).is_empty());
+    }
 }

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -12,11 +11,113 @@ using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
+    public interface IRecorderCameraOverlay : IDisposable
+    {
+        bool IsOpen { get; }
+        Task<(bool Ok, string Error)> StartAsync();
+    }
+
+    /// <summary>
+    /// Serializes camera overlay lifecycle transitions with a generation token so
+    /// concurrent toggles or a recording stop during async startup never leak an overlay.
+    /// </summary>
+    public sealed class RecorderCameraCoordinator
+    {
+        private int _generation;
+        private IRecorderCameraOverlay _activeOverlay;
+        private IRecorderCameraOverlay _pendingOverlay;
+
+        public bool IsOpen => _activeOverlay != null && _activeOverlay.IsOpen;
+
+        public void InvalidateAndDispose()
+        {
+            _generation++;
+            DisposeOverlay(ref _pendingOverlay);
+            DisposeOverlay(ref _activeOverlay);
+        }
+
+        public async Task<(bool Ok, bool Enabled, string Message, bool WasSuperseded)> SetEnabledAsync(
+            bool enable,
+            Func<IRecorderCameraOverlay> factory)
+        {
+            int myGeneration = ++_generation;
+
+            if (!enable)
+            {
+                DisposeOverlay(ref _pendingOverlay);
+                DisposeOverlay(ref _activeOverlay);
+                return (true, false, "Camera OFF", false);
+            }
+
+            if (_activeOverlay != null && _activeOverlay.IsOpen)
+            {
+                DisposeOverlay(ref _pendingOverlay);
+                return (true, true, "Camera ON", false);
+            }
+
+            DisposeOverlay(ref _pendingOverlay);
+
+            if (factory == null)
+            {
+                return (false, false, "Camera overlay unavailable.", false);
+            }
+
+            IRecorderCameraOverlay overlay = null;
+            try
+            {
+                overlay = factory();
+                _pendingOverlay = overlay;
+                var (ok, err) = await overlay.StartAsync();
+
+                if (ReferenceEquals(_pendingOverlay, overlay))
+                {
+                    _pendingOverlay = null;
+                }
+
+                if (myGeneration != _generation)
+                {
+                    try { overlay.Dispose(); } catch { }
+                    return (false, IsOpen, "", true);
+                }
+
+                if (!ok)
+                {
+                    try { overlay.Dispose(); } catch { }
+                    return (false, false, string.IsNullOrWhiteSpace(err) ? "Camera failed to start." : err, false);
+                }
+
+                DisposeOverlay(ref _activeOverlay);
+                _activeOverlay = overlay;
+                return (true, true, "Camera ON", false);
+            }
+            catch (Exception ex)
+            {
+                if (overlay != null && ReferenceEquals(_pendingOverlay, overlay))
+                {
+                    _pendingOverlay = null;
+                }
+                try { overlay?.Dispose(); } catch { }
+                if (myGeneration != _generation)
+                {
+                    return (false, IsOpen, "", true);
+                }
+                return (false, false, $"Camera error: {ex.Message}", false);
+            }
+        }
+
+        private static void DisposeOverlay(ref IRecorderCameraOverlay overlay)
+        {
+            var current = overlay;
+            overlay = null;
+            try { current?.Dispose(); } catch { }
+        }
+    }
+
     /// <summary>
     /// Coordinates the native Rust MP4/WASAPI/RNNoise screen recorder, window enumeration,
     /// and local user-scoped CLI command pipe (`IslandOS.exe --cmd "<command>"`).
     /// </summary>
-    public sealed class ScreenRecorderController : IDisposable
+    public sealed class ScreenRecorderController : IDisposable, IAsyncDisposable
     {
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -48,6 +149,27 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr OpenProcess(
+            uint dwDesiredAccess,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+            uint dwProcessId);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryFullProcessImageNameW(
+            IntPtr hProcess,
+            uint dwFlags,
+            [Out] char[] lpExeName,
+            ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
         {
@@ -59,13 +181,135 @@ namespace IslandOS.UI
 
         private const uint WDA_NONE = 0x00000000;
         private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+        private const int InitialPathBufferChars = 1024;
+        private const int MaxPathBufferChars = 32768;
+
+        internal static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(6);
+
+        internal const PipeOptions CommandPipeServerOptions =
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly;
+        internal const PipeOptions CommandPipeClientOptions =
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+        internal const TokenImpersonationLevel CommandPipeClientImpersonationLevel =
+            TokenImpersonationLevel.Identification;
 
         private readonly object _lock = new object();
+        private readonly Func<int> _isNativeRecording;
+        private readonly Func<string> _getNativeLastError;
+        private readonly Func<ulong> _getNativeElapsedMs;
+        private readonly Func<int> _nativeStop;
+        private readonly Func<string> _nativeGetLastError;
+        private readonly TimeSpan _stopTimeout;
+        private readonly object _shutdownStopLock = new object();
+        private Task _shutdownStopTask;
         private CancellationTokenSource _pipeCts;
         private NamedPipeServerStream _pipeServer;
-        private bool _disposed;
+        private Task<(bool Ok, string OutputPath, string Error)> _inFlightStopTask;
+        private int _disposed;
+
+        public ScreenRecorderController()
+            : this(
+                () => NativeInterop.islandos_recorder_is_recording(),
+                () => NativeInterop.GetRecorderLastError(),
+                () => NativeInterop.islandos_recorder_get_elapsed_ms(),
+                NativeInterop.islandos_recorder_stop,
+                DefaultStopTimeout)
+        {
+        }
+
+        internal ScreenRecorderController(
+            Func<int> nativeStop,
+            Func<string> nativeGetLastError,
+            TimeSpan? stopTimeout = null)
+            : this(
+                () => NativeInterop.islandos_recorder_is_recording(),
+                nativeGetLastError,
+                () => NativeInterop.islandos_recorder_get_elapsed_ms(),
+                nativeStop,
+                stopTimeout)
+        {
+        }
+
+        internal ScreenRecorderController(
+            Func<int> isNativeRecording,
+            Func<string> getNativeLastError,
+            Func<ulong> getNativeElapsedMs,
+            Func<int> nativeStop = null,
+            TimeSpan? stopTimeout = null)
+        {
+            _isNativeRecording = isNativeRecording ?? (() => NativeInterop.islandos_recorder_is_recording());
+            _getNativeLastError = getNativeLastError ?? (() => NativeInterop.GetRecorderLastError());
+            _getNativeElapsedMs = getNativeElapsedMs ?? (() => NativeInterop.islandos_recorder_get_elapsed_ms());
+            _nativeStop = nativeStop ?? NativeInterop.islandos_recorder_stop;
+            _nativeGetLastError = _getNativeLastError;
+            _stopTimeout = stopTimeout ?? DefaultStopTimeout;
+        }
 
         public RecorderStateSnapshot State { get; } = new RecorderStateSnapshot();
+
+        public static bool TryValidateStartPreconditions(
+            bool isRecordingActive,
+            bool isMicTestRunning,
+            out string errorMessage)
+        {
+            if (isRecordingActive)
+            {
+                errorMessage = "A recording is already in progress.";
+                return false;
+            }
+
+            if (isMicTestRunning)
+            {
+                errorMessage = "Wait for the mic test to finish before starting a recording.";
+                return false;
+            }
+
+            errorMessage = "";
+            return true;
+        }
+
+        public static Task<string> DispatchPipeCommandAsync(
+            Func<Action, bool> tryEnqueue,
+            Func<Task<string>> executeCommandAsync)
+        {
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (tryEnqueue == null || executeCommandAsync == null)
+            {
+                tcs.TrySetResult("Error: UI dispatcher unavailable.");
+                return tcs.Task;
+            }
+
+            bool enqueued;
+            try
+            {
+                enqueued = tryEnqueue(async () =>
+                {
+                    try
+                    {
+                        string reply = await executeCommandAsync();
+                        tcs.TrySetResult(reply ?? "OK");
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult($"Error: {ex.Message}");
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetResult($"Error: {ex.Message}");
+                return tcs.Task;
+            }
+
+            if (!enqueued)
+            {
+                tcs.TrySetResult("Error: UI dispatcher unavailable.");
+            }
+
+            return tcs.Task;
+        }
 
         public static void SetExcludeFromCapture(IntPtr hwnd, bool exclude)
         {
@@ -77,15 +321,36 @@ namespace IslandOS.UI
             catch { }
         }
 
-        public List<CapturableWindowInfo> EnumerateCapturableWindows(IntPtr ownHwnd)
+        public Task<List<CapturableWindowInfo>> EnumerateCapturableWindowsAsync(
+            IntPtr ownHwnd,
+            CancellationToken cancellationToken = default)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled<List<CapturableWindowInfo>>(cancellationToken);
+            }
+
+            return Task.Run(() => EnumerateCapturableWindows(ownHwnd, cancellationToken), cancellationToken);
+        }
+
+        public List<CapturableWindowInfo> EnumerateCapturableWindows(
+            IntPtr ownHwnd,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var results = new List<CapturableWindowInfo>();
+            var processNameCache = new Dictionary<uint, string>();
+            char[] pathBuffer = new char[InitialPathBufferChars];
             int currentPid = Environment.ProcessId;
 
             try
             {
                 EnumWindows((hWnd, _) =>
                 {
+                    if (cancellationToken.IsCancellationRequested)
+                        return false;
+
                     if (hWnd == IntPtr.Zero || hWnd == ownHwnd || !IsWindowVisible(hWnd))
                         return true;
 
@@ -107,13 +372,10 @@ namespace IslandOS.UI
                     GetWindowThreadProcessId(hWnd, out uint pid);
                     if (pid == (uint)currentPid) return true;
 
-                    string procName = "";
-                    try
-                    {
-                        using var p = Process.GetProcessById((int)pid);
-                        procName = p.ProcessName;
-                    }
-                    catch { }
+                    string procName = ResolveProcessNameCached(
+                        pid,
+                        processNameCache,
+                        p => TryGetProcessName(p, pathBuffer));
 
                     results.Add(new CapturableWindowInfo
                     {
@@ -124,16 +386,106 @@ namespace IslandOS.UI
                     return true;
                 }, IntPtr.Zero);
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch { }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             results.Sort((a, b) => string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase));
             return results;
+        }
+
+        internal static string ResolveProcessNameCached(
+            uint pid,
+            Dictionary<uint, string> cache,
+            Func<uint, string> lookupProcessName)
+        {
+            if (pid == 0 || lookupProcessName == null)
+            {
+                return "";
+            }
+
+            if (cache != null && cache.TryGetValue(pid, out string cached))
+            {
+                return cached;
+            }
+
+            string resolved = "";
+            try
+            {
+                resolved = lookupProcessName(pid) ?? "";
+            }
+            catch
+            {
+                resolved = "";
+            }
+
+            if (cache != null)
+            {
+                cache[pid] = resolved;
+            }
+
+            return resolved;
+        }
+
+        private static string TryGetProcessName(uint processId, char[] reusableBuffer)
+        {
+            if (processId == 0)
+            {
+                return "";
+            }
+
+            IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+            if (hProcess == IntPtr.Zero)
+            {
+                return "";
+            }
+
+            try
+            {
+                char[] buffer = (reusableBuffer != null && reusableBuffer.Length >= InitialPathBufferChars)
+                    ? reusableBuffer
+                    : new char[InitialPathBufferChars];
+                uint size = (uint)buffer.Length;
+                if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
+                {
+                    return Path.GetFileNameWithoutExtension(new string(buffer, 0, (int)size)) ?? "";
+                }
+
+                if (Marshal.GetLastWin32Error() == ERROR_INSUFFICIENT_BUFFER)
+                {
+                    buffer = new char[MaxPathBufferChars];
+                    size = (uint)buffer.Length;
+                    if (QueryFullProcessImageNameW(hProcess, 0, buffer, ref size) && size > 0)
+                    {
+                        return Path.GetFileNameWithoutExtension(new string(buffer, 0, (int)size)) ?? "";
+                    }
+                }
+
+                return "";
+            }
+            catch
+            {
+                return "";
+            }
+            finally
+            {
+                _ = CloseHandle(hProcess);
+            }
         }
 
         public (bool Ok, string OutputPath, string Error) StartRecording(IntPtr targetHwnd, uint fps = 30)
         {
             lock (_lock)
             {
+                if (_inFlightStopTask != null)
+                {
+                    return (false, "", "Stopping previous recording...");
+                }
+
                 if (State.IsRecording)
                 {
                     return (false, "", "A recording is already in progress.");
@@ -184,31 +536,158 @@ namespace IslandOS.UI
 
         public (bool Ok, string OutputPath, string Error) StopRecording()
         {
+            return StopRecordingAsync().GetAwaiter().GetResult();
+        }
+
+        public Task<(bool Ok, string OutputPath, string Error)> StopRecordingAsync(CancellationToken cancellationToken = default)
+        {
+            Task<(bool Ok, string OutputPath, string Error)> stopTask;
+
             lock (_lock)
             {
-                if (!State.IsRecording)
+                if (_inFlightStopTask != null)
                 {
-                    return (true, State.LastOutputPath, "");
+                    stopTask = _inFlightStopTask;
+                }
+                else if (!State.IsRecording)
+                {
+                    return Task.FromResult((true, State.LastOutputPath, ""));
+                }
+                else
+                {
+                    string outputPath = State.LastOutputPath;
+                    stopTask = StopRecordingCoreAsync(outputPath);
+                    if (!stopTask.IsCompleted)
+                    {
+                        _inFlightStopTask = stopTask;
+                    }
+                }
+            }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                return stopTask.WaitAsync(cancellationToken);
+            }
+
+            return stopTask;
+        }
+
+        private async Task<(bool Ok, string OutputPath, string Error)> StopRecordingCoreAsync(string outputPath)
+        {
+            try
+            {
+                Task<(int Rc, string Err)> nativeStopTask = Task.Run(() =>
+                {
+                    int rc = _nativeStop();
+                    string err = _nativeGetLastError();
+                    return (rc, err);
+                });
+
+                using var timeoutCts = new CancellationTokenSource(_stopTimeout);
+                Task delayTask = Task.Delay(_stopTimeout, timeoutCts.Token);
+                Task completed = await Task.WhenAny(nativeStopTask, delayTask).ConfigureAwait(false);
+
+                if (completed != nativeStopTask)
+                {
+                    _ = nativeStopTask.ContinueWith(
+                        static t => _ = t.Exception,
+                        TaskContinuationOptions.OnlyOnFaulted);
+
+                    const string timeoutError = "Timed out waiting for screen recorder to stop.";
+                    lock (_lock)
+                    {
+                        State.IsRecording = false;
+                        State.IsPaused = false;
+                        State.StatusMessage = timeoutError;
+                    }
+
+                    return (false, outputPath, timeoutError);
                 }
 
-                try
+                timeoutCts.Cancel();
+                var (rc, err) = await nativeStopTask.ConfigureAwait(false);
+                if (rc != 0 && string.IsNullOrWhiteSpace(err))
                 {
-                    NativeInterop.islandos_recorder_stop();
-                    string err = NativeInterop.GetRecorderLastError();
+                    err = $"Recorder failed to stop cleanly (code {rc}).";
+                }
+
+                bool ok = rc == 0 && string.IsNullOrWhiteSpace(err);
+                lock (_lock)
+                {
                     State.IsRecording = false;
                     State.IsPaused = false;
-                    State.StatusMessage = string.IsNullOrWhiteSpace(err)
-                        ? $"Saved: {Path.GetFileName(State.LastOutputPath)}"
+                    State.StatusMessage = ok
+                        ? $"Saved: {Path.GetFileName(outputPath)}"
                         : err;
-                    return (string.IsNullOrWhiteSpace(err), State.LastOutputPath, err);
                 }
-                catch (Exception ex)
+
+                return (ok, outputPath, err ?? "");
+            }
+            catch (Exception ex)
+            {
+                lock (_lock)
                 {
                     State.IsRecording = false;
                     State.IsPaused = false;
                     State.StatusMessage = $"Stop error: {ex.Message}";
-                    return (false, State.LastOutputPath, ex.Message);
                 }
+
+                return (false, outputPath, ex.Message);
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _inFlightStopTask = null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Requests a best-effort stop and MP4 finalization bounded by <paramref name="timeout"/>,
+        /// safe to invoke from Windows shutdown (<c>WM_QUERYENDSESSION</c>), <c>ProcessExit</c>,
+        /// and unhandled-exception handlers without hanging indefinitely or deadlocking on re-entry.
+        /// </summary>
+        public bool TryStopRecordingWithTimeout(TimeSpan timeout)
+        {
+            if (!State.IsRecording)
+            {
+                return true;
+            }
+
+            Task stopTask;
+            lock (_shutdownStopLock)
+            {
+                if (!State.IsRecording)
+                {
+                    return true;
+                }
+
+                if (_shutdownStopTask == null || _shutdownStopTask.IsCompleted)
+                {
+                    _shutdownStopTask = Task.Run(() =>
+                    {
+                        try
+                        {
+                            StopRecording();
+                        }
+                        catch
+                        {
+                            // Best-effort shutdown stop must never throw.
+                        }
+                    });
+                }
+
+                stopTask = _shutdownStopTask;
+            }
+
+            try
+            {
+                return stopTask.Wait(timeout);
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -346,7 +825,17 @@ namespace IslandOS.UI
             if (!State.IsRecording) return State.Elapsed;
             try
             {
-                ulong ms = NativeInterop.islandos_recorder_get_elapsed_ms();
+                if (_isNativeRecording() == 0)
+                {
+                    string err = _getNativeLastError();
+                    if (!string.IsNullOrWhiteSpace(err))
+                    {
+                        State.StatusMessage = err;
+                    }
+                    return State.Elapsed;
+                }
+
+                ulong ms = _getNativeElapsedMs();
                 State.Elapsed = TimeSpan.FromMilliseconds(ms);
             }
             catch { }
@@ -359,8 +848,8 @@ namespace IslandOS.UI
             string lastError = "";
             try
             {
-                isRecording = NativeInterop.islandos_recorder_is_recording() != 0;
-                lastError = NativeInterop.GetRecorderLastError();
+                isRecording = _isNativeRecording() != 0;
+                lastError = _getNativeLastError();
             }
             catch (Exception ex)
             {
@@ -397,7 +886,7 @@ namespace IslandOS.UI
             NamedPipeServerStream server;
             lock (_lock)
             {
-                if (_disposed || _pipeCts != null) return;
+                if (Volatile.Read(ref _disposed) != 0 || _pipeCts != null) return;
 
                 try
                 {
@@ -407,7 +896,7 @@ namespace IslandOS.UI
                         PipeDirection.InOut,
                         maxNumberOfServerInstances: 1,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly,
+                        CommandPipeServerOptions,
                         inBufferSize: 4096,
                         outBufferSize: 4096);
                 }
@@ -527,8 +1016,8 @@ namespace IslandOS.UI
                     ".",
                     pipeName,
                     PipeDirection.InOut,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                    TokenImpersonationLevel.Identification);
+                    CommandPipeClientOptions,
+                    CommandPipeClientImpersonationLevel);
                 await client.ConnectAsync(timeoutMs).ConfigureAwait(false);
 
                 using var writer = new StreamWriter(client, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };
@@ -548,7 +1037,7 @@ namespace IslandOS.UI
             }
         }
 
-        public void Dispose()
+        private bool ReleasePipeResourcesAndCheckRecording()
         {
             CancellationTokenSource pipeCts;
             NamedPipeServerStream pipeServer;
@@ -556,23 +1045,48 @@ namespace IslandOS.UI
 
             lock (_lock)
             {
-                if (_disposed) return;
-                _disposed = true;
-
                 pipeCts = _pipeCts;
                 _pipeCts = null;
                 pipeServer = _pipeServer;
                 _pipeServer = null;
-                shouldStopRecording = State.IsRecording;
+                shouldStopRecording = State.IsRecording || _inFlightStopTask != null;
             }
 
             try { pipeCts?.Cancel(); } catch { }
             try { pipeServer?.Dispose(); } catch { }
             try { pipeCts?.Dispose(); } catch { }
 
+            return shouldStopRecording;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
             if (shouldStopRecording)
             {
-                StopRecording();
+                await StopRecordingAsync().ConfigureAwait(false);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
+            if (shouldStopRecording)
+            {
+                Task stopTask = StopRecordingAsync();
+                _ = stopTask.ContinueWith(
+                    static t => _ = t.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted);
             }
         }
     }

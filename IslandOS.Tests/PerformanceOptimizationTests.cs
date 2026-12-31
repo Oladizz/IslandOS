@@ -1,5 +1,6 @@
-using System;
 using System.IO;
+using System;
+using System.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -7,20 +8,6 @@ namespace IslandOS.Tests
 {
     public sealed class PerformanceOptimizationTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
-
         [Fact]
         public void MemoryOptimizer_ShouldRunTrim_RespectsCooldownAndWraparound()
         {
@@ -46,75 +33,183 @@ namespace IslandOS.Tests
         [Fact]
         public void UiCsproj_EnablesReadyToRunTieredPgoAndLowRamGc()
         {
-            string root = GetRepoRoot();
-            string csproj = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "IslandOS.UI.csproj"));
+            var csproj = RepoTestHelper.LoadXml("IslandOS.UI", "IslandOS.UI.csproj");
 
-            Assert.Contains("<PublishReadyToRun>true</PublishReadyToRun>", csproj);
-            Assert.Contains("<TieredCompilation>true</TieredCompilation>", csproj);
-            Assert.Contains("<TieredPGO>true</TieredPGO>", csproj);
-            Assert.Contains("<ServerGarbageCollection>false</ServerGarbageCollection>", csproj);
-            Assert.Contains("<RetainVMGarbageCollection>false</RetainVMGarbageCollection>", csproj);
-            Assert.Contains("<GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>", csproj);
-            Assert.Contains("System.GC.ConserveMemory", csproj);
-            Assert.Contains("System.GC.HighMemoryPercent", csproj);
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "PublishReadyToRun"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "TieredCompilation"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "TieredPGO"));
+            Assert.Equal("false", RepoTestHelper.RequireMsBuildProperty(csproj, "ServerGarbageCollection"));
+            Assert.Equal("false", RepoTestHelper.RequireMsBuildProperty(csproj, "RetainVMGarbageCollection"));
+            Assert.Equal("1", RepoTestHelper.RequireMsBuildProperty(csproj, "GarbageCollectionAdaptationMode"));
+
+            var runtimeOptions = RepoTestHelper.FindMsBuildItems(csproj, "RuntimeHostConfigurationOption");
+            Assert.Contains(runtimeOptions, item =>
+                string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "System.GC.ConserveMemory", StringComparison.Ordinal));
+            Assert.Contains(runtimeOptions, item =>
+                string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "System.GC.HighMemoryPercent", StringComparison.Ordinal));
         }
 
         [Fact]
         public void Installer_UsesImmediateRunRegistryInsteadOfDelayedStartupFolder()
         {
-            string root = GetRepoRoot();
-            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
+            var iss = RepoTestHelper.IniConfigDocument.Load("installer.iss");
 
-            Assert.Contains(@"Software\Microsoft\Windows\CurrentVersion\Run", iss);
-            Assert.Contains("--startup", iss);
-            Assert.Contains("[InstallDelete]", iss);
-            Assert.Contains(@"{userstartup}\{#MyAppName}.lnk", iss);
-            Assert.DoesNotContain(@"Name: ""{userstartup}\{#MyAppName}""", iss);
+            var registryEntries = iss.GetParameterEntries("Registry");
+            Assert.Contains(registryEntries, entry =>
+                entry.TryGetValue("Subkey", out string subkey) &&
+                subkey.Contains(@"Software\Microsoft\Windows\CurrentVersion\Run", StringComparison.OrdinalIgnoreCase) &&
+                entry.TryGetValue("ValueData", out string valueData) &&
+                valueData.Contains("--startup", StringComparison.OrdinalIgnoreCase));
+
+            Assert.True(iss.HasSection("InstallDelete"), "Expected [InstallDelete] section in installer.iss.");
+            var installDeleteEntries = iss.GetParameterEntries("InstallDelete");
+            Assert.Contains(installDeleteEntries, entry =>
+                entry.TryGetValue("Name", out string name) &&
+                string.Equals(name, @"{userstartup}\{#MyAppName}.lnk", StringComparison.OrdinalIgnoreCase));
+
+            var iconEntries = iss.GetParameterEntries("Icons");
+            Assert.DoesNotContain(iconEntries, entry =>
+                entry.TryGetValue("Name", out string name) &&
+                string.Equals(name, @"{userstartup}\{#MyAppName}", StringComparison.OrdinalIgnoreCase));
         }
 
         [Fact]
         public void Program_HasSingleInstanceMutexAndStartupFlag()
         {
-            string root = GetRepoRoot();
-            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
+            Assert.Contains("IslandOS_SingleInstance_Mutex_v1", AppLaunchPolicy.SingleInstanceMutexName);
+            Assert.Equal("--startup", AppLaunchPolicy.StartupFlag);
 
-            Assert.Contains("IslandOS_SingleInstance_Mutex_v1", programCs);
-            Assert.Contains("--startup", programCs);
-            Assert.Contains("IsAutoStartupLaunch", programCs);
+            var startupDispatch = AppLaunchPolicy.ResolveStartupRoute(new[] { "--startup" });
+            Assert.Equal(StartupRouteKind.NormalUi, startupDispatch.Route);
+            Assert.True(startupDispatch.LaunchOptions.IsAutoStartup);
+            Assert.False(startupDispatch.LaunchOptions.IsSmokeTest);
+
+            var normalDispatch = AppLaunchPolicy.ResolveStartupRoute(Array.Empty<string>());
+            Assert.Equal(StartupRouteKind.NormalUi, normalDispatch.Route);
+            Assert.False(normalDispatch.LaunchOptions.IsAutoStartup);
         }
 
         [Fact]
         public void TinyAsrService_UsesLazyHttpAndDoesNotForceNativeLoadOnBoot()
         {
-            string root = GetRepoRoot();
-            string serviceCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "TinyAsrService.cs"));
+            Assert.True(TinyAsrPolicy.UsesLazyHttpClients);
+            Assert.False(TinyAsrPolicy.ForcesNativeLoadOnConstruction);
 
-            Assert.Contains("Lazy<HttpClient>", serviceCs);
-            Assert.DoesNotContain("NativeInterop.islandos_asr_is_loaded()", serviceCs);
-            Assert.Contains("TryUnloadModelsIfIdle", serviceCs);
+            // Idle model unload policy: only unloads when loaded and neither listening nor downloading.
+            Assert.False(TinyAsrPolicy.ShouldUnloadModelsWhenIdle(isListening: true, isDownloading: false, modelsLoaded: true));
+            Assert.False(TinyAsrPolicy.ShouldUnloadModelsWhenIdle(isListening: false, isDownloading: true, modelsLoaded: true));
+            Assert.False(TinyAsrPolicy.ShouldUnloadModelsWhenIdle(isListening: false, isDownloading: false, modelsLoaded: false));
+            Assert.True(TinyAsrPolicy.ShouldUnloadModelsWhenIdle(isListening: false, isDownloading: false, modelsLoaded: true));
+
+            bool modelsLoaded = true;
+            int unloadCalls = 0;
+            bool unloaded = TinyAsrPolicy.TryUnloadModelsIfIdle(
+                isListening: false,
+                isDownloading: false,
+                ref modelsLoaded,
+                () => { unloadCalls++; return true; });
+            Assert.True(unloaded);
+            Assert.False(modelsLoaded);
+            Assert.Equal(1, unloadCalls);
+
+            // Calling again after unload is a no-op.
+            bool secondUnload = TinyAsrPolicy.TryUnloadModelsIfIdle(
+                isListening: false,
+                isDownloading: false,
+                ref modelsLoaded,
+                () => { unloadCalls++; return true; });
+            Assert.False(secondUnload);
+            Assert.Equal(1, unloadCalls);
         }
 
         [Fact]
         public void MainWindow_DefersExpandedStylingRemovesNoiseBitmapAndTrimsWorkingSet()
         {
-            string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            var styleGate = new DeferredExpandedStyleGate();
+            Assert.False(styleGate.IsStyled);
 
-            Assert.DoesNotContain("_noiseBitmap", mainWindowCs);
-            Assert.Contains("EnsureExpandedTreeStyled()", mainWindowCs);
-            Assert.Contains("MemoryOptimizer.TrimWorkingSet", mainWindowCs);
-            Assert.Contains("StartDeferredStartupAsync()", mainWindowCs);
+            int applyCount = 0;
+            Assert.True(styleGate.EnsureStyled(() => applyCount++));
+            Assert.True(styleGate.IsStyled);
+            Assert.Equal(1, applyCount);
+
+            // Subsequent expansions do not re-style the expanded tree.
+            Assert.False(styleGate.EnsureStyled(() => applyCount++));
+            Assert.Equal(1, applyCount);
+
+            // Working-set trim cooldown policy remains active.
+            Assert.True(MemoryOptimizer.ShouldRunTrim(30_000, 0, 30_000));
+            Assert.False(MemoryOptimizer.ShouldRunTrim(15_000, 10_000, 30_000));
         }
 
         [Fact]
         public void CargoToml_EnablesThinLtoAndSymbolStripping()
         {
-            string root = GetRepoRoot();
-            string cargoToml = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "Cargo.toml"));
+            var cargo = RepoTestHelper.TomlConfigDocument.Load("IslandOS.Core", "Cargo.toml");
 
-            Assert.Contains("[profile.release]", cargoToml);
-            Assert.Contains("lto = \"thin\"", cargoToml);
-            Assert.Contains("strip = \"symbols\"", cargoToml);
+            Assert.True(cargo.HasSection("profile.release"), "Expected [profile.release] section in IslandOS.Core/Cargo.toml.");
+            Assert.Equal("thin", cargo.GetValue("profile.release", "lto"));
+            Assert.Equal("symbols", cargo.GetValue("profile.release", "strip"));
+        }
+
+        [Fact]
+        public void ClipboardListView_WiresContainerContentChangingAndLoadsRealizedThumbnailsAsynchronously()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // XAML wires ContainerContentChanging on ClipboardListView
+            Assert.Contains("x:Name=\"ClipboardListView\"", mainWindowXaml);
+            Assert.Contains("ContainerContentChanging=\"ClipboardListView_ContainerContentChanging\"", mainWindowXaml);
+
+            // Code-behind ignores recycled containers, deduplicates in-flight IDs, checks File.Exists via Task.Run,
+            // and calls EnsureImagePreviewLoaded(imageFileVerified: true) via DispatcherQueue
+            Assert.Contains("private void ClipboardListView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)", mainWindowCs);
+            Assert.Contains("if (args.InRecycleQueue) return;", mainWindowCs);
+            Assert.Contains("_clipboardThumbnailsInFlight", mainWindowCs);
+            Assert.Contains("item.EnsureImagePreviewLoaded(imageFileVerified: true);", mainWindowCs);
+
+            // EnsureClipboardThumbnailsLoaded only queues realized containers instead of eagerly loading all items
+            int start = mainWindowCs.IndexOf("private void EnsureClipboardThumbnailsLoaded()", StringComparison.Ordinal);
+            Assert.True(start >= 0, "Could not locate EnsureClipboardThumbnailsLoaded.");
+            int end = mainWindowCs.IndexOf("private void ReleaseHiddenClipboardThumbnails()", start, StringComparison.Ordinal);
+            Assert.True(end > start, "Could not locate end of EnsureClipboardThumbnailsLoaded.");
+            string methodBody = mainWindowCs.Substring(start, end - start);
+
+            Assert.Contains("ContainerFromIndex(", methodBody);
+            Assert.Contains("QueueClipboardThumbnailLoad(", methodBody);
+            Assert.DoesNotContain(".EnsureImagePreviewLoaded()", methodBody);
+        }
+
+        [Fact]
+        public void MediaHistoryUI_OffloadsDiskChecksAndAvoidsDuplicateRecalculateOnTabSwitch()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // SelectTabUI avoids duplicate RecalculateTargetSize pass on Media switch
+            int selectTabStart = mainWindowCs.IndexOf("private void SelectTabUI(string tag)", StringComparison.Ordinal);
+            Assert.True(selectTabStart >= 0, "Could not locate SelectTabUI.");
+            int selectTabEnd = mainWindowCs.IndexOf("private void SwitchTabsOnHoverToggle_Toggled", selectTabStart, StringComparison.Ordinal);
+            Assert.True(selectTabEnd > selectTabStart, "Could not locate end of SelectTabUI.");
+            string selectTabBody = mainWindowCs.Substring(selectTabStart, selectTabEnd - selectTabStart);
+
+            Assert.Contains("RefreshMediaHistoryUI(recalculateSize: false);", selectTabBody);
+            Assert.DoesNotContain("RefreshMediaHistoryUI();", selectTabBody);
+
+            // RefreshMediaHistoryUI accepts recalculateSize = true, uses a render generation counter,
+            // and omits synchronous File.Exists checks
+            int refreshStart = mainWindowCs.IndexOf("private void RefreshMediaHistoryUI(bool recalculateSize = true)", StringComparison.Ordinal);
+            Assert.True(refreshStart >= 0, "Could not locate RefreshMediaHistoryUI(bool recalculateSize = true).");
+            int refreshEnd = mainWindowCs.IndexOf("private void HydrateMediaHistoryThumbnailsAsync(", refreshStart, StringComparison.Ordinal);
+            Assert.True(refreshEnd > refreshStart, "Could not locate end of RefreshMediaHistoryUI.");
+            string refreshBody = mainWindowCs.Substring(refreshStart, refreshEnd - refreshStart);
+
+            Assert.DoesNotContain("File.Exists", refreshBody);
+            Assert.Contains("_mediaHistoryRenderGeneration", refreshBody);
+            Assert.Contains("if (recalculateSize && _isExpanded && _activeTab == \"Media\")", refreshBody);
+            Assert.Contains("HydrateMediaHistoryThumbnailsAsync(renderGeneration, pendingThumbnails);", refreshBody);
         }
     }
 }

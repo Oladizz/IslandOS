@@ -4,6 +4,21 @@ using System.Threading;
 
 namespace IslandOS.UI
 {
+    public enum StartupRouteKind
+    {
+        NormalUi,
+        DataGuardHelper,
+        RecorderCliCommand
+    }
+
+    public sealed class StartupDispatchPlan
+    {
+        public StartupRouteKind Route { get; init; }
+        public string CliCommandText { get; init; } = "";
+        public AppLaunchOptions LaunchOptions { get; init; } = new AppLaunchOptions();
+        public bool IsPostUpdateRelaunch { get; init; }
+    }
+
     public sealed class AppLaunchOptions
     {
         public bool IsAutoStartup { get; init; }
@@ -11,7 +26,7 @@ namespace IslandOS.UI
     }
 
     /// <summary>
-    /// Pure, platform-independent startup argument and single-instance lock policy (unit tested).
+    /// Pure, platform-independent startup argument routing, launch lifecycle, and single-instance lock policy (unit tested).
     /// </summary>
     public static class AppLaunchPolicy
     {
@@ -26,6 +41,111 @@ namespace IslandOS.UI
         public static readonly TimeSpan SingleInstanceAcquireTimeout = TimeSpan.FromSeconds(5);
 
         public static readonly TimeSpan SingleInstanceRetryInterval = TimeSpan.FromMilliseconds(100);
+        public static readonly TimeSpan SmokeTestExitDelay = TimeSpan.FromSeconds(2);
+
+        public static bool ShouldScheduleSmokeTestExit(bool isSmokeTest)
+        {
+            return isSmokeTest;
+        }
+
+        /// <summary>
+        /// Resolves startup arguments before WinUI Application.Start runs:
+        /// 1) Data Guard elevated helper mode (--data-guard-helper)
+        /// 2) Screen recorder CLI forwarding (--cmd / --record-cmd)
+        /// 3) Standard desktop UI launch (with --startup, --smoke-test, --post-update flags)
+        /// </summary>
+        public static StartupDispatchPlan ResolveStartupRoute(string[] args)
+        {
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0], DataGuardPipeProtocol.HelperFlag, StringComparison.Ordinal))
+            {
+                return new StartupDispatchPlan
+                {
+                    Route = StartupRouteKind.DataGuardHelper
+                };
+            }
+
+            if (args != null && args.Length >= 2 &&
+                (string.Equals(args[0], ScreenRecorderCommandParser.CliFlag, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(args[0], ScreenRecorderCommandParser.LegacyCliFlag, StringComparison.OrdinalIgnoreCase)))
+            {
+                return new StartupDispatchPlan
+                {
+                    Route = StartupRouteKind.RecorderCliCommand,
+                    CliCommandText = string.Join(" ", args, 1, args.Length - 1)
+                };
+            }
+
+            return new StartupDispatchPlan
+            {
+                Route = StartupRouteKind.NormalUi,
+                LaunchOptions = ParseLaunchOptions(args),
+                IsPostUpdateRelaunch = AppUpdatePolicy.HasPostUpdateRelaunchArg(args)
+            };
+        }
+
+        /// <summary>
+        /// Executes the standard UI launch lifecycle with strict ordering:
+        /// 1) Acquire single-instance lock (bounded wait on post-update relaunch).
+        /// 2) Unless smoke-testing, check and apply any pending update (releasing lock before handoff).
+        /// 3) In smoke-test mode, verify native core exports before starting UI.
+        /// 4) Start UI application and always release single-instance lock in finally.
+        /// </summary>
+        public static int ExecuteNormalLaunchLifecycle(
+            AppLaunchOptions options,
+            bool isPostUpdateRelaunch,
+            Func<bool, bool> tryAcquireSingleInstanceLock,
+            Action onSingleInstanceLockFailed,
+            Func<bool> tryApplyPendingUpdateOnLaunch,
+            Action onStartingUi,
+            Action verifyNativeCoreLoaded,
+            Action runUiApplication,
+            Func<bool> hasSmokeTestFailed,
+            Action<Exception> onFatalException,
+            Action releaseSingleInstanceLock)
+        {
+            bool isSmokeTest = options?.IsSmokeTest ?? false;
+
+            if (tryAcquireSingleInstanceLock == null || !tryAcquireSingleInstanceLock(isPostUpdateRelaunch))
+            {
+                onSingleInstanceLockFailed?.Invoke();
+                return isSmokeTest ? 1 : 0;
+            }
+
+            try
+            {
+                if (!isSmokeTest && tryApplyPendingUpdateOnLaunch != null && tryApplyPendingUpdateOnLaunch())
+                {
+                    releaseSingleInstanceLock?.Invoke();
+                    return 0;
+                }
+
+                onStartingUi?.Invoke();
+
+                if (isSmokeTest)
+                {
+                    verifyNativeCoreLoaded?.Invoke();
+                }
+
+                runUiApplication?.Invoke();
+
+                if (isSmokeTest)
+                {
+                    return (hasSmokeTestFailed != null && hasSmokeTestFailed()) ? 1 : 0;
+                }
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                onFatalException?.Invoke(ex);
+                return 1;
+            }
+            finally
+            {
+                releaseSingleInstanceLock?.Invoke();
+            }
+        }
 
         public static AppLaunchOptions ParseLaunchOptions(string[] args)
         {

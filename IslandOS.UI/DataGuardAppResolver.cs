@@ -682,6 +682,118 @@ namespace IslandOS.UI
             return result;
         }
 
+        public static DataGuardAppEntry FindMatchingAppEntry(
+            string appName,
+            string attributionId,
+            IEnumerable<DataGuardAppEntry> entries)
+        {
+            if (entries == null)
+            {
+                return null;
+            }
+
+            List<DataGuardAppEntry> list = entries as List<DataGuardAppEntry> ?? entries.Where(e => e != null).ToList();
+            if (list.Count == 0)
+            {
+                return null;
+            }
+
+            // 1. Exact executable path match from attributionId if it is a valid Windows .exe path.
+            if (!string.IsNullOrWhiteSpace(attributionId) &&
+                IsValidWindowsExecutablePath(attributionId, out _))
+            {
+                string attrKey = NormalizePathKey(attributionId);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    DataGuardAppEntry entry = list[i];
+                    if (string.Equals(NormalizePathKey(entry.ExecutablePath), attrKey, StringComparison.Ordinal))
+                    {
+                        return entry;
+                    }
+
+                    if (entry.ResolvedExecutablePaths != null)
+                    {
+                        for (int j = 0; j < entry.ResolvedExecutablePaths.Count; j++)
+                        {
+                            if (string.Equals(NormalizePathKey(entry.ResolvedExecutablePaths[j]), attrKey, StringComparison.Ordinal))
+                            {
+                                return entry;
+                            }
+                        }
+                    }
+                }
+            }
+
+            string trimmedName = (appName ?? "").Trim();
+            string friendlyFromAttr = !string.IsNullOrWhiteSpace(attributionId)
+                ? GetFriendlyAppName(attributionId)
+                : "";
+
+            // 2. Exact DisplayName match.
+            if (!string.IsNullOrEmpty(trimmedName))
+            {
+                DataGuardAppEntry exactDisplay = list.FirstOrDefault(e =>
+                    string.Equals(e.DisplayName?.Trim(), trimmedName, StringComparison.OrdinalIgnoreCase));
+                if (exactDisplay != null)
+                {
+                    return exactDisplay;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(friendlyFromAttr))
+            {
+                DataGuardAppEntry attrDisplay = list.FirstOrDefault(e =>
+                    string.Equals(e.DisplayName?.Trim(), friendlyFromAttr, StringComparison.OrdinalIgnoreCase));
+                if (attrDisplay != null)
+                {
+                    return attrDisplay;
+                }
+            }
+
+            // 3. Exact process / executable file stem match.
+            if (!string.IsNullOrEmpty(trimmedName))
+            {
+                string nameStem = trimmedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    ? trimmedName.Substring(0, trimmedName.Length - 4)
+                    : trimmedName;
+
+                DataGuardAppEntry procMatch = list.FirstOrDefault(e =>
+                {
+                    string exeName = GetWindowsFileName(e.ExecutablePath);
+                    string exeStem = exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        ? exeName.Substring(0, exeName.Length - 4)
+                        : exeName;
+                    string procStem = (e.ProcessName ?? "").EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        ? e.ProcessName.Substring(0, e.ProcessName.Length - 4)
+                        : (e.ProcessName ?? "");
+                    return string.Equals(exeName, trimmedName, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(exeStem, nameStem, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(procStem, nameStem, StringComparison.OrdinalIgnoreCase);
+                });
+
+                if (procMatch != null)
+                {
+                    return procMatch;
+                }
+
+                // 4. Case-insensitive substring fallback (prefer running/allowed entry).
+                DataGuardAppEntry containsMatch = list
+                    .Where(e =>
+                        (!string.IsNullOrEmpty(e.DisplayName) && e.DisplayName.Contains(trimmedName, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrEmpty(e.ProcessName) && e.ProcessName.Contains(nameStem, StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(e => e.IsAllowed)
+                    .ThenByDescending(e => e.IsRunning)
+                    .FirstOrDefault();
+
+                if (containsMatch != null)
+                {
+                    return containsMatch;
+                }
+            }
+
+            return null;
+        }
+
         private static void TryAddAllowedPath(string path, HashSet<string> seen, List<string> result)
         {
             if (result.Count >= DataGuardPipeProtocol.MaxAllowedExecutables)

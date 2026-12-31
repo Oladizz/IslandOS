@@ -350,4 +350,55 @@ namespace IslandOS.UI
                 : $"{minutes:D2}:{seconds:D2}";
         }
     }
+
+    public static class CameraOverlayPositionHelper
+    {
+        public const int DefaultMarginRightLogical = 28;
+        public const int DefaultMarginBottomLogical = 76;
+
+        public static (int X, int Y) ClampPosition(int x, int y, int bubbleSize, int screenWidth, int screenHeight)
+        {
+            int safeBubbleSize = Math.Max(0, bubbleSize);
+            int maxX = Math.Max(0, screenWidth - safeBubbleSize);
+            int maxY = Math.Max(0, screenHeight - safeBubbleSize);
+            return (Math.Clamp(x, 0, maxX), Math.Clamp(y, 0, maxY));
+        }
+
+        public static (int X, int Y) ComputeNudgedPosition(
+            int currentX,
+            int currentY,
+            int dxLogical,
+            int dyLogical,
+            double dpiScale,
+            int bubbleSize,
+            int screenWidth,
+            int screenHeight)
+        {
+            double safeScale = dpiScale > 0 && !double.IsNaN(dpiScale) && !double.IsInfinity(dpiScale)
+                ? dpiScale
+                : 1.0;
+            int dxPhys = (int)Math.Round(dxLogical * safeScale);
+            int dyPhys = (int)Math.Round(dyLogical * safeScale);
+            return ClampPosition(currentX + dxPhys, currentY + dyPhys, bubbleSize, screenWidth, screenHeight);
+        }
+
+        public static (int X, int Y) ComputeDefaultPosition(
+            double dpiScale,
+            int bubbleSize,
+            int screenWidth,
+            int screenHeight)
+        {
+            double safeScale = dpiScale > 0 && !double.IsNaN(dpiScale) && !double.IsInfinity(dpiScale)
+                ? dpiScale
+                : 1.0;
+            int marginRight = (int)Math.Round(DefaultMarginRightLogical * safeScale);
+            int marginBottom = (int)Math.Round(DefaultMarginBottomLogical * safeScale);
+            return ClampPosition(
+                screenWidth - bubbleSize - marginRight,
+                screenHeight - bubbleSize - marginBottom,
+                bubbleSize,
+                screenWidth,
+                screenHeight);
+        }
+    }
 }

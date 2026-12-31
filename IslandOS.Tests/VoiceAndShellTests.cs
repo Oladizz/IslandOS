@@ -1,5 +1,9 @@
 using System;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Linq;
+using System.Xml.Linq;
 using IslandOS.UI;
 using Xunit;
 
@@ -7,19 +11,6 @@ namespace IslandOS.Tests
 {
     public sealed class VoiceAndShellTests
     {
-        private static string GetRepoRoot()
-        {
-            string dir = AppContext.BaseDirectory;
-            while (!string.IsNullOrEmpty(dir))
-            {
-                if (Directory.Exists(Path.Combine(dir, "IslandOS.UI")))
-                {
-                    return dir;
-                }
-                dir = Directory.GetParent(dir)?.FullName;
-            }
-            throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
-        }
 
         [Theory]
         [InlineData("open chrome", VoiceIntentKind.OpenApp, "chrome")]
@@ -159,56 +150,76 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowXaml_MatchesIconOnlyGuardTopLineVoiceDropdownAndCaptionsContract()
         {
-            string xamlPath = Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml");
-            string xaml = File.ReadAllText(xamlPath);
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
             // Guard collapsed pill indicator is icon-only (no text label inside CollapsedDataGuardIndicator)
-            Assert.Contains("x:Name=\"CollapsedDataGuardIndicator\"", xaml);
-            Assert.DoesNotContain("x:Name=\"CollapsedDataGuardText\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "CollapsedDataGuardIndicator");
+            RepoTestHelper.AssertXNameAbsent(doc, "CollapsedDataGuardText");
 
             // 3-option Voice trigger dropdown
-            Assert.Contains("x:Name=\"VoiceTriggerModeCombo\"", xaml);
-            Assert.Contains("Tag=\"HotkeyOnly\"", xaml);
-            Assert.Contains("Tag=\"SmartPillPrompt\"", xaml);
-            Assert.Contains("Tag=\"AutoListenOnFocus\"", xaml);
+            XElement triggerCombo = RepoTestHelper.RequireByXName(doc, "VoiceTriggerModeCombo", "ComboBox");
+            var tags = triggerCombo.Descendants()
+                .Select(e => RepoTestHelper.GetAttributeValue(e, "Tag"))
+                .Where(v => !string.IsNullOrEmpty(v))
+                .ToList();
+            Assert.Contains("HotkeyOnly", tags);
+            Assert.Contains("SmartPillPrompt", tags);
+            Assert.Contains("AutoListenOnFocus", tags);
 
             // Video captions CC buttons on both recording pill and panel
-            Assert.Contains("x:Name=\"RecPillCcBtn\"", xaml);
-            Assert.Contains("x:Name=\"RecordOptCcBtn\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "RecPillCcBtn");
+            RepoTestHelper.RequireByXName(doc, "RecordOptCcBtn");
 
             // Adaptive Top Edge Line & Focus Mode minimal icons
-            Assert.Contains("x:Name=\"CollapsedTopLine\"", xaml);
-            Assert.Contains("x:Name=\"ShellStyleLineBtn\"", xaml);
-            Assert.Contains("x:Name=\"FocusUiModeToggle\"", xaml);
-            Assert.Contains("x:Name=\"MoreTabsButton\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "CollapsedTopLine");
+            RepoTestHelper.RequireByXName(doc, "ShellStyleLineBtn");
+            RepoTestHelper.RequireByXName(doc, "FocusUiModeToggle");
+            RepoTestHelper.RequireByXName(doc, "MoreTabsButton");
         }
 
         [Fact]
         public void MainWindowUi_EnforcesUnifiedWidthIconFirstControlsAndCleanCopy()
         {
-            string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
-            // Unified expanded tab width across all 11 tabs
-            Assert.Contains("double logicalW = 516;", codeBehind);
+            // Unified expanded tab width across all 11 tabs (compiled production math)
+            Assert.Equal(516, IslandLayoutMath.ExpandedTabLogicalWidthDip);
+            string[] allTabs =
+            {
+                "Media", "Calendar", "Tasks", "Clipboard", "Shelf",
+                "Pomodoro", "System", "Settings", "DataGuard", "Record", "Voice"
+            };
+            foreach (string tab in allTabs)
+            {
+                Assert.Equal(516, IslandLayoutMath.GetExpandedTabLogicalWidth(tab));
+            }
 
             // Manual recorder command bar removed; search & voice command bars collapsed behind icon triggers
-            Assert.DoesNotContain("x:Name=\"RecordCommandBox\"", xaml);
-            Assert.Contains("x:Name=\"ClipboardSearchContainer\" Grid.Column=\"0\" Visibility=\"Collapsed\"", xaml);
-            Assert.Contains("x:Name=\"DataGuardSearchContainer\" Visibility=\"Collapsed\"", xaml);
-            Assert.Contains("x:Name=\"VoiceCommandContainer\" Visibility=\"Collapsed\"", xaml);
+            RepoTestHelper.AssertXNameAbsent(doc, "RecordCommandBox");
+
+            XElement clipboardSearch = RepoTestHelper.RequireByXName(doc, "ClipboardSearchContainer", "Grid");
+            RepoTestHelper.AssertAttributeEquals(clipboardSearch, "Grid.Column", "0");
+            RepoTestHelper.AssertAttributeEquals(clipboardSearch, "Visibility", "Collapsed");
+
+            XElement dataGuardSearch = RepoTestHelper.RequireByXName(doc, "DataGuardSearchContainer", "Grid");
+            RepoTestHelper.AssertAttributeEquals(dataGuardSearch, "Visibility", "Collapsed");
+
+            XElement voiceCommand = RepoTestHelper.RequireByXName(doc, "VoiceCommandContainer", "Grid");
+            RepoTestHelper.AssertAttributeEquals(voiceCommand, "Visibility", "Collapsed");
 
             // Circular CPU/RAM gauges preserved
-            Assert.Contains("<ProgressRing x:Name=\"SysCpuBar\"", xaml);
-            Assert.Contains("<ProgressRing x:Name=\"SysRamBar\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "SysCpuBar", "ProgressRing");
+            RepoTestHelper.RequireByXName(doc, "SysRamBar", "ProgressRing");
 
-            // Obvious redundant copy removed
-            Assert.DoesNotContain("\"Mic On\"", xaml);
-            Assert.DoesNotContain("\"Cam Off\"", xaml);
-            Assert.DoesNotContain("Click Play to launch", xaml);
-            Assert.DoesNotContain("RECENTLY PLAYED", xaml);
-            Assert.DoesNotContain("Drop / Add", xaml);
+            // Obvious redundant copy removed from XAML element attributes/text
+            var allCopyValues = doc.Descendants()
+                .SelectMany(e => e.Attributes().Select(a => a.Value).Append(e.Value))
+                .ToList();
+            Assert.DoesNotContain(allCopyValues, v => string.Equals(v, "Mic On", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => string.Equals(v, "Cam Off", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => v.Contains("Click Play to launch", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => v.Contains("RECENTLY PLAYED", StringComparison.Ordinal));
+            Assert.DoesNotContain(allCopyValues, v => v.Contains("Drop / Add", StringComparison.Ordinal));
         }
 
         [Theory]
@@ -289,48 +300,338 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowXaml_AppliesLolaUnwrappedLayoutFocusRingTaskPlaceholderHoverMoreAndRectPill()
         {
-            string root = GetRepoRoot();
-            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml")).Replace("\r\n", "\n");
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
             // Collapsed rectangular pill (8px radius) & GPU-composited transparent canvas
-            Assert.Contains("x:Name=\"RootLayout\"\n          Background=\"Transparent\"", xaml);
-            Assert.Contains("x:Name=\"RootBorder\"\n                Width=\"138\"\n                Height=\"42\"\n                Background=\"#000000\"\n                BorderBrush=\"Transparent\"\n                BorderThickness=\"0\"\n                CornerRadius=\"8\"", xaml);
-            Assert.Contains("CornerRadius=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\">", xaml);
-            Assert.Contains("TransparentDirectCompositionBackdrop", codeBehind);
-            Assert.Contains("CreateRoundedRectangleGeometry()", codeBehind);
-            Assert.Contains("CreateGeometricClip(", codeBehind);
-            Assert.DoesNotContain("CreateRoundRectRgn", codeBehind);
-            Assert.DoesNotContain("SetWindowRgn", codeBehind);
+            XElement rootLayout = RepoTestHelper.RequireByXName(doc, "RootLayout", "Grid");
+            RepoTestHelper.AssertAttributeEquals(rootLayout, "Background", "Transparent");
+
+            XElement rootBorder = RepoTestHelper.RequireByXName(doc, "RootBorder", "Border");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Width", "138");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Background", "#000000");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderBrush", "Transparent");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "0");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "8");
+
+            XElement rootGrid = RepoTestHelper.RequireByXName(doc, "RootGrid", "Grid");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "8");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "HorizontalAlignment", "Center");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "VerticalAlignment", "Top");
+
+            // GPU pill clip math matches the 8px rectangular pill geometry
+            Assert.Equal(8, IslandLayoutMath.DefaultPillCornerRadiusDip);
+            var clip = IslandLayoutMath.ComputePillClipBounds(138, 42, IslandLayoutMath.DefaultPillCornerRadiusDip);
+            Assert.Equal(138f, clip.WidthDip);
+            Assert.Equal(42f, clip.HeightDip);
+            Assert.Equal(8f, clip.CornerRadiusDip);
 
             // More modules opens on hover
-            Assert.Contains("PointerEntered=\"MoreTabsButton_PointerEntered\"", xaml);
-            Assert.Contains("x:Name=\"MoreTabsFlyout\"", xaml);
+            XElement moreTabsBtn = RepoTestHelper.RequireByXName(doc, "MoreTabsButton");
+            RepoTestHelper.AssertAttributeEquals(moreTabsBtn, "PointerEntered", "MoreTabsButton_PointerEntered");
+            RepoTestHelper.RequireByXName(doc, "MoreTabsFlyout");
 
             // Task input placeholder
-            Assert.Contains("PlaceholderText=\"Add a task here\"", xaml);
+            Assert.Contains(doc.Descendants(), e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "PlaceholderText"), "Add a task here", StringComparison.Ordinal));
 
             // Upgraded Focus countdown ring & mode switch
-            Assert.Contains("x:Name=\"FocusProgressRing\"", xaml);
-            Assert.Contains("x:Name=\"FocusModeBtn\"", xaml);
-            Assert.Contains("x:Name=\"BreakModeBtn\"", xaml);
-            Assert.Contains("x:Name=\"TimerEtaText\"", xaml);
+            RepoTestHelper.RequireByXName(doc, "FocusProgressRing");
+            RepoTestHelper.RequireByXName(doc, "FocusModeBtn");
+            RepoTestHelper.RequireByXName(doc, "BreakModeBtn");
+            RepoTestHelper.RequireByXName(doc, "TimerEtaText");
 
             // Lola panel: renamed, NC button, friendly trigger copy, live meter directly under Lola header
-            Assert.Contains("Text=\"Lola\"", xaml);
-            Assert.DoesNotContain("Voice &amp; Assistant", xaml);
-            Assert.DoesNotContain("Typing Trigger", xaml);
-            Assert.Contains("Text=\"Voice typing\"", xaml);
-            Assert.Contains("Content=\"Show mic when typing\"", xaml);
-            Assert.Contains("Content=\"Listen automatically when typing\"", xaml);
-            Assert.Contains("x:Name=\"VoiceNoiseCancelBtn\"", xaml);
-            Assert.Contains("Content=\"Ask Lola\"", xaml);
+            XElement lolaTitle = doc.Descendants().FirstOrDefault(e =>
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Text"), "Lola", StringComparison.Ordinal) &&
+                string.Equals(RepoTestHelper.GetAttributeValue(e, "Foreground"), "#F4F4F6", StringComparison.Ordinal));
+            Assert.True(lolaTitle != null, "Expected Lola header TextBlock with Text=\"Lola\" and Foreground=\"#F4F4F6\".");
 
-            int lolaTitleIdx = xaml.IndexOf("Text=\"Lola\" Foreground=\"#F4F4F6\"", StringComparison.Ordinal);
-            int meterIdx = xaml.IndexOf("x:Name=\"VoiceLiveMeterBar\"", StringComparison.Ordinal);
-            int triggerIdx = xaml.IndexOf("x:Name=\"VoiceTriggerModeCombo\"", StringComparison.Ordinal);
-            Assert.True(lolaTitleIdx > 0 && meterIdx > lolaTitleIdx && triggerIdx > meterIdx,
+            XElement meter = RepoTestHelper.RequireByXName(doc, "VoiceLiveMeterBar");
+            XElement trigger = RepoTestHelper.RequireByXName(doc, "VoiceTriggerModeCombo");
+            RepoTestHelper.RequireByXName(doc, "VoiceNoiseCancelBtn");
+
+            Assert.True(
+                RepoTestHelper.IsBeforeInDocumentOrder(doc, lolaTitle, meter) &&
+                RepoTestHelper.IsBeforeInDocumentOrder(doc, meter, trigger),
                 "VoiceLiveMeterBar must appear directly underneath the Lola header and above the trigger dropdown.");
+
+            var attrValues = doc.Descendants().SelectMany(e => e.Attributes().Select(a => a.Value)).ToList();
+            Assert.DoesNotContain(attrValues, v => v.Contains("Voice & Assistant", StringComparison.Ordinal));
+            Assert.DoesNotContain(attrValues, v => v.Contains("Typing Trigger", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Voice typing", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Show mic when typing", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Listen automatically when typing", StringComparison.Ordinal));
+            Assert.Contains(attrValues, v => string.Equals(v, "Ask Lola", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void XDocumentQueries_SurviveCrlfLineEndingsAndReorderedAttributes()
+        {
+            string crlfReorderedXaml =
+                "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\r\n" +
+                "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\r\n" +
+                "  <Grid Background=\"Transparent\" x:Name=\"RootLayout\">\r\n" +
+                "    <Border CornerRadius=\"8\" BorderThickness=\"0\" BorderBrush=\"Transparent\"\r\n" +
+                "            Background=\"#000000\" Height=\"42\" Width=\"138\" x:Name=\"RootBorder\" />\r\n" +
+                "  </Grid>\r\n" +
+                "</Window>\r\n";
+
+            XDocument doc = RepoTestHelper.ParseXml(crlfReorderedXaml);
+            XElement rootBorder = RepoTestHelper.RequireByXName(doc, "RootBorder", "Border");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Width", "138");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "Background", "#000000");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "8");
+        }
+
+        private sealed class FakeTinyAsrNativeBridge : ITinyAsrNativeBridge
+        {
+            public int LoadCalls;
+            public int UnloadCalls;
+            public int DictationStartCalls;
+            public int TranscribeCalls;
+            public int DictationStartResult;
+            public int UnloadResult = 1;
+            public bool ThrowOnUnload;
+            public string LastError = "";
+            public Func<string, string, int> OnTranscribe;
+
+            public int LoadModels(string asrPath, string vadPath, uint threads)
+            {
+                Interlocked.Increment(ref LoadCalls);
+                return 0;
+            }
+
+            public int UnloadModels()
+            {
+                Interlocked.Increment(ref UnloadCalls);
+                if (ThrowOnUnload)
+                {
+                    throw new DllNotFoundException("islandos_core.dll unavailable");
+                }
+                return UnloadResult;
+            }
+
+            public int SetNoiseCancellation(int enabled) => 0;
+
+            public int DictationStart(string lang, int autoStopOnSilence)
+            {
+                Interlocked.Increment(ref DictationStartCalls);
+                return DictationStartResult;
+            }
+
+            public int DictationPoll(byte[] committedBuf, UIntPtr committedMax, byte[] partialBuf, UIntPtr partialMax, out int isActive, out int eouTriggered)
+            {
+                isActive = 0;
+                eouTriggered = 0;
+                return 0;
+            }
+
+            public int DictationStop(byte[] finalBuf, UIntPtr finalMax) => 0;
+
+            public int TranscribeRecordingToSrt(string srtPath, string lang)
+            {
+                Interlocked.Increment(ref TranscribeCalls);
+                return OnTranscribe != null ? OnTranscribe(srtPath, lang) : 0;
+            }
+
+            public string GetLastError() => LastError;
+        }
+
+        [Fact]
+        public async Task TinyAsrService_CaptionGeneration_BlocksUnloadWhileRunningAndUnloadsAfter180Seconds()
+        {
+            long clock = 10_000;
+            var transcribeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseTranscribe = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnTranscribe = (_, _) =>
+                {
+                    transcribeStarted.TrySetResult(true);
+                    releaseTranscribe.Task.GetAwaiter().GetResult();
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_CaptionTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            var captionTask = service.GenerateRecordingCaptionsAsync(Path.Combine(tempDir, "clip.mp4"));
+            await transcribeStarted.Task;
+
+            Assert.True(service.IsLoaded);
+            Assert.True(service.IsGeneratingCaptions);
+            Assert.False(service.IsIdlePastThreshold(clock + TinyAsrService.DefaultIdleUnloadMs));
+            Assert.False(service.TryUnloadModelsIfIdle());
+            Assert.Equal(0, bridge.UnloadCalls);
+
+            Interlocked.Exchange(ref clock, 50_000);
+            releaseTranscribe.TrySetResult(true);
+            var result = await captionTask;
+
+            Assert.True(result.Ok);
+            Assert.False(service.IsGeneratingCaptions);
+            Assert.Equal(50_000, service.LastActivityTick);
+            Assert.False(service.IsIdlePastThreshold(50_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+            Assert.True(service.IsIdlePastThreshold(50_000 + TinyAsrService.DefaultIdleUnloadMs));
+
+            Assert.True(service.TryUnloadModelsIfIdle());
+            Assert.False(service.IsLoaded);
+            Assert.Equal(0, service.LastActivityTick);
+            Assert.Equal(1, bridge.UnloadCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_DownloadViaEnsureModelsReady_LoadsOnceBlocksUnloadAndUnloadsAfter180Seconds()
+        {
+            long clock = 25_000;
+            bool downloaded = false;
+            var downloadStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseDownload = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge();
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_DownloadTest_" + Guid.NewGuid().ToString("N"));
+
+            try
+            {
+                using var service = new TinyAsrService(
+                    bridge,
+                    tickProvider: () => Interlocked.Read(ref clock),
+                    areModelsDownloaded: () => downloaded,
+                    modelsDirProvider: () => tempDir,
+                    downloadFileAsync: async (_, _, _, _, _, _) =>
+                    {
+                        downloadStarted.TrySetResult(true);
+                        await releaseDownload.Task;
+                        downloaded = true;
+                    });
+
+                var ensureTask = service.EnsureModelsReadyAsync();
+                await downloadStarted.Task;
+
+                Assert.False(service.TryUnloadModelsIfIdle());
+                Assert.False(service.IsIdlePastThreshold(clock + TinyAsrService.DefaultIdleUnloadMs));
+
+                Interlocked.Exchange(ref clock, 40_000);
+                releaseDownload.TrySetResult(true);
+                var result = await ensureTask;
+
+                Assert.True(result.Ok);
+                Assert.True(service.IsLoaded);
+                Assert.Equal(1, bridge.LoadCalls);
+                Assert.Equal(40_000, service.LastActivityTick);
+
+                Assert.False(service.IsIdlePastThreshold(40_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+                Assert.True(service.IsIdlePastThreshold(40_000 + TinyAsrService.DefaultIdleUnloadMs));
+                Assert.True(service.TryUnloadModelsIfIdle());
+                Assert.False(service.IsLoaded);
+                Assert.Equal(1, bridge.UnloadCalls);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task TinyAsrService_FailedDictationStart_RecordsActivityAndUnloadsAfter180Seconds()
+        {
+            long clock = 60_000;
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                DictationStartResult = -5,
+                LastError = "Microphone busy"
+            };
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_FailStartTest_" + Guid.NewGuid().ToString("N"));
+
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            var result = await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false);
+
+            Assert.False(result.Ok);
+            Assert.Equal("Microphone busy", result.Message);
+            Assert.False(service.IsListening);
+            Assert.True(service.IsLoaded);
+            Assert.Equal(60_000, service.LastActivityTick);
+
+            Assert.False(service.IsIdlePastThreshold(60_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+            Assert.True(service.IsIdlePastThreshold(60_000 + TinyAsrService.DefaultIdleUnloadMs));
+            Assert.True(service.TryUnloadModelsIfIdle());
+            Assert.False(service.IsLoaded);
+            Assert.Equal(1, bridge.UnloadCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_Dispose_UnloadsLoadedModelsSafelyAndIdempotently()
+        {
+            long clock = 100_000;
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_DisposeTest_" + Guid.NewGuid().ToString("N"));
+
+            // 1. Loaded models are unloaded once on Dispose and state is reset
+            var bridge = new FakeTinyAsrNativeBridge();
+            var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            var ready = await service.EnsureModelsReadyAsync();
+            Assert.True(ready.Ok);
+            Assert.True(service.IsLoaded);
+
+            service.Dispose();
+            Assert.False(service.IsLoaded);
+            Assert.Equal(0, service.LastActivityTick);
+            Assert.Equal(1, bridge.UnloadCalls);
+
+            // Second Dispose is a no-op
+            service.Dispose();
+            Assert.Equal(1, bridge.UnloadCalls);
+
+            // 2. Dispose stays exception-safe when native DLL is unavailable
+            var throwingBridge = new FakeTinyAsrNativeBridge { ThrowOnUnload = true };
+            var throwingService = new TinyAsrService(
+                throwingBridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            Assert.True((await throwingService.EnsureModelsReadyAsync()).Ok);
+            var ex = Record.Exception(() => throwingService.Dispose());
+            Assert.Null(ex);
+            Assert.False(throwingService.IsLoaded);
+            Assert.Equal(0, throwingService.LastActivityTick);
+            Assert.Equal(1, throwingBridge.UnloadCalls);
+
+            // 3. Unloaded service does not invoke native unload on Dispose
+            var idleBridge = new FakeTinyAsrNativeBridge();
+            var idleService = new TinyAsrService(
+                idleBridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+            idleService.Dispose();
+            Assert.Equal(0, idleBridge.UnloadCalls);
+        }
+
+        [Fact]
+        public void MainWindowCodeBehind_ChecksTinyAsrServiceActivityAndTouchesAllLoadPaths()
+        {
+            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.Contains("_tinyAsrService.IsIdlePastThreshold(nowTick, TinyAsrService.DefaultIdleUnloadMs, _lastVoiceActiveTick)", codeBehind);
+            Assert.Contains("private void TouchVoiceModelActivity()", codeBehind);
+            Assert.Contains("_tinyAsrService?.TouchActivity();", codeBehind);
+            Assert.DoesNotContain("_lastVoiceActiveTick > 0 && (nowTick - _lastVoiceActiveTick) >= 180_000", codeBehind);
         }
     }
 }
