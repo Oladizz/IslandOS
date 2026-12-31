@@ -78,6 +78,21 @@ namespace IslandOS.UI
             return !isHidden;
         }
 
+        public static bool ShouldRunTextFocusTimer(
+            bool isHidden,
+            bool isExpanded,
+            bool isRecordingActive,
+            bool isVoiceListeningActive,
+            VoiceTriggerMode voiceTriggerMode)
+        {
+            return !isHidden
+                && !isExpanded
+                && !isRecordingActive
+                && !isVoiceListeningActive
+                && (voiceTriggerMode == VoiceTriggerMode.SmartPillPrompt
+                    || voiceTriggerMode == VoiceTriggerMode.AutoListenOnFocus);
+        }
+
         /// <summary>
         /// Computes the delay until the next wall-clock minute boundary (with a 50ms cushion
         /// so DateTime.Now reliably reflects the new minute when the timer fires).

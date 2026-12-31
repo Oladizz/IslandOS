@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -204,6 +206,104 @@ namespace IslandOS.Tests
             Assert.Single(bundle);
             Assert.Equal(primary, bundle[0]);
             Assert.False(enumeratorCalled);
+        }
+
+        [Theory]
+        [InlineData(@"C:\Users\TestUser\Downloads\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Downloads\extract\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Downloads\nested\deep\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Desktop\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Desktop\MyFolder\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Documents\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Documents\Projects\Tool\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Temp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\Temp\staging\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Roaming\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\LocalLow\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\extract\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\a\b\c\app.exe")]
+        [InlineData(@"C:\Temp\app.exe")]
+        [InlineData(@"C:\Temp\extract\app.exe")]
+        [InlineData(@"C:\Tmp\nested\app.exe")]
+        [InlineData(@"C:\Downloads\extract\app.exe")]
+        [InlineData(@"C:\Desktop\extract\app.exe")]
+        [InlineData(@"D:\Temp\extract\app.exe")]
+        public void ExpandExecutableBundle_UnsafeSubdirectoriesDoNotExpandSiblings(string primary)
+        {
+            bool enumeratorCalled = false;
+            string dir = primary.Substring(0, primary.LastIndexOf('\\'));
+            string[] mockSiblings =
+            {
+                primary,
+                $@"{dir}\unrelated_sibling.exe",
+                $@"{dir}\helper.exe"
+            };
+
+            List<string> bundle = DataGuardAppResolver.ExpandExecutableBundle(
+                primary,
+                checkFileSystem: false,
+                enumerateExeFiles: _ =>
+                {
+                    enumeratorCalled = true;
+                    return mockSiblings;
+                });
+
+            Assert.Single(bundle);
+            Assert.Equal(primary, bundle[0]);
+            Assert.False(enumeratorCalled);
+        }
+
+        [Theory]
+        [InlineData(@"C:\Users\TestUser\Downloads\extract")]
+        [InlineData(@"C:\Users\TestUser\Desktop\extract")]
+        [InlineData(@"C:\Users\TestUser\Documents\extract")]
+        [InlineData(@"C:\Users\TestUser\Temp\extract")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\Temp\extract")]
+        [InlineData(@"C:\Temp\extract")]
+        public void CollectAllowedExecutablePaths_ExcludesSiblingsInUnsafeSubdirectories(string dir)
+        {
+            string primary = dir + @"\app.exe";
+            string sibling = dir + @"\unrelated_sibling.exe";
+            var saved = new[] { new DataGuardSavedApp { ExecutablePath = primary, IsAllowed = true } };
+
+            List<DataGuardAppEntry> entries = DataGuardAppResolver.BuildAppList(
+                saved,
+                Array.Empty<RunningAppProcessInfo>(),
+                _ => new[] { primary, sibling });
+
+            List<string> allowed = DataGuardAppResolver.CollectAllowedExecutablePaths(entries);
+
+            Assert.Single(allowed);
+            Assert.Equal(primary, allowed[0]);
+            Assert.DoesNotContain(allowed, p => p.EndsWith("unrelated_sibling.exe", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Theory]
+        [InlineData(@"C:\Program Files\MyApp\app.exe")]
+        [InlineData(@"C:\Program Files (x86)\MyApp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\MyApp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Roaming\MyApp\app.exe")]
+        [InlineData(@"C:\Users\TestUser\DownloadsBackup\app.exe")]
+        [InlineData(@"C:\Users\TestUser\DesktopApps\app.exe")]
+        [InlineData(@"C:\Users\TestUser\AppData\Local\TemporaryApp\app.exe")]
+        [InlineData(@"C:\TempApp\app.exe")]
+        [InlineData(@"D:\Apps\MyApp\app.exe")]
+        public void ExpandExecutableBundle_SafeInstallAndNonMatchingPrefixDirectoriesStillExpandCompanions(string primary)
+        {
+            string dir = primary.Substring(0, primary.LastIndexOf('\\'));
+            string helper = $@"{dir}\companion_helper.exe";
+
+            List<string> bundle = DataGuardAppResolver.ExpandExecutableBundle(
+                primary,
+                checkFileSystem: false,
+                enumerateExeFiles: _ => new[] { primary, helper });
+
+            Assert.Equal(2, bundle.Count);
+            Assert.Contains(primary, bundle);
+            Assert.Contains(helper, bundle);
         }
 
         [Theory]
@@ -1077,6 +1177,317 @@ namespace IslandOS.Tests
             Assert.Single(snapshot.AllowedExecutablePaths);
             Assert.Equal(@"C:\Program Files\Google\Chrome\Application\chrome.exe", snapshot.AllowedExecutablePaths[0]);
             Assert.True(snapshot.AllowEssentials);
+        }
+
+        [Fact]
+        public void Dispose_WhenGateIsContended_ReturnsImmediatelyWithoutBlockingOrThrowing()
+        {
+            var controller = new DataGuardController();
+            FieldInfo gateField = typeof(DataGuardController).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(gateField);
+
+            var gate = Assert.IsType<SemaphoreSlim>(gateField.GetValue(controller));
+            gate.Wait();
+
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                controller.Dispose();
+                sw.Stop();
+
+                Assert.True(
+                    sw.ElapsedMilliseconds < 100,
+                    $"DataGuardController.Dispose blocked for {sw.ElapsedMilliseconds} ms while _gate was held.");
+
+                // Repeated Dispose must remain idempotent and non-blocking.
+                Stopwatch secondSw = Stopwatch.StartNew();
+                controller.Dispose();
+                secondSw.Stop();
+                Assert.True(
+                    secondSw.ElapsedMilliseconds < 100,
+                    $"Repeated DataGuardController.Dispose blocked for {secondSw.ElapsedMilliseconds} ms.");
+
+                // The active operation holding _gate must still be able to release it without ObjectDisposedException.
+                gate.Release();
+            }
+            finally
+            {
+                gate.Dispose();
+            }
+        }
+
+        [Fact]
+        public async Task Dispose_ConcurrentWithAsyncOperationsAndRepeatedCalls_ReturnsQuicklyWithoutThrowing()
+        {
+            var controller = new DataGuardController();
+            var apps = new List<DataGuardAppEntry>
+            {
+                new DataGuardAppEntry
+                {
+                    DisplayName = "Chrome",
+                    ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    IsAllowed = true,
+                    ResolvedExecutablePaths = new List<string>
+                    {
+                        @"C:\Program Files\Google\Chrome\Application\chrome.exe"
+                    }
+                }
+            };
+
+            Task syncTask = controller.SyncAllowedAppsAsync(apps, allowEssentials: true);
+            Task disableTask = controller.DisableAsync();
+
+            Stopwatch sw = Stopwatch.StartNew();
+            controller.Dispose();
+            controller.Dispose();
+            sw.Stop();
+
+            Assert.True(
+                sw.ElapsedMilliseconds < 100,
+                $"Concurrent DataGuardController.Dispose blocked for {sw.ElapsedMilliseconds} ms.");
+
+            await Task.WhenAll(syncTask, disableTask);
+        }
+
+        [Fact]
+        public void DataGuardShutdown_SourceCheck_IsNonBlockingOnCallerThread()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.DoesNotContain("StopHelperSynchronously", controllerCs);
+            Assert.DoesNotContain(".GetAwaiter().GetResult()", controllerCs);
+
+            Match disposeMatch = Regex.Match(
+                controllerCs,
+                @"public void Dispose\(\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
+                RegexOptions.Multiline);
+            Assert.True(disposeMatch.Success, "Could not locate DataGuardController.Dispose() method.");
+
+            string disposeBody = disposeMatch.Groups["body"].Value;
+            Assert.DoesNotContain("_gate.Wait(StopTimeout)", disposeBody);
+            Assert.DoesNotContain("WaitForExit(", disposeBody);
+            Assert.Contains("_gate.Wait(0)", disposeBody);
+
+            Match exitClickMatch = Regex.Match(
+                mainWindowCs,
+                @"private async void ExitApp_Click\([^\)]*\)\s*\{(?<body>[\s\S]*?)\r?\n\s{8}\}",
+                RegexOptions.Multiline);
+            Assert.True(exitClickMatch.Success, "Could not locate ExitApp_Click in MainWindow.xaml.cs.");
+
+            string exitClickBody = exitClickMatch.Groups["body"].Value;
+            int asyncShutdownIndex = exitClickBody.IndexOf("ShutdownDataGuardBeforeExitAsync", StringComparison.Ordinal);
+            if (asyncShutdownIndex < 0)
+            {
+                asyncShutdownIndex = exitClickBody.IndexOf("DisableAsync", StringComparison.Ordinal);
+            }
+            int cleanupIndex = exitClickBody.IndexOf("CleanupHardwareMonitors()", StringComparison.Ordinal);
+            Assert.True(asyncShutdownIndex >= 0, "ExitApp_Click must await async Data Guard shutdown.");
+            Assert.True(cleanupIndex > asyncShutdownIndex, "ExitApp_Click must await async Data Guard shutdown before CleanupHardwareMonitors().");
+            Assert.Contains("DisableAsync()", mainWindowCs);
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_EveryNonLoopbackFilterHasAppIdOrNarrowIcmpScope()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> allFilters = DataGuardWfpEssentialPolicy.GetAllEssentialFilters();
+            Assert.NotEmpty(allFilters);
+
+            foreach (DataGuardWfpFilterDescriptor filter in allFilters)
+            {
+                Assert.Equal(DataGuardWfpEngine.WeightEssentials, filter.Weight);
+                Assert.NotEmpty(filter.Conditions);
+
+                bool isLoopback = filter.Conditions.Any(c =>
+                    c.Kind == DataGuardWfpConditionKind.FlagsAllSet &&
+                    c.Uint32Value == DataGuardWfpEngine.LoopbackConditionFlag);
+                if (isLoopback)
+                {
+                    continue;
+                }
+
+                bool hasAppId = filter.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.AppIdSvchost);
+                Assert.Equal(filter.RequiresSvchostAppId, hasAppId);
+
+                if (hasAppId)
+                {
+                    continue;
+                }
+
+                // Any non-loopback filter without an AppId must be a narrowly scoped ICMP control filter.
+                DataGuardWfpConditionDescriptor proto = Assert.Single(
+                    filter.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IpProtocol));
+                Assert.True(
+                    proto.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP ||
+                    proto.ByteValue == DataGuardWfpEngine.IPPROTO_ICMPV6,
+                    $"Non-loopback filter '{filter.Name}' without AppId must only match ICMP/ICMPv6.");
+
+                List<ushort> icmpTypes = filter.Conditions
+                    .Where(c => c.Kind == DataGuardWfpConditionKind.IcmpType)
+                    .Select(c => c.Uint16Value)
+                    .ToList();
+                Assert.NotEmpty(icmpTypes);
+
+                // Echo Request/Reply must never be permitted globally by essential filters.
+                if (proto.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP)
+                {
+                    Assert.DoesNotContain((ushort)8, icmpTypes);
+                    Assert.DoesNotContain((ushort)0, icmpTypes);
+                    // ICMPv4 must be inbound PMTUD (type 3, code 4) only.
+                    Assert.Equal(DataGuardWfpLayer.AleAuthRecvAcceptV4, filter.Layer);
+                    Assert.Equal(new ushort[] { 3 }, icmpTypes);
+                    DataGuardWfpConditionDescriptor code = Assert.Single(
+                        filter.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IcmpCode));
+                    Assert.Equal((ushort)4, code.Uint16Value);
+                }
+                else
+                {
+                    Assert.DoesNotContain((ushort)128, icmpTypes);
+                    Assert.DoesNotContain((ushort)129, icmpTypes);
+
+                    bool isPmtud = icmpTypes.Count == 1 && icmpTypes[0] == 2;
+                    if (isPmtud)
+                    {
+                        Assert.Equal(DataGuardWfpLayer.AleAuthRecvAcceptV6, filter.Layer);
+                        DataGuardWfpConditionDescriptor code = Assert.Single(
+                            filter.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IcmpCode));
+                        Assert.Equal((ushort)0, code.Uint16Value);
+                    }
+                    else
+                    {
+                        // NDP/RA/SLAAC (types 133-136) must be restricted to non-routable link-local IPv6 prefixes.
+                        Assert.All(icmpTypes, t => Assert.InRange(t, (ushort)133, (ushort)136));
+                        List<DataGuardWfpConditionDescriptor> prefixes = filter.Conditions
+                            .Where(c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix)
+                            .ToList();
+                        Assert.NotEmpty(prefixes);
+                        Assert.All(prefixes, p => Assert.True(
+                            (p.Ipv6PrefixAddress == "fe80::" && p.Ipv6PrefixLength == 10) ||
+                            (p.Ipv6PrefixAddress == "ff02::" && p.Ipv6PrefixLength == 16),
+                            $"Unexpected IPv6 remote prefix {p.Ipv6PrefixAddress}/{p.Ipv6PrefixLength} on '{filter.Name}'."));
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_DhcpFiltersAreScopedToSvchostWithPortsAndIpv6LocalScope()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> svchostFilters = DataGuardWfpEssentialPolicy.GetEssentialSvchostFilters();
+            IReadOnlyList<DataGuardWfpFilterDescriptor> baseFilters = DataGuardWfpEssentialPolicy.GetEssentialBaseFilters();
+
+            // Base filters must never contain unscoped DHCP rules.
+            Assert.DoesNotContain(baseFilters, f => f.Name.Contains("DHCP", StringComparison.OrdinalIgnoreCase));
+
+            List<DataGuardWfpFilterDescriptor> dhcpFilters = svchostFilters
+                .Where(f => f.Name.Contains("DHCP", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Assert.Equal(4, dhcpFilters.Count);
+            Assert.All(dhcpFilters, f =>
+            {
+                Assert.True(f.RequiresSvchostAppId);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.AppIdSvchost);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_UDP);
+            });
+
+            // DHCPv4 Outbound: local 68 -> remote 67, no remote IP restriction so unicast gateway renewals pass.
+            DataGuardWfpFilterDescriptor dhcpV4Out = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthConnectV4);
+            Assert.Contains(dhcpV4Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 68);
+            Assert.Contains(dhcpV4Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 67);
+            Assert.DoesNotContain(dhcpV4Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix);
+
+            // DHCPv4 Inbound: local 68, remote 67.
+            DataGuardWfpFilterDescriptor dhcpV4In = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV4);
+            Assert.Contains(dhcpV4In.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 68);
+            Assert.Contains(dhcpV4In.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 67);
+
+            // DHCPv6 Outbound: local 546 -> remote 547, restricted to multicast (ff00::/8) or link-local (fe80::/10).
+            DataGuardWfpFilterDescriptor dhcpV6Out = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthConnectV6);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 546);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 547);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix && c.Ipv6PrefixAddress == "ff00::" && c.Ipv6PrefixLength == 8);
+            Assert.Contains(dhcpV6Out.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemoteIpv6Prefix && c.Ipv6PrefixAddress == "fe80::" && c.Ipv6PrefixLength == 10);
+
+            // DHCPv6 Inbound: local 546, remote 547.
+            DataGuardWfpFilterDescriptor dhcpV6In = Assert.Single(dhcpFilters, f => f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV6);
+            Assert.Contains(dhcpV6In.Conditions, c => c.Kind == DataGuardWfpConditionKind.LocalPort && c.Uint16Value == 546);
+            Assert.Contains(dhcpV6In.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 547);
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_IcmpRulesCoverPmtudAndIpv6NdpAndBlockArbitraryOutboundIcmp()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> baseFilters = DataGuardWfpEssentialPolicy.GetEssentialBaseFilters();
+
+            // No outbound ICMPv4 essential permit filter (blocks unprivileged IcmpSendEcho to external IPs).
+            Assert.DoesNotContain(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthConnectV4 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP));
+
+            // Inbound ICMPv4 PMTUD (type 3, code 4) present.
+            DataGuardWfpFilterDescriptor icmpV4Pmtud = Assert.Single(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV4 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_ICMP));
+            Assert.Contains(icmpV4Pmtud.Conditions, c => c.Kind == DataGuardWfpConditionKind.IcmpType && c.Uint16Value == 3);
+            Assert.Contains(icmpV4Pmtud.Conditions, c => c.Kind == DataGuardWfpConditionKind.IcmpCode && c.Uint16Value == 4);
+
+            // ICMPv6 NDP/RA/SLAAC (133..136) present on both Connect V6 and RecvAccept V6 with link-local scope.
+            DataGuardWfpFilterDescriptor ndpOut = Assert.Single(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthConnectV6 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IpProtocol && c.ByteValue == DataGuardWfpEngine.IPPROTO_ICMPV6));
+            Assert.Equal(new ushort[] { 133, 134, 135, 136 }, ndpOut.Conditions.Where(c => c.Kind == DataGuardWfpConditionKind.IcmpType).Select(c => c.Uint16Value).ToArray());
+
+            // ICMPv6 PMTUD (Packet Too Big, type 2, code 0) present on RecvAccept V6.
+            DataGuardWfpFilterDescriptor icmpV6Pmtud = Assert.Single(baseFilters, f =>
+                f.Layer == DataGuardWfpLayer.AleAuthRecvAcceptV6 &&
+                f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.IcmpType && c.Uint16Value == 2));
+            Assert.Contains(icmpV6Pmtud.Conditions, c => c.Kind == DataGuardWfpConditionKind.IcmpCode && c.Uint16Value == 0);
+        }
+
+        [Fact]
+        public void EssentialWfpPolicy_PreservesLoopbackAndSvchostDnsFilters()
+        {
+            IReadOnlyList<DataGuardWfpFilterDescriptor> allFilters = DataGuardWfpEssentialPolicy.GetAllEssentialFilters();
+
+            List<DataGuardWfpFilterDescriptor> loopback = allFilters
+                .Where(f => f.Conditions.Any(c => c.Kind == DataGuardWfpConditionKind.FlagsAllSet && c.Uint32Value == DataGuardWfpEngine.LoopbackConditionFlag))
+                .ToList();
+            Assert.Equal(4, loopback.Count);
+
+            List<DataGuardWfpFilterDescriptor> dns = allFilters
+                .Where(f => f.Name.Contains("DNS", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Assert.Equal(4, dns.Count);
+            Assert.All(dns, f =>
+            {
+                Assert.True(f.RequiresSvchostAppId);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.AppIdSvchost);
+                Assert.Contains(f.Conditions, c => c.Kind == DataGuardWfpConditionKind.RemotePort && c.Uint16Value == 53);
+            });
+        }
+
+        [Fact]
+        public void BuildIpv6AddrAndMaskBytes_EncodesNetworkOrderPrefixAndRejectsInvalidInputs()
+        {
+            byte[] linkLocal = DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("fe80::", 10);
+            Assert.Equal(17, linkLocal.Length);
+            Assert.Equal(0xFE, linkLocal[0]);
+            Assert.Equal(0x80, linkLocal[1]);
+            for (int i = 2; i < 16; i++)
+            {
+                Assert.Equal(0x00, linkLocal[i]);
+            }
+            Assert.Equal(10, linkLocal[16]);
+
+            byte[] multicast = DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("ff00::", 8);
+            Assert.Equal(17, multicast.Length);
+            Assert.Equal(0xFF, multicast[0]);
+            Assert.Equal(0x00, multicast[1]);
+            Assert.Equal(8, multicast[16]);
+
+            Assert.Throws<ArgumentException>(() => DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("127.0.0.1", 8));
+            Assert.Throws<ArgumentOutOfRangeException>(() => DataGuardWfpEngine.BuildIpv6AddrAndMaskBytes("fe80::", 129));
         }
     }
 }

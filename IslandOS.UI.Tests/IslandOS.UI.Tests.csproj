@@ -12,7 +12,9 @@
 
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
+    <Compile Include="..\IslandOS.UI\CollapsedContextRouter.cs" Link="CollapsedContextRouter.cs" />
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
+    <Compile Include="..\IslandOS.UI\MoreTabsStateHelper.cs" Link="MoreTabsStateHelper.cs" />
     <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
     <Compile Include="..\IslandOS.UI\WaveformVisibilitySelector.cs" Link="WaveformVisibilitySelector.cs" />
