@@ -8940,6 +8940,52 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void CopyShelfItem_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(CopyShelfItem_Click), async () =>
+            {
+                if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
+                {
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    return;
+                }
+
+                bool exists = await Task.Run(() => File.Exists(item.FilePath));
+                if (!exists)
+                {
+                    _ = HandleMissingShelfFileAsync(item.FilePath);
+                    return;
+                }
+
+                _isSettingClipboardInternally = true;
+                try
+                {
+                    PlayTactileButtonClick();
+                    var storageFile = await StorageFile.GetFileFromPathAsync(item.FilePath);
+                    var package = new DataPackage
+                    {
+                        RequestedOperation = DataPackageOperation.Copy
+                    };
+                    package.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
+                }
+                catch (FileNotFoundException)
+                {
+                    _ = HandleMissingShelfFileAsync(item.FilePath);
+                }
+                finally
+                {
+                    _isSettingClipboardInternally = false;
+                }
+            });
+        }
+
         private void RemoveShelfItem_Click(object sender, RoutedEventArgs e)
         {
             if ((sender as FrameworkElement)?.DataContext is not ShelfCardItem item || item.IsAddTile)
@@ -9552,6 +9598,19 @@ namespace IslandOS.UI
                 RecordOptCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 142, 149, 162);
                 AutomationHelper.UpdateRecorderCameraButton(RecordOptCamBtn, s.CameraEnabled);
             }
+            if (CameraPositionNudgeRow != null)
+            {
+                bool showCameraNudge = s.CameraEnabled && _cameraOverlay != null && _cameraOverlay.IsOpen;
+                var nextVisibility = showCameraNudge ? Visibility.Visible : Visibility.Collapsed;
+                if (CameraPositionNudgeRow.Visibility != nextVisibility)
+                {
+                    CameraPositionNudgeRow.Visibility = nextVisibility;
+                    if (_isExpanded && _activeTab == "Record")
+                    {
+                        RecalculateTargetSize();
+                    }
+                }
+            }
 
             // Captions (CC) via Telegram TinyASR (Pill + Panel)
             if (RecPillCcBtn != null && RecPillCcText != null)
@@ -9576,6 +9635,27 @@ namespace IslandOS.UI
             if (RecordAudioMenuSysOnly != null) RecordAudioMenuSysOnly.IsChecked = audioMode == RecorderAudioMode.SystemOnly;
             if (RecordAudioMenuMicOnly != null) RecordAudioMenuMicOnly.IsChecked = audioMode == RecorderAudioMode.MicOnly;
             if (RecordAudioMenuSilent != null) RecordAudioMenuSilent.IsChecked = audioMode == RecorderAudioMode.Silent;
+        }
+
+        private void NudgeCameraPosition_Click(object sender, RoutedEventArgs e)
+        {
+            if (_cameraOverlay == null || !_cameraOverlay.IsOpen) return;
+            if (sender is Button btn && btn.Tag is string tag)
+            {
+                var parts = tag.Split(',');
+                if (parts.Length == 2 &&
+                    int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int dx) &&
+                    int.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int dy))
+                {
+                    _cameraOverlay.NudgePosition(dx, dy);
+                }
+            }
+        }
+
+        private void ResetCameraPosition_Click(object sender, RoutedEventArgs e)
+        {
+            if (_cameraOverlay == null || !_cameraOverlay.IsOpen) return;
+            _cameraOverlay.ResetPosition();
         }
 
         private bool _isMicTestRunning;
@@ -13165,6 +13245,9 @@ namespace IslandOS.UI
         public string ToolTipText { get; private set; } = string.Empty;
         public string OpenAutomationName { get; private set; } = string.Empty;
         public string RemoveAutomationName { get; private set; } = string.Empty;
+        public string CopyAccessibleName => string.IsNullOrWhiteSpace(FileName)
+            ? "Copy file from shelf"
+            : $"Copy {FileName} to clipboard";
         public string RemoveAccessibleName => string.IsNullOrWhiteSpace(FileName)
             ? "Remove file from shelf"
             : $"Remove {FileName} from shelf";
@@ -13206,7 +13289,7 @@ namespace IslandOS.UI
                 FilePath = path,
                 FileName = fileName,
                 ExtensionLabel = ext,
-                ToolTipText = $"{fileName}\nDrag out to copy anywhere • Click or press Enter to open",
+                ToolTipText = $"{fileName}\nDrag out or click Copy to copy • Click or press Enter to open",
                 OpenAutomationName = $"Open {fileName}",
                 RemoveAutomationName = $"Remove {fileName} from Shelf"
             };
