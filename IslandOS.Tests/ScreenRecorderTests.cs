@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
@@ -409,6 +411,78 @@ namespace IslandOS.Tests
             Assert.Contains("public string CopyAccessibleName", codeBehind);
             Assert.Contains("_isSettingClipboardInternally = true;", codeBehind);
             Assert.Contains("HandleMissingShelfFileAsync(item.FilePath)", codeBehind);
+        [Fact]
+        public async Task EnumerateCapturableWindows_HonorsCancellationToken()
+        {
+            using var controller = new ScreenRecorderController();
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            Assert.Throws<OperationCanceledException>(
+                () => controller.EnumerateCapturableWindows(IntPtr.Zero, cts.Token));
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => controller.EnumerateCapturableWindowsAsync(IntPtr.Zero, cts.Token));
+        }
+
+        [Fact]
+        public void ResolveProcessNameCached_DeduplicatesPidLookupsAndCachesFailures()
+        {
+            var cache = new Dictionary<uint, string>();
+            var callCounts = new Dictionary<uint, int>();
+
+            string Lookup(uint pid)
+            {
+                callCounts[pid] = callCounts.TryGetValue(pid, out int count) ? count + 1 : 1;
+                return pid switch
+                {
+                    101u => "chrome",
+                    202u => "",
+                    303u => throw new InvalidOperationException("Simulated access denied"),
+                    _ => "other"
+                };
+            }
+
+            Assert.Equal("chrome", ScreenRecorderController.ResolveProcessNameCached(101u, cache, Lookup));
+            Assert.Equal("chrome", ScreenRecorderController.ResolveProcessNameCached(101u, cache, Lookup));
+            Assert.Equal(1, callCounts[101u]);
+
+            // Empty and throwing lookups are also cached per PID to avoid repeated OpenProcess calls
+            Assert.Equal("", ScreenRecorderController.ResolveProcessNameCached(202u, cache, Lookup));
+            Assert.Equal("", ScreenRecorderController.ResolveProcessNameCached(202u, cache, Lookup));
+            Assert.Equal(1, callCounts[202u]);
+
+            Assert.Equal("", ScreenRecorderController.ResolveProcessNameCached(303u, cache, Lookup));
+            Assert.Equal("", ScreenRecorderController.ResolveProcessNameCached(303u, cache, Lookup));
+            Assert.Equal(1, callCounts[303u]);
+
+            // PID 0 never invokes the lookup delegate
+            Assert.Equal("", ScreenRecorderController.ResolveProcessNameCached(0u, cache, Lookup));
+            Assert.False(callCounts.ContainsKey(0u));
+        }
+
+        [Fact]
+        public void CapturableWindowEnumeration_UsesAsyncPathAndCachedWin32ProcessLookup()
+        {
+            string root = GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // ScreenRecorderController uses lightweight Win32 process image lookup + PID cache + cancellation
+            Assert.DoesNotContain("Process.GetProcessById", controllerCs);
+            Assert.Contains("PROCESS_QUERY_LIMITED_INFORMATION", controllerCs);
+            Assert.Contains("QueryFullProcessImageNameW", controllerCs);
+            Assert.Contains("Path.GetFileNameWithoutExtension", controllerCs);
+            Assert.Contains("EnumerateCapturableWindowsAsync", controllerCs);
+            Assert.Contains("new Dictionary<uint, string>()", controllerCs);
+
+            // MainWindow uses async refresh and async start without calling synchronous EnumerateCapturableWindows on the UI thread
+            Assert.DoesNotContain("_recorderController.EnumerateCapturableWindows(", codeBehind);
+            Assert.Contains("EnumerateCapturableWindowsAsync(_hwnd, cancellationToken)", codeBehind);
+            Assert.Contains("RefreshCapturableWindowsAsync()", codeBehind);
+            Assert.Contains("StartScreenRecordingAsync()", codeBehind);
+            Assert.Contains("_capturableWindowsRefreshVersion", codeBehind);
+            Assert.Contains("_isStartingRecording", codeBehind);
         }
     }
 }
