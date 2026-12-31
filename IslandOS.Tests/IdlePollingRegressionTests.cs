@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using IslandOS.UI;
 using Xunit;
 
@@ -289,6 +291,181 @@ namespace IslandOS.Tests
             Assert.Contains("stackalloc int[3]", sampleSnippet);
             Assert.DoesNotContain("new List<(byte R, byte G, byte B)>", sampleSnippet);
             Assert.DoesNotContain("samples.ToArray()", sampleSnippet);
+        }
+
+        private sealed class CollidingHashObject
+        {
+            public override int GetHashCode() => 42;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static WeakReference CreateAndTrackTransientObject(WeakObjectTracker<object> tracker)
+        {
+            var transient = new object();
+            Assert.True(tracker.TryMark(transient));
+            Assert.True(tracker.IsMarked(transient));
+            return new WeakReference(transient);
+        }
+
+        [Fact]
+        public void PruneDismissedNotificationIds_RetainsActiveAndDropsDismissedToasts()
+        {
+            var seen = new HashSet<uint> { 10, 20, 30 };
+
+            // Toast 10 and 30 were dismissed; toast 20 remains active and toast 40 is new.
+            var active = new HashSet<uint> { 20, 40 };
+            Assert.False(seen.Add(20)); // already seen
+            Assert.True(seen.Add(40));  // newly seen
+
+            int removed = IdleMemoryHygiene.PruneDismissedNotificationIds(seen, active);
+
+            Assert.Equal(2, removed);
+            Assert.Equal(2, seen.Count);
+            Assert.Contains(20u, seen);
+            Assert.Contains(40u, seen);
+            Assert.DoesNotContain(10u, seen);
+            Assert.DoesNotContain(30u, seen);
+
+            // When all toasts are dismissed, the seen set drops back to empty.
+            int removedAll = IdleMemoryHygiene.PruneDismissedNotificationIds(seen, Array.Empty<uint>());
+            Assert.Equal(2, removedAll);
+            Assert.Empty(seen);
+        }
+
+        [Fact]
+        public void WeakObjectTracker_AvoidsHashCollisionsAndReleasesUnreferencedObjects()
+        {
+            var tracker = new WeakObjectTracker<object>();
+
+            // Distinct objects with identical GetHashCode() must both be tracked without colliding.
+            var first = new CollidingHashObject();
+            var second = new CollidingHashObject();
+            Assert.Equal(first.GetHashCode(), second.GetHashCode());
+
+            Assert.True(tracker.TryMark(first));
+            Assert.False(tracker.TryMark(first));
+            Assert.True(tracker.TryMark(second));
+            Assert.False(tracker.TryMark(second));
+            Assert.True(tracker.IsMarked(first));
+            Assert.True(tracker.IsMarked(second));
+
+            // Unreferenced objects must be reclaimed by GC without being pinned by the tracker.
+            WeakReference weakRef = CreateAndTrackTransientObject(tracker);
+            for (int i = 0; i < 4 && weakRef.IsAlive; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+
+            Assert.False(weakRef.IsAlive);
+            GC.KeepAlive(first);
+            GC.KeepAlive(second);
+        }
+
+        [Fact]
+        public void PruneMediaArtDirectory_EnforcesCountAndSizeCapsProtectsActiveAndSkipsLockedFiles()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_MediaArtTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                // 1. File count cap + active file protection:
+                // Create 5 files with staggered timestamps; mark the oldest file as active.
+                var baseTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                var files = new List<string>();
+                for (int i = 0; i < 5; i++)
+                {
+                    string path = Path.Combine(tempDir, $"track_{i}.img");
+                    File.WriteAllBytes(path, new byte[100]);
+                    File.SetLastWriteTimeUtc(path, baseTime.AddMinutes(i));
+                    files.Add(path);
+                }
+
+                int deletedByCount = IdleMemoryHygiene.PruneMediaArtDirectory(
+                    tempDir,
+                    activeFilePath: files[0],
+                    maxFiles: 3,
+                    maxTotalBytes: 10_000);
+
+                Assert.Equal(2, deletedByCount);
+                Assert.True(File.Exists(files[0]), "Active track art must not be deleted even when oldest.");
+                Assert.False(File.Exists(files[1]));
+                Assert.False(File.Exists(files[2]));
+                Assert.True(File.Exists(files[3]));
+                Assert.True(File.Exists(files[4]));
+
+                // 2. Total byte cap + locked file resilience:
+                // Recreate 4 files of 1000 bytes each (4000 bytes total), cap at 2200 bytes.
+                // Simulate a locked oldest file (throws IOException); pruning must continue to the next oldest files.
+                foreach (var f in Directory.GetFiles(tempDir)) File.Delete(f);
+                var sizeFiles = new List<string>();
+                for (int i = 0; i < 4; i++)
+                {
+                    string path = Path.Combine(tempDir, $"sized_{i}.img");
+                    File.WriteAllBytes(path, new byte[1000]);
+                    File.SetLastWriteTimeUtc(path, baseTime.AddHours(i));
+                    sizeFiles.Add(path);
+                }
+
+                string lockedFile = sizeFiles[0];
+                int deletedBySize = IdleMemoryHygiene.PruneMediaArtDirectory(
+                    tempDir,
+                    activeFilePath: null,
+                    maxFiles: 100,
+                    maxTotalBytes: 2200,
+                    deleteFile: path =>
+                    {
+                        if (StringComparer.OrdinalIgnoreCase.Equals(path, lockedFile))
+                        {
+                            throw new IOException("Simulated file lock");
+                        }
+                        File.Delete(path);
+                    });
+
+                Assert.Equal(2, deletedBySize);
+                Assert.True(File.Exists(sizeFiles[0]), "Locked file could not be deleted.");
+                Assert.False(File.Exists(sizeFiles[1]), "Second oldest file should be pruned.");
+                Assert.False(File.Exists(sizeFiles[2]), "Third oldest file should be pruned to meet byte cap.");
+                Assert.True(File.Exists(sizeFiles[3]), "Newest file should remain.");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void MainWindow_IdleMemoryHygiene_WiresShelfEvictionNotificationReconciliationWeakButtonsAndMediaArtPruning()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // 1. Shelf idle eviction & reload on reopen
+            Assert.Contains("ReleaseHiddenShelfThumbnails();", mainWindowCs);
+            Assert.Contains("EnsureShelfThumbnailsLoaded();", mainWindowCs);
+
+            int releaseIdx = mainWindowCs.IndexOf("private void ReleaseHiddenShelfThumbnails()", StringComparison.Ordinal);
+            Assert.True(releaseIdx > 0, "Expected ReleaseHiddenShelfThumbnails helper.");
+            string releaseSnippet = mainWindowCs.Substring(releaseIdx, Math.Min(600, mainWindowCs.Length - releaseIdx));
+            Assert.Contains("_shelfThumbnailLoader.CancelAll();", releaseSnippet);
+            Assert.Contains("item.Thumbnail = null;", releaseSnippet);
+            Assert.Contains("_shelfThumbnailLoader.ClearCache();", releaseSnippet);
+
+            // 2. Notification ID reconciliation
+            int notifIdx = mainWindowCs.IndexOf("private async Task CheckSystemNotificationsAsync()", StringComparison.Ordinal);
+            Assert.True(notifIdx > 0, "Expected CheckSystemNotificationsAsync method.");
+            string notifSnippet = mainWindowCs.Substring(notifIdx, Math.Min(3200, mainWindowCs.Length - notifIdx));
+            Assert.Contains("IdleMemoryHygiene.PruneDismissedNotificationIds(_seenSystemNotificationIds, activeIds);", notifSnippet);
+
+            // 3. Weak-reference button tracking (no unbounded hash set)
+            Assert.DoesNotContain("_styledButtonHashes", mainWindowCs);
+            Assert.Contains("WeakObjectTracker<Button>", mainWindowCs);
+            Assert.Contains("_styledButtons.TryMark(btn)", mainWindowCs);
+
+            // 4. Bounded media_art pruning off UI thread
+            Assert.Contains("ScheduleMediaArtPrune(", mainWindowCs);
+            Assert.Contains("IdleMemoryHygiene.PruneMediaArtDirectory(", mainWindowCs);
         }
     }
 }

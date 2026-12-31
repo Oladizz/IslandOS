@@ -449,5 +449,99 @@ namespace IslandOS.UI.Tests
             Assert.True(swAdd.Elapsed.TotalMilliseconds < 16.0, $"Single-item add exceeded 16ms frame budget: {swAdd.Elapsed.TotalMilliseconds:F3}ms");
             Assert.True(swRemove.Elapsed.TotalMilliseconds < 16.0, $"Single-item remove exceeded 16ms frame budget: {swRemove.Elapsed.TotalMilliseconds:F3}ms");
         }
+
+        [Fact]
+        public async Task ThumbnailLoader_IdleEvictionClearsCacheAndReloadsRealizedCardsOnReopen()
+        {
+            var controller = CreateController();
+            controller.LoadPersistedPaths(new[]
+            {
+                @"C:\Shelf\a.png",
+                @"C:\Shelf\b.png",
+                @"C:\Shelf\c.png"
+            });
+            controller.EnsureHydrated();
+
+            using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
+            var realized = controller.Items.Where(i => !i.IsAddTile).Take(2).ToList();
+
+            // Initial Shelf open populates realized cards and LRU cache.
+            await Task.WhenAll(realized.Select(card => loader.RequestThumbnailAsync(
+                card,
+                card.FilePath,
+                (p, ct) => Task.FromResult(new FakeBitmap(p)),
+                bmp => card.Thumbnail = bmp)));
+
+            Assert.Equal(2, loader.CacheCount);
+            Assert.Equal(2, loader.FetchCount);
+            Assert.All(realized, c => Assert.NotNull(c.Thumbnail));
+
+            // Idle collapse eviction: cancel in-flight loads, drop card references, clear cache.
+            loader.CancelAll();
+            foreach (var item in controller.Items)
+            {
+                if (!item.IsAddTile)
+                {
+                    item.Thumbnail = null;
+                }
+            }
+            loader.ClearCache();
+
+            Assert.Equal(0, loader.CacheCount);
+            Assert.All(realized, c => Assert.Null(c.Thumbnail));
+
+            // Re-opening ShelfPanel reloads thumbnails for realized cards with Thumbnail == null.
+            await Task.WhenAll(realized
+                .Where(c => c.Thumbnail == null)
+                .Select(card => loader.RequestThumbnailAsync(
+                    card,
+                    card.FilePath,
+                    (p, ct) => Task.FromResult(new FakeBitmap(p)),
+                    bmp => card.Thumbnail = bmp)));
+
+            Assert.Equal(2, loader.CacheCount);
+            Assert.Equal(4, loader.FetchCount);
+            Assert.All(realized, c =>
+            {
+                Assert.NotNull(c.Thumbnail);
+                Assert.Equal(c.FilePath, c.Thumbnail.SourcePath);
+            });
+        }
+
+        [Fact]
+        public async Task ThumbnailLoader_CanceledInFlightFetchDuringIdleClear_DoesNotRepopulateCache()
+        {
+            using var loader = new ShelfThumbnailLoader<FakeBitmap>(maxConcurrency: 4, cacheCapacity: 64);
+            var card = new TestCard { FilePath = @"C:\Shelf\slow.png" };
+
+            var fetchStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFetch = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var loadTask = loader.RequestThumbnailAsync(
+                card,
+                card.FilePath,
+                fetchAsync: async (path, ct) =>
+                {
+                    fetchStarted.TrySetResult(true);
+                    await releaseFetch.Task;
+                    // Simulate a fetch that finishes despite cancellation.
+                    return new FakeBitmap(path);
+                },
+                onThumbnailReady: bmp => card.Thumbnail = bmp);
+
+            await fetchStarted.Task;
+
+            // Idle eviction runs while the fetch is still in flight.
+            loader.CancelAll();
+            card.Thumbnail = null;
+            loader.ClearCache();
+
+            releaseFetch.TrySetResult(true);
+            bool assigned = await loadTask;
+
+            Assert.False(assigned);
+            Assert.Null(card.Thumbnail);
+            Assert.Equal(0, loader.CacheCount);
+        }
     }
 }
