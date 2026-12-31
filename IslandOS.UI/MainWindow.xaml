@@ -35,23 +35,46 @@
             </tb:TaskbarIcon.ContextFlyout>
         </tb:TaskbarIcon>
 
-        <!-- MAIN DYNAMIC ISLAND PILL / SHELL (pitch black, zero border) -->
-        <Border x:Name="RootBorder"
-                Width="138"
-                Height="42"
-                Background="#000000"
-                BorderBrush="Transparent"
-                BorderThickness="0"
-                CornerRadius="8"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Top"
-                IsHitTestVisible="False">
-            <Border.RenderTransform>
-                <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
-            </Border.RenderTransform>
-        </Border>
+        <!-- DEDICATED GPU DROP SHADOW HOST (unclipped by ShellClipContainer so soft shadow renders in transparent canvas margin) -->
+        <Grid x:Name="ShellShadowHost"
+              HorizontalAlignment="Stretch"
+              VerticalAlignment="Stretch"
+              IsHitTestVisible="False"/>
 
-            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="8" HorizontalAlignment="Center" VerticalAlignment="Top">
+        <!-- GPU-CLIPPED SHELL CONTAINER (RootBorder + RootGrid clipped together by CompositionGeometricClip) -->
+        <Grid x:Name="ShellClipContainer"
+              HorizontalAlignment="Stretch"
+              VerticalAlignment="Stretch"
+              Background="Transparent">
+            <!-- MAIN DYNAMIC ISLAND PILL / SHELL (obsidian gradient + 1px top-lit rim stroke) -->
+            <Border x:Name="RootBorder"
+                    Width="138"
+                    Height="42"
+                    BorderThickness="1"
+                    CornerRadius="21"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    IsHitTestVisible="False">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#FF14161B" Offset="0"/>
+                        <GradientStop Color="#FF0A0B0E" Offset="0.45"/>
+                        <GradientStop Color="#FF050608" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#4DFFFFFF" Offset="0"/>
+                        <GradientStop Color="#24FFFFFF" Offset="0.35"/>
+                        <GradientStop Color="#14FFFFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
+                </Border.RenderTransform>
+            </Border>
+
+            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="21" HorizontalAlignment="Center" VerticalAlignment="Top">
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, keyboard, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
@@ -2035,7 +2058,7 @@
 
                             <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="8" Padding="0,0,2,0">
-                                    <!-- Collapsed Style: Floating Pill vs Minimal Adaptive Top Line -->
+                                    <!-- Collapsed Style: Floating Pill vs Top Bezel Notch vs Minimal Adaptive Top Line -->
                                     <Border Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,9">
                                         <StackPanel Spacing="7">
                                             <TextBlock Text="Collapsed Style" Foreground="#F4F4F6" FontSize="13" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
@@ -2043,9 +2066,11 @@
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
                                                 <RadioButton x:Name="ShellStylePillBtn" Grid.Column="0" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="True" Click="ShellStyle_Click" Tag="FloatingPill" Content="Pill" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
-                                                <RadioButton x:Name="ShellStyleLineBtn" Grid.Column="1" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="False" Click="ShellStyle_Click" Tag="TopEdgeLine" Content="Top Line" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
+                                                <RadioButton x:Name="ShellStyleNotchBtn" Grid.Column="1" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="False" Click="ShellStyle_Click" Tag="TopBezelNotch" Content="Notch" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
+                                                <RadioButton x:Name="ShellStyleLineBtn" Grid.Column="2" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="False" Click="ShellStyle_Click" Tag="TopEdgeLine" Content="Top Line" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
                                             </Grid>
                                         </StackPanel>
                                     </Border>
@@ -2266,5 +2291,6 @@
                 </Grid>
 
             </Grid>
+        </Grid>
     </Grid>
 </Window>

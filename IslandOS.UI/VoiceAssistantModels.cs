@@ -314,10 +314,14 @@ namespace IslandOS.UI
             if (lower == "reset position" || lower == "center island" || lower == "reset island position")
                 return VoiceIntent.Match(VoiceIntentKind.IslandWindowControl, raw, target: "reset_position");
 
-            // 6. Shell style (Top Line vs Floating Pill)
+            // 6. Shell style (Top Line vs Bezel Notch vs Floating Pill)
             if (lower.Contains("top line") || lower.Contains("line mode") || lower == "use line")
             {
                 return VoiceIntent.Match(VoiceIntentKind.SetShellStyle, raw, target: "TopEdgeLine");
+            }
+            if (lower.Contains("bezel notch") || lower.Contains("notch mode") || lower == "use notch")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.SetShellStyle, raw, target: "TopBezelNotch");
             }
             if (lower.Contains("pill mode") || lower.Contains("floating pill") || lower == "use pill")
             {

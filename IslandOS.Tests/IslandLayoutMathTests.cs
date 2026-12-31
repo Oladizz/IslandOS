@@ -605,5 +605,101 @@ namespace IslandOS.Tests
 
             Assert.False(settled);
         }
+
+        [Fact]
+        public void ComputeAdaptiveCornerRadius_MatchesPillNotificationExpandedAndTopLineStates()
+        {
+            // 42px collapsed pill -> 21px full capsule radius
+            Assert.Equal(21.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: false, isNotificationShowing: false, isCollapsedTopLineActive: false, targetHeightDip: 42));
+
+            // Notification banner -> 14px
+            Assert.Equal(14.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: false, isNotificationShowing: true, isCollapsedTopLineActive: false, targetHeightDip: 84));
+
+            // Expanded card -> 16px
+            Assert.Equal(16.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: true, isNotificationShowing: false, isCollapsedTopLineActive: false, targetHeightDip: 340));
+
+            // TopEdgeLine -> 4px
+            Assert.Equal(4.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: false, isNotificationShowing: false, isCollapsedTopLineActive: true, targetHeightDip: 9));
+        }
+
+        [Fact]
+        public void ShellOffsetAndTopInset_DockTopBezelNotchAtZeroAndReserveFloatingPillShadowInset()
+        {
+            // TopBezelNotch always docks flush with top edge (0 offset, 0 top inset) even if customOffsetY was 8 or 24
+            Assert.Equal(0.0, IslandLayoutMath.ComputeEffectiveShellOffsetY(CollapsedShellStyle.TopBezelNotch, 8));
+            Assert.Equal(0.0, IslandLayoutMath.ComputeEffectiveShellOffsetY(CollapsedShellStyle.TopBezelNotch, 24));
+            Assert.Equal(0.0, IslandLayoutMath.ComputeShellTopInsetDip(CollapsedShellStyle.TopBezelNotch, 8));
+
+            // TopEdgeLine docks at 0 near default offset and has 0 top inset
+            Assert.Equal(0.0, IslandLayoutMath.ComputeEffectiveShellOffsetY(CollapsedShellStyle.TopEdgeLine, 8));
+            Assert.Equal(0.0, IslandLayoutMath.ComputeShellTopInsetDip(CollapsedShellStyle.TopEdgeLine, 0));
+
+            // FloatingPill preserves customOffsetY and reserves up to MaxShadowTopInsetDip (8 DIPs) above pill for shadow
+            Assert.Equal(8.0, IslandLayoutMath.ComputeEffectiveShellOffsetY(CollapsedShellStyle.FloatingPill, 8));
+            Assert.Equal(8.0, IslandLayoutMath.ComputeShellTopInsetDip(CollapsedShellStyle.FloatingPill, 8));
+            Assert.Equal(8.0, IslandLayoutMath.ComputeShellTopInsetDip(CollapsedShellStyle.FloatingPill, 40));
+            Assert.Equal(4.0, IslandLayoutMath.ComputeShellTopInsetDip(CollapsedShellStyle.FloatingPill, 4));
+            Assert.Equal(0.0, IslandLayoutMath.ComputeShellTopInsetDip(CollapsedShellStyle.FloatingPill, 0));
+        }
+
+        [Fact]
+        public void ComputePillClipAndRegionBounds_ExcludeShadowMarginFromHitTestAndTrackFlatTopCorners()
+        {
+            var floatingClip = IslandLayoutMath.ComputePillClipBounds(
+                widthDip: 142, heightDip: 42, radiusDip: 21,
+                canvasLogicalW: 600, canvasLogicalH: 520,
+                topInsetDip: 8, flatTopCorners: false);
+            Assert.Equal(229f, floatingClip.LeftDip, precision: 3);
+            Assert.Equal(8f, floatingClip.TopDip, precision: 3);
+            Assert.Equal(142f, floatingClip.WidthDip, precision: 3);
+            Assert.Equal(42f, floatingClip.HeightDip, precision: 3);
+            Assert.Equal(21f, floatingClip.CornerRadiusDip, precision: 3);
+            Assert.False(floatingClip.FlatTopCorners);
+
+            var notchClip = IslandLayoutMath.ComputePillClipBounds(
+                widthDip: 142, heightDip: 42, radiusDip: 21,
+                canvasLogicalW: 600, canvasLogicalH: 520,
+                topInsetDip: 0, flatTopCorners: true);
+            Assert.Equal(0f, notchClip.TopDip, precision: 3);
+            Assert.True(notchClip.FlatTopCorners);
+
+            // FlatTopCorners change triggers clip update even when dimensions match
+            Assert.True(IslandLayoutMath.ShouldUpdatePillClip(
+                floatingClip with { FlatTopCorners = true },
+                floatingClip));
+
+            // Hit-test region includes topInsetDip so outer shadow padding above/around pill stays click-through
+            var region = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 142, heightDip: 42, radiusDip: 21,
+                dpiScale: 1.5, canvasWidthPx: 900,
+                canvasLogicalW: 600, canvasLogicalH: 520,
+                topInsetDip: 8);
+            Assert.Equal(343, region.Left);
+            Assert.Equal(12, region.Top); // 8 * 1.5
+            Assert.Equal(213, region.Width);
+            Assert.Equal(63, region.Height);
+            Assert.False(IslandLayoutMath.IsPointInsidePillBounds(350, 6, region.Left, region.Top, region.Width, region.Height));
+            Assert.True(IslandLayoutMath.IsPointInsidePillBounds(350, 12, region.Left, region.Top, region.Width, region.Height));
+        }
+
+        [Fact]
+        public void ComputeBezelNotchPathGeometry_ProducesFlatTopCornersAndRoundedBottomCorners()
+        {
+            var notch = IslandLayoutMath.ComputeBezelNotchPathGeometry(widthDip: 142f, heightDip: 42f, bottomRadiusDip: 21f);
+            Assert.Equal(142f, notch.WidthDip, precision: 3);
+            Assert.Equal(42f, notch.HeightDip, precision: 3);
+            Assert.Equal(21f, notch.BottomRadiusDip, precision: 3);
+            Assert.Equal(21f, notch.RightEdgeEndY, precision: 3);
+            Assert.Equal(121f, notch.BottomRightEndX, precision: 3);
+            Assert.Equal(42f, notch.BottomRightEndY, precision: 3);
+            Assert.Equal(21f, notch.BottomLeftStartX, precision: 3);
+            Assert.Equal(42f, notch.BottomLeftStartY, precision: 3);
+            Assert.Equal(0f, notch.BottomLeftEndX, precision: 3);
+            Assert.Equal(21f, notch.BottomLeftEndY, precision: 3);
+        }
     }
 }

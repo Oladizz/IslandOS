@@ -17,6 +17,7 @@
     <Compile Include="..\IslandOS.UI\ClipboardItem.cs" Link="ClipboardItem.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedContextRouter.cs" Link="CollapsedContextRouter.cs" />
+    <Compile Include="..\IslandOS.UI\CollapsedShellStyleModels.cs" Link="CollapsedShellStyleModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardBlockedEventBuffer.cs" Link="DataGuardBlockedEventBuffer.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
