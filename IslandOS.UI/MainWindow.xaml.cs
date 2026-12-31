@@ -834,6 +834,13 @@ namespace IslandOS.UI
                     : Visibility.Collapsed;
             }
 
+            if (CollapsedExpandButton != null)
+            {
+                CollapsedExpandButton.Visibility = _isRecordingActive
+                    ? Visibility.Collapsed
+                    : Visibility.Visible;
+            }
+
             bool useTopLineLayer = IsCollapsedTopLineActive();
             FrameworkElement activeLayer;
             if (_isRecordingActive && CollapsedRecording != null)
@@ -1285,7 +1292,7 @@ namespace IslandOS.UI
             if (_hwnd == IntPtr.Zero || _appWindow == null) return;
             try
             {
-                bool showInSwitchers = _focusCoordinator.ShouldShowInTaskSwitcher(isExpanded, _alwaysShowInAltTab);
+                bool showInSwitchers = _focusCoordinator.ShouldShowInTaskSwitcher(isExpanded, _alwaysShowInAltTab, _isRecordingActive);
                 _appWindow.IsShownInSwitchers = showInSwitchers;
 
                 int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
@@ -2040,6 +2047,52 @@ namespace IslandOS.UI
             tabButton?.Focus(FocusState.Programmatic);
         }
 
+        private bool IsFocusInsideRecordingPill()
+        {
+            try
+            {
+                var xamlRoot = RootLayout?.XamlRoot;
+                if (xamlRoot == null || CollapsedRecording == null) return false;
+                var focused = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+                return IsDescendantOf(focused, CollapsedRecording);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void FocusRecordingPillPrimaryControl()
+        {
+            if (_isRecordingActive && !_isExpanded && CollapsedContent?.Visibility == Visibility.Visible)
+            {
+                RecPillPauseBtn?.Focus(FocusState.Programmatic);
+            }
+        }
+
+        private void HandleRecordingPillActivation(IslandActivationSource activationSource)
+        {
+            if (!_focusCoordinator.ShouldActivateWindowOnExpand(activationSource))
+            {
+                return;
+            }
+
+            bool isIslandForeground = _hwnd != IntPtr.Zero && GetForegroundWindow() == _hwnd;
+            bool isRecordingPillFocused = isIslandForeground && IsFocusInsideRecordingPill();
+
+            if (activationSource == IslandActivationSource.KeyboardHotkey && isRecordingPillFocused)
+            {
+                _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                return;
+            }
+
+            _focusCoordinator.BeginExpansion(activationSource, _hwnd);
+            UpdateWindowSwitcherVisibility(_isExpanded);
+            _focusCoordinator.TryActivateIslandWindow(_hwnd);
+            this.Activate();
+            DispatcherQueue.TryEnqueue(FocusRecordingPillPrimaryControl);
+        }
+
         private bool TryHandleEscapeDismissal()
         {
             if (HasOpenPopups())
@@ -2057,6 +2110,12 @@ namespace IslandOS.UI
             if (_isExpanded)
             {
                 CollapseIsland(restorePreviousFocus: true);
+                return true;
+            }
+
+            if (_isRecordingActive && IsFocusInsideRecordingPill())
+            {
+                _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
                 return true;
             }
 
@@ -2288,6 +2347,7 @@ namespace IslandOS.UI
         {
             if (_isRecordingActive)
             {
+                HandleRecordingPillActivation(activationSource);
                 return;
             }
 
@@ -2418,7 +2478,14 @@ namespace IslandOS.UI
                 {
                     if (!_isExpanded && CollapsedContent.Visibility == Visibility.Visible)
                     {
-                        CollapsedExpandButton?.Focus(FocusState.Programmatic);
+                        if (_isRecordingActive)
+                        {
+                            FocusRecordingPillPrimaryControl();
+                        }
+                        else
+                        {
+                            CollapsedExpandButton?.Focus(FocusState.Programmatic);
+                        }
                     }
                 });
             }
@@ -7782,7 +7849,11 @@ namespace IslandOS.UI
 
             _isRecordingActive = true;
             _recDotPulseOn = true;
-            if (RecPillTimerText != null) RecPillTimerText.Text = "00:00";
+            if (RecPillTimerText != null)
+            {
+                RecPillTimerText.Text = "00:00";
+                AutomationProperties.SetName(RecPillTimerText, "Recording elapsed time 00:00");
+            }
 
             // Collapse dashboard into the compact Recording Controls Pill (pill will not expand while recording).
             if (_isExpanded)
@@ -7790,6 +7861,7 @@ namespace IslandOS.UI
                 CollapseIsland();
             }
 
+            UpdateWindowSwitcherVisibility(_isExpanded);
             SyncRecorderToggleVisuals();
             UpdateCollapsedState();
             _recorderTimer?.Start();
@@ -7813,6 +7885,7 @@ namespace IslandOS.UI
 
             ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
 
+            UpdateWindowSwitcherVisibility(_isExpanded);
             SyncRecorderToggleVisuals();
             UpdateCollapsedState();
 
@@ -7966,9 +8039,15 @@ namespace IslandOS.UI
             var elapsed = _recorderController.RefreshElapsed();
             if (RecPillTimerText != null)
             {
-                RecPillTimerText.Text = _recorderController.State.IsPaused
+                string timerText = _recorderController.State.IsPaused
                     ? "PAUSED"
                     : ScreenRecorderPathHelper.FormatDuration(elapsed);
+                RecPillTimerText.Text = timerText;
+                AutomationProperties.SetName(
+                    RecPillTimerText,
+                    _recorderController.State.IsPaused
+                        ? "Recording paused"
+                        : $"Recording elapsed time {timerText}");
             }
 
             if (RecPillDot != null)
