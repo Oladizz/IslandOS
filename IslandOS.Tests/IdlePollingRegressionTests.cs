@@ -194,6 +194,66 @@ namespace IslandOS.Tests
             Assert.Contains("CleanupHardwareMonitors()", mainWindowCs);
         }
 
+        [Theory]
+        [InlineData(VoiceTriggerMode.HotkeyOnly, false)]
+        [InlineData(VoiceTriggerMode.SmartPillPrompt, true)]
+        [InlineData(VoiceTriggerMode.AutoListenOnFocus, true)]
+        public void TextFocusTimer_RunsOnlyWhenCollapsedIdleAndFocusTriggerEnabled(
+            VoiceTriggerMode mode,
+            bool expectedRunning)
+        {
+            Assert.Equal(expectedRunning, IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+        }
+
+        [Theory]
+        [InlineData(VoiceTriggerMode.SmartPillPrompt)]
+        [InlineData(VoiceTriggerMode.AutoListenOnFocus)]
+        public void TextFocusTimer_StopsWhenHiddenExpandedRecordingOrListening(VoiceTriggerMode mode)
+        {
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: true,
+                isExpanded: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: true,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: false,
+                isRecordingActive: true,
+                isVoiceListeningActive: false,
+                voiceTriggerMode: mode));
+            Assert.False(IdleTimerPolicy.ShouldRunTextFocusTimer(
+                isHidden: false,
+                isExpanded: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: true,
+                voiceTriggerMode: mode));
+        }
+
+        [Fact]
+        public void TextFocusTimerAndTinyAsr_UsePolicyGatingAndZeroAllocClassNameBuffer()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string tinyAsrCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "TinyAsrService.cs"));
+
+            Assert.Contains("IdleTimerPolicy.ShouldRunTextFocusTimer(", mainWindowCs);
+            Assert.Contains("stackalloc char[128]", tinyAsrCs);
+            Assert.Contains("ReadOnlySpan<char>", tinyAsrCs);
+            Assert.DoesNotContain("new StringBuilder(128)", tinyAsrCs);
+        }
+
         [Fact]
         public void MainWindow_TopLineContrastSampling_IsEventDrivenAndAllocationFree()
         {
