@@ -1,5 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
@@ -130,6 +133,213 @@ namespace IslandOS.Tests
             Assert.Contains("InitializeAppUpdater()", codeBehind);
             Assert.Contains("ShouldRelaunchAfterSilentInstall", iss);
             Assert.Contains("update.json", workflow);
+        }
+
+        [Fact]
+        public void ParseLaunchOptions_RecognizesSmokeTestAndStartupFlagsCaseInsensitively()
+        {
+            var empty = AppLaunchPolicy.ParseLaunchOptions(null);
+            Assert.False(empty.IsSmokeTest);
+            Assert.False(empty.IsAutoStartup);
+
+            var smokeOnly = AppLaunchPolicy.ParseLaunchOptions(new[] { "--SMOKE-TEST" });
+            Assert.True(smokeOnly.IsSmokeTest);
+            Assert.False(smokeOnly.IsAutoStartup);
+
+            var combined = AppLaunchPolicy.ParseLaunchOptions(new[] { "--startup", "--smoke-test" });
+            Assert.True(combined.IsSmokeTest);
+            Assert.True(combined.IsAutoStartup);
+        }
+
+        [Fact]
+        public void TryAcquireSingleInstanceMutex_WaitsForExitingInstanceToRelease()
+        {
+            string mutexName = $"IslandOS_Test_Mutex_Release_{Guid.NewGuid():N}";
+            using var acquiredByHolder = new ManualResetEventSlim(false);
+            using var releaseSignal = new ManualResetEventSlim(false);
+            using var holderDone = new ManualResetEventSlim(false);
+
+            var holderThread = new Thread(() =>
+            {
+                using var holder = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
+                Assert.True(createdNew);
+                acquiredByHolder.Set();
+                releaseSignal.Wait(TimeSpan.FromSeconds(5));
+                holder.ReleaseMutex();
+                holderDone.Set();
+            })
+            {
+                IsBackground = true
+            };
+            holderThread.Start();
+            Assert.True(acquiredByHolder.Wait(TimeSpan.FromSeconds(2)));
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(150);
+                releaseSignal.Set();
+            });
+
+            bool acquired = AppLaunchPolicy.TryAcquireSingleInstanceMutex(
+                mutexName,
+                waitTimeout: TimeSpan.FromSeconds(2),
+                out Mutex relaunchedMutex,
+                retryInterval: TimeSpan.FromMilliseconds(25));
+
+            try
+            {
+                Assert.True(acquired);
+                Assert.NotNull(relaunchedMutex);
+            }
+            finally
+            {
+                if (acquired && relaunchedMutex != null)
+                {
+                    try { relaunchedMutex.ReleaseMutex(); } catch { }
+                    relaunchedMutex.Dispose();
+                }
+                releaseSignal.Set();
+                holderDone.Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+
+        [Fact]
+        public void TryAcquireSingleInstanceMutex_ReturnsFalseWhenHeldPastBoundedTimeout()
+        {
+            string mutexName = $"IslandOS_Test_Mutex_Held_{Guid.NewGuid():N}";
+            using var acquiredByHolder = new ManualResetEventSlim(false);
+            using var releaseSignal = new ManualResetEventSlim(false);
+            using var holderDone = new ManualResetEventSlim(false);
+
+            var holderThread = new Thread(() =>
+            {
+                using var holder = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
+                Assert.True(createdNew);
+                acquiredByHolder.Set();
+                releaseSignal.Wait(TimeSpan.FromSeconds(5));
+                holder.ReleaseMutex();
+                holderDone.Set();
+            })
+            {
+                IsBackground = true
+            };
+            holderThread.Start();
+            Assert.True(acquiredByHolder.Wait(TimeSpan.FromSeconds(2)));
+
+            var sw = Stopwatch.StartNew();
+            bool acquired = AppLaunchPolicy.TryAcquireSingleInstanceMutex(
+                mutexName,
+                waitTimeout: TimeSpan.FromMilliseconds(150),
+                out Mutex secondMutex,
+                retryInterval: TimeSpan.FromMilliseconds(25));
+            sw.Stop();
+
+            try
+            {
+                Assert.False(acquired);
+                Assert.Null(secondMutex);
+                Assert.True(sw.ElapsedMilliseconds >= 100, $"Expected bounded wait before failing, elapsed {sw.ElapsedMilliseconds}ms.");
+                Assert.True(sw.ElapsedMilliseconds < 2000, $"Wait exceeded bounded timeout unexpectedly ({sw.ElapsedMilliseconds}ms).");
+            }
+            finally
+            {
+                releaseSignal.Set();
+                holderDone.Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+
+        [Fact]
+        public void TryAcquireSingleInstanceMutex_RecoversFromAbandonedMutex()
+        {
+            string mutexName = $"IslandOS_Test_Mutex_Abandoned_{Guid.NewGuid():N}";
+            using var acquiredByHolder = new ManualResetEventSlim(false);
+            Mutex leakedHolder = null;
+
+            var holderThread = new Thread(() =>
+            {
+                leakedHolder = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
+                Assert.True(createdNew);
+                acquiredByHolder.Set();
+                // Exit thread without releasing mutex to simulate abnormal process exit.
+            })
+            {
+                IsBackground = true
+            };
+            holderThread.Start();
+            Assert.True(acquiredByHolder.Wait(TimeSpan.FromSeconds(2)));
+            Assert.True(holderThread.Join(TimeSpan.FromSeconds(2)));
+
+            bool acquired = AppLaunchPolicy.TryAcquireSingleInstanceMutex(
+                mutexName,
+                waitTimeout: TimeSpan.FromSeconds(1),
+                out Mutex recoveredMutex,
+                retryInterval: TimeSpan.FromMilliseconds(25));
+
+            try
+            {
+                Assert.True(acquired);
+                Assert.NotNull(recoveredMutex);
+            }
+            finally
+            {
+                if (acquired && recoveredMutex != null)
+                {
+                    try { recoveredMutex.ReleaseMutex(); } catch { }
+                    recoveredMutex.Dispose();
+                }
+                try { leakedHolder?.Dispose(); } catch { }
+            }
+        }
+
+        [Fact]
+        public void RestartAndUpdate_FlushesJsonStoreBeforeLaunchingInstaller()
+        {
+            string root = GetRepoRoot();
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            int methodStart = codeBehind.IndexOf("private async void InstallUpdate_Click", StringComparison.Ordinal);
+            Assert.True(methodStart >= 0, "InstallUpdate_Click handler not found.");
+
+            int methodEnd = codeBehind.IndexOf("InitializeVoiceAndShellTimers", methodStart, StringComparison.Ordinal);
+            Assert.True(methodEnd > methodStart);
+
+            string methodBody = codeBehind.Substring(methodStart, methodEnd - methodStart);
+            int flushIdx = methodBody.IndexOf("await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3))", StringComparison.Ordinal);
+            int launchIdx = methodBody.IndexOf("_appUpdateService.TryLaunchPendingUpdateNow", StringComparison.Ordinal);
+
+            Assert.True(flushIdx >= 0, "Expected _jsonStore.FlushAllAsync in InstallUpdate_Click.");
+            Assert.True(launchIdx >= 0, "Expected TryLaunchPendingUpdateNow in InstallUpdate_Click.");
+            Assert.True(flushIdx < launchIdx, "JSON store must flush before spawning IslandOS-Setup.exe.");
+        }
+
+        [Fact]
+        public void SmokeTestAndInstallerVerification_AreWiredAcrossAppInstallerAndWorkflow()
+        {
+            string root = GetRepoRoot();
+            string programCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "Program.cs"));
+            string appCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "App.xaml.cs"));
+            string iss = File.ReadAllText(Path.Combine(root, "installer.iss"));
+            string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "build.yml"));
+
+            Assert.Contains("VerifyNativeCoreLoaded", programCs);
+            Assert.Contains("if (!IsSmokeTest)", programCs);
+            Assert.Contains("AppLaunchPolicy.TryAcquireSingleInstanceMutex", programCs);
+            Assert.Contains("ScheduleSmokeTestExit", appCs);
+
+            Assert.Contains("VersionInfoVersion={#MyAppVersion}", iss);
+            Assert.DoesNotContain("Type: filesandordirs; Name: \"{app}\"", iss);
+            Assert.Contains("Type: dirifempty; Name: \"{app}\"", iss);
+
+            int smokeIdx = workflow.IndexOf("--smoke-test", StringComparison.Ordinal);
+            int verifyIdx = workflow.IndexOf("Verify Installer Lifecycle", StringComparison.Ordinal);
+            int releaseIdx = workflow.IndexOf("gh release create latest", StringComparison.Ordinal);
+            Assert.True(smokeIdx >= 0, "Workflow must invoke IslandOS.exe --smoke-test.");
+            Assert.True(verifyIdx > smokeIdx, "Installer lifecycle verification must run after smoke test.");
+            Assert.True(releaseIdx > verifyIdx, "Installer lifecycle verification must run before gh release create latest.");
+            Assert.Contains("unins000.exe", workflow);
+            Assert.Contains("/RELAUNCH=1", workflow);
+            Assert.Contains("islandos.log", workflow);
+            Assert.Contains("launch.log", workflow);
         }
     }
 }

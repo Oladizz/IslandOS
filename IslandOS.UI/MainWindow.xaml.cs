@@ -9536,21 +9536,36 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (_isExiting) return;
+
+            if (InstallUpdateBtn != null)
+            {
+                InstallUpdateBtn.IsEnabled = false;
+            }
+
+            try
+            {
+                await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
+            }
+            catch { }
+
             if (_appUpdateService.TryLaunchPendingUpdateNow(out string err))
             {
                 _isExiting = true;
                 if (_hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, 1);
                 CleanupHardwareMonitors();
-                try
-                {
-                    await _jsonStore.FlushAllAsync(TimeSpan.FromSeconds(3));
-                }
-                catch { }
                 Application.Current.Exit();
             }
-            else if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+            else
             {
-                UpdateStatusText.Text = err;
+                if (InstallUpdateBtn != null)
+                {
+                    InstallUpdateBtn.IsEnabled = true;
+                }
+                if (UpdateStatusText != null && !string.IsNullOrWhiteSpace(err))
+                {
+                    UpdateStatusText.Text = err;
+                }
             }
         }
 

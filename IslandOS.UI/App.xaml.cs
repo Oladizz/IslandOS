@@ -39,6 +39,11 @@ namespace IslandOS.UI
                 }
 
                 m_window.Activate();
+
+                if (Program.IsSmokeTest)
+                {
+                    ScheduleSmokeTestExit();
+                }
             }
             catch (Exception ex)
             {
@@ -47,9 +52,36 @@ namespace IslandOS.UI
             }
         }
 
+        private void ScheduleSmokeTestExit()
+        {
+            var timer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(2)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (Program.SmokeTestFailed)
+                {
+                    Environment.ExitCode = 1;
+                }
+                try { m_window?.Close(); } catch { }
+                Exit();
+            };
+            timer.Start();
+        }
+
         private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
         {
             WriteCrashLog("App.UnhandledException", e.Exception);
+            if (Program.IsSmokeTest)
+            {
+                Program.MarkSmokeTestFailed();
+                e.Handled = true;
+                try { m_window?.Close(); } catch { }
+                try { Exit(); } catch { }
+                return;
+            }
             e.Handled = true;
         }
 
@@ -57,6 +89,10 @@ namespace IslandOS.UI
         {
             Exception ex = e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown exception");
             WriteCrashLog("AppDomain.CurrentDomain.UnhandledException", ex);
+            if (Program.IsSmokeTest)
+            {
+                Program.MarkSmokeTestFailed();
+            }
         }
 
         internal static void WriteCrashLog(string stage, Exception ex)
