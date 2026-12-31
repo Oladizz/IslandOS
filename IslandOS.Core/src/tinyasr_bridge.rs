@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 use tinyasr::{Event, Session};
 use tinyasr::{Models, Transcription, Word};
 
+use crate::ffi::{catch_unwind_ffi, copy_c_utf8_to_buf, lock_or_recover};
+#[cfg(target_os = "windows")]
+use crate::ffi::{slice_from_raw_parts_checked, write_ptr_checked};
+
 static VOICE_NOISE_CANCELLATION: AtomicBool = AtomicBool::new(true);
 
 lazy_static::lazy_static! {
@@ -19,9 +23,12 @@ lazy_static::lazy_static! {
 }
 
 fn set_asr_error(msg: impl Into<String>) {
-    if let Ok(mut g) = ASR_LAST_ERROR.lock() {
-        *g = msg.into();
-    }
+    let mut g = lock_or_recover(&ASR_LAST_ERROR);
+    *g = msg.into();
+}
+
+fn set_asr_error_str(msg: String) {
+    set_asr_error(msg);
 }
 
 fn clear_asr_error() {
@@ -57,9 +64,8 @@ pub fn denoise_and_resample_48k_to_16k(
 /// Stores captured 16 kHz mono audio from the active screen recording so TinyASR can
 /// generate `.srt` captions when the recording finishes.
 pub fn clear_recording_caption_audio() {
-    if let Ok(mut buf) = LAST_RECORDING_AUDIO_16K.lock() {
-        *buf = Vec::new();
-    }
+    let mut buf = lock_or_recover(&LAST_RECORDING_AUDIO_16K);
+    *buf = Vec::new();
 }
 
 pub fn append_recording_caption_audio_48k(samples_48k: &[f32]) {
@@ -67,12 +73,11 @@ pub fn append_recording_caption_audio_48k(samples_48k: &[f32]) {
         return;
     }
     let down = resample_48k_to_16k(samples_48k);
-    if let Ok(mut buf) = LAST_RECORDING_AUDIO_16K.lock() {
-        // Cap at ~60 minutes of 16 kHz mono f32 (~230 MB worst case)
-        const MAX_SAMPLES: usize = 16_000 * 60 * 60;
-        if buf.len() + down.len() <= MAX_SAMPLES {
-            buf.extend_from_slice(&down);
-        }
+    let mut buf = lock_or_recover(&LAST_RECORDING_AUDIO_16K);
+    // Cap at ~60 minutes of 16 kHz mono f32 (~230 MB worst case)
+    const MAX_SAMPLES: usize = 16_000 * 60 * 60;
+    if buf.len() + down.len() <= MAX_SAMPLES {
+        buf.extend_from_slice(&down);
     }
 }
 
@@ -276,23 +281,30 @@ fn run_dictation_loop(
                         vec![0.0f32; out_48k_frames / 3]
                     }
                 } else {
-                    let byte_len = frame_count * mic.block_align;
-                    let raw = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
-                    convert_and_resample_to_48k_mono(
-                        raw,
-                        frame_count,
-                        mic.channels,
-                        mic.sample_rate,
-                        mic.format,
-                        &mut scratch_mono,
-                        &mut mono_48k,
-                    );
-                    denoise_and_resample_48k_to_16k(
-                        &mut denoiser,
-                        &mono_48k,
-                        nc_enabled,
-                        &mut denoised_48k,
-                    )
+                    let raw = frame_count
+                        .checked_mul(mic.block_align)
+                        .and_then(|byte_len| {
+                            unsafe { slice_from_raw_parts_checked(data_ptr, byte_len) }.ok()
+                        });
+                    if let Some(raw) = raw {
+                        convert_and_resample_to_48k_mono(
+                            raw,
+                            frame_count,
+                            mic.channels,
+                            mic.sample_rate,
+                            mic.format,
+                            &mut scratch_mono,
+                            &mut mono_48k,
+                        );
+                        denoise_and_resample_48k_to_16k(
+                            &mut denoiser,
+                            &mono_48k,
+                            nc_enabled,
+                            &mut denoised_48k,
+                        )
+                    } else {
+                        Vec::new()
+                    }
                 };
 
                 unsafe {
@@ -313,12 +325,11 @@ fn run_dictation_loop(
                             if !text.is_empty() {
                                 heard_any_words = true;
                                 last_activity = Instant::now();
-                                if let Ok(mut q) = shared.committed_queue.lock() {
-                                    if !q.is_empty() {
-                                        q.push(' ');
-                                    }
-                                    q.push_str(&text);
+                                let mut q = lock_or_recover(&shared.committed_queue);
+                                if !q.is_empty() {
+                                    q.push(' ');
                                 }
+                                q.push_str(&text);
                             }
                         }
                         Event::Partial { open, tail } => {
@@ -329,9 +340,8 @@ fn run_dictation_loop(
                                 heard_any_words = true;
                                 last_activity = Instant::now();
                             }
-                            if let Ok(mut p) = shared.current_partial.lock() {
-                                *p = ptext;
-                            }
+                            let mut p = lock_or_recover(&shared.current_partial);
+                            *p = ptext;
                         }
                         Event::Eou { at: _, p } => {
                             if auto_stop_on_silence && heard_any_words && p > 0.55 {
@@ -356,18 +366,15 @@ fn run_dictation_loop(
             if let Event::Commit(words) = ev {
                 let text = format_words_text(&words);
                 if !text.is_empty() {
-                    if let Ok(mut q) = shared.committed_queue.lock() {
-                        if !q.is_empty() {
-                            q.push(' ');
-                        }
-                        q.push_str(&text);
+                    let mut q = lock_or_recover(&shared.committed_queue);
+                    if !q.is_empty() {
+                        q.push(' ');
                     }
+                    q.push_str(&text);
                 }
             }
         }
-        if let Ok(mut p) = shared.current_partial.lock() {
-            p.clear();
-        }
+        lock_or_recover(&shared.current_partial).clear();
         Ok(())
     })();
 
@@ -386,190 +393,109 @@ fn run_dictation_loop(
 // ====================================================================
 
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_asr_load_models(
     asr_path_utf8: *const c_char,
     vad_path_utf8: *const c_char,
     threads: u32,
 ) -> i32 {
-    clear_asr_error();
-    if asr_path_utf8.is_null() || vad_path_utf8.is_null() {
-        set_asr_error("TinyASR model path is null.");
-        return -1;
-    }
-
-    let asr_path = match unsafe { CStr::from_ptr(asr_path_utf8) }.to_str() {
-        Ok(s) if !s.trim().is_empty() => s.trim(),
-        _ => {
-            set_asr_error("Invalid UTF-8 ASR model path.");
-            return -2;
+    catch_unwind_ffi(-99, Some(set_asr_error_str), || {
+        clear_asr_error();
+        if asr_path_utf8.is_null() || vad_path_utf8.is_null() {
+            set_asr_error("TinyASR model path is null.");
+            return -1;
         }
-    };
-    let vad_path = match unsafe { CStr::from_ptr(vad_path_utf8) }.to_str() {
-        Ok(s) if !s.trim().is_empty() => s.trim(),
-        _ => {
-            set_asr_error("Invalid UTF-8 VAD model path.");
-            return -3;
-        }
-    };
 
-    let mut models = match Models::load_file(asr_path, vad_path) {
-        Ok(m) => m,
-        Err(e) => {
-            set_asr_error(format!("TinyASR load failed: {e}"));
-            return -4;
-        }
-    };
-    models.set_threads((threads as usize).clamp(1, 4));
+        let asr_path = match unsafe { CStr::from_ptr(asr_path_utf8) }.to_str() {
+            Ok(s) if !s.trim().is_empty() => s.trim(),
+            _ => {
+                set_asr_error("Invalid UTF-8 ASR model path.");
+                return -2;
+            }
+        };
+        let vad_path = match unsafe { CStr::from_ptr(vad_path_utf8) }.to_str() {
+            Ok(s) if !s.trim().is_empty() => s.trim(),
+            _ => {
+                set_asr_error("Invalid UTF-8 VAD model path.");
+                return -3;
+            }
+        };
 
-    if let Ok(mut g) = LOADED_MODELS.lock() {
+        let mut models = match Models::load_file(asr_path, vad_path) {
+            Ok(m) => m,
+            Err(e) => {
+                set_asr_error(format!("TinyASR load failed: {e}"));
+                return -4;
+            }
+        };
+        models.set_threads((threads as usize).clamp(1, 4));
+
+        let mut g = lock_or_recover(&LOADED_MODELS);
         *g = Some(Arc::new(models));
-        return 0;
-    }
-    set_asr_error("TinyASR model lock poisoned.");
-    -5
+        0
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_asr_is_loaded() -> i32 {
-    if let Ok(g) = LOADED_MODELS.lock() {
-        return if g.is_some() { 1 } else { 0 };
-    }
-    0
+    catch_unwind_ffi(0, Some(set_asr_error_str), || {
+        let g = lock_or_recover(&LOADED_MODELS);
+        if g.is_some() { 1 } else { 0 }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_asr_unload_models() -> i32 {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(guard) = ACTIVE_DICTATION.lock() {
+    catch_unwind_ffi(0, Some(set_asr_error_str), || {
+        #[cfg(target_os = "windows")]
+        {
+            let guard = lock_or_recover(&ACTIVE_DICTATION);
             if let Some(ref active) = *guard {
                 if active.shared.is_active.load(Ordering::Acquire) {
                     return 0;
                 }
             }
         }
-    }
 
-    if let Ok(mut g) = LOADED_MODELS.lock() {
+        let mut g = lock_or_recover(&LOADED_MODELS);
         *g = None;
-        return 1;
-    }
-    0
+        1
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_asr_set_noise_cancellation(enabled: i32) -> i32 {
-    let on = enabled != 0;
-    VOICE_NOISE_CANCELLATION.store(on, Ordering::Release);
-    if on { 1 } else { 0 }
+    catch_unwind_ffi(0, Some(set_asr_error_str), || {
+        let on = enabled != 0;
+        VOICE_NOISE_CANCELLATION.store(on, Ordering::Release);
+        if on { 1 } else { 0 }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn islandos_asr_get_noise_cancellation() -> i32 {
-    if VOICE_NOISE_CANCELLATION.load(Ordering::Acquire) { 1 } else { 0 }
+    catch_unwind_ffi(0, Some(set_asr_error_str), || {
+        if VOICE_NOISE_CANCELLATION.load(Ordering::Acquire) { 1 } else { 0 }
+    })
 }
 
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_asr_transcribe_recording_to_srt(
     srt_path_utf8: *const c_char,
     lang_utf8: *const c_char,
 ) -> i32 {
-    clear_asr_error();
-    if srt_path_utf8.is_null() {
-        set_asr_error("SRT path is null.");
-        return -1;
-    }
-
-    let srt_path = match unsafe { CStr::from_ptr(srt_path_utf8) }.to_str() {
-        Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
-        _ => {
-            set_asr_error("Invalid UTF-8 SRT path.");
-            return -2;
+    catch_unwind_ffi(-99, Some(set_asr_error_str), || {
+        clear_asr_error();
+        if srt_path_utf8.is_null() {
+            set_asr_error("SRT path is null.");
+            return -1;
         }
-    };
 
-    let lang = if lang_utf8.is_null() {
-        "en".to_string()
-    } else {
-        unsafe { CStr::from_ptr(lang_utf8) }
-            .to_str()
-            .unwrap_or("en")
-            .trim()
-            .to_string()
-    };
-
-    let models = match LOADED_MODELS.lock().ok().and_then(|g| g.clone()) {
-        Some(m) => m,
-        None => {
-            set_asr_error("TinyASR model is not loaded yet.");
-            return -3;
-        }
-    };
-
-    let audio_16k = match LAST_RECORDING_AUDIO_16K.lock() {
-        Ok(mut buf) => std::mem::take(&mut *buf),
-        Err(_) => {
-            set_asr_error("Caption audio buffer lock poisoned.");
-            return -4;
-        }
-    };
-
-    if audio_16k.len() < 1600 {
-        set_asr_error("No microphone speech captured for captions.");
-        return -5;
-    }
-
-    let mut trans = match Transcription::new(&models, &lang, 2) {
-        Ok(t) => t,
-        Err(e) => {
-            set_asr_error(format!("TinyASR caption error: {e}"));
-            return -6;
-        }
-    };
-
-    for chunk in audio_16k.chunks(16_000 * 4) {
-        trans.push(chunk);
-    }
-    trans.finish();
-
-    let mut all_words: Vec<Word> = Vec::new();
-    for piece in trans {
-        all_words.extend(piece);
-    }
-
-    let srt_text = words_to_srt(&all_words);
-    if srt_text.trim().is_empty() {
-        set_asr_error("No speech detected in recording for captions.");
-        return -7;
-    }
-
-    if let Err(e) = std::fs::write(&srt_path, srt_text.as_bytes()) {
-        set_asr_error(format!("Failed to write SRT captions: {e}"));
-        return -8;
-    }
-
-    0
-}
-
-#[no_mangle]
-pub extern "C" fn islandos_asr_dictation_start(
-    lang_utf8: *const c_char,
-    auto_stop_on_silence: i32,
-) -> i32 {
-    clear_asr_error();
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (lang_utf8, auto_stop_on_silence);
-        set_asr_error("Live dictation is only supported on Windows.");
-        return -1;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let models = match LOADED_MODELS.lock().ok().and_then(|g| g.clone()) {
-            Some(m) => m,
-            None => {
-                set_asr_error("TinyASR model not downloaded/loaded yet.");
+        let srt_path = match unsafe { CStr::from_ptr(srt_path_utf8) }.to_str() {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => {
+                set_asr_error("Invalid UTF-8 SRT path.");
                 return -2;
             }
         };
@@ -584,46 +510,132 @@ pub extern "C" fn islandos_asr_dictation_start(
                 .to_string()
         };
 
-        let mut guard = match ACTIVE_DICTATION.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                set_asr_error("Dictation lock poisoned.");
+        let models = match lock_or_recover(&LOADED_MODELS).clone() {
+            Some(m) => m,
+            None => {
+                set_asr_error("TinyASR model is not loaded yet.");
                 return -3;
             }
         };
 
-        if let Some(ref existing) = *guard {
-            if existing.shared.is_active.load(Ordering::Acquire) {
-                return 0;
-            }
+        let audio_16k = {
+            let mut buf = lock_or_recover(&LAST_RECORDING_AUDIO_16K);
+            std::mem::take(&mut *buf)
+        };
+
+        if audio_16k.len() < 1600 {
+            set_asr_error("No microphone speech captured for captions.");
+            return -5;
         }
 
-        let shared = Arc::new(DictationShared {
-            stop_requested: AtomicBool::new(false),
-            is_active: AtomicBool::new(true),
-            eou_triggered: AtomicBool::new(false),
-            committed_queue: Mutex::new(String::new()),
-            current_partial: Mutex::new(String::new()),
-        });
-
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::spawn(move || {
-            if let Err(err) =
-                run_dictation_loop(worker_shared, models, lang, auto_stop_on_silence != 0)
-            {
-                set_asr_error(err);
+        let mut trans = match Transcription::new(&models, &lang, 2) {
+            Ok(t) => t,
+            Err(e) => {
+                set_asr_error(format!("TinyASR caption error: {e}"));
+                return -6;
             }
-        });
+        };
 
-        *guard = Some(ActiveDictation {
-            shared,
-            worker: Some(worker),
-        });
+        for chunk in audio_16k.chunks(16_000 * 4) {
+            trans.push(chunk);
+        }
+        trans.finish();
+
+        let mut all_words: Vec<Word> = Vec::new();
+        for piece in trans {
+            all_words.extend(piece);
+        }
+
+        let srt_text = words_to_srt(&all_words);
+        if srt_text.trim().is_empty() {
+            set_asr_error("No speech detected in recording for captions.");
+            return -7;
+        }
+
+        if let Err(e) = std::fs::write(&srt_path, srt_text.as_bytes()) {
+            set_asr_error(format!("Failed to write SRT captions: {e}"));
+            return -8;
+        }
+
         0
-    }
+    })
 }
 
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn islandos_asr_dictation_start(
+    lang_utf8: *const c_char,
+    auto_stop_on_silence: i32,
+) -> i32 {
+    catch_unwind_ffi(-99, Some(set_asr_error_str), || {
+        clear_asr_error();
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (lang_utf8, auto_stop_on_silence);
+            set_asr_error("Live dictation is only supported on Windows.");
+            -1
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let models = match lock_or_recover(&LOADED_MODELS).clone() {
+                Some(m) => m,
+                None => {
+                    set_asr_error("TinyASR model not downloaded/loaded yet.");
+                    return -2;
+                }
+            };
+
+            let lang = if lang_utf8.is_null() {
+                "en".to_string()
+            } else {
+                unsafe { CStr::from_ptr(lang_utf8) }
+                    .to_str()
+                    .unwrap_or("en")
+                    .trim()
+                    .to_string()
+            };
+
+            let mut guard = lock_or_recover(&ACTIVE_DICTATION);
+
+            if let Some(ref existing) = *guard {
+                if existing.shared.is_active.load(Ordering::Acquire) {
+                    return 0;
+                }
+            }
+
+            let shared = Arc::new(DictationShared {
+                stop_requested: AtomicBool::new(false),
+                is_active: AtomicBool::new(true),
+                eou_triggered: AtomicBool::new(false),
+                committed_queue: Mutex::new(String::new()),
+                current_partial: Mutex::new(String::new()),
+            });
+
+            let worker_shared = Arc::clone(&shared);
+            let worker = thread::spawn(move || {
+                let flag_shared = Arc::clone(&worker_shared);
+                catch_unwind_ffi((), Some(set_asr_error_str), || {
+                    if let Err(err) =
+                        run_dictation_loop(worker_shared, models, lang, auto_stop_on_silence != 0)
+                    {
+                        set_asr_error(err);
+                    }
+                });
+                flag_shared.is_active.store(false, Ordering::Release);
+            });
+
+            *guard = Some(ActiveDictation {
+                shared,
+                worker: Some(worker),
+            });
+            0
+        }
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_asr_dictation_poll(
     committed_buf: *mut u8,
     committed_max: usize,
@@ -632,129 +644,100 @@ pub extern "C" fn islandos_asr_dictation_poll(
     out_is_active: *mut i32,
     out_eou_triggered: *mut i32,
 ) -> i32 {
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (
-            committed_buf,
-            committed_max,
-            partial_buf,
-            partial_max,
-            out_is_active,
-            out_eou_triggered,
-        );
-        return -1;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let guard = match ACTIVE_DICTATION.lock() {
-            Ok(g) => g,
-            Err(_) => return -1,
-        };
-        let Some(ref active) = *guard else {
-            unsafe {
-                if !out_is_active.is_null() {
-                    *out_is_active = 0;
-                }
-                if !out_eou_triggered.is_null() {
-                    *out_eou_triggered = 0;
-                }
-            }
-            return 0;
-        };
-
-        let is_act = active.shared.is_active.load(Ordering::Acquire);
-        let eou = active.shared.eou_triggered.load(Ordering::Acquire);
-        unsafe {
-            if !out_is_active.is_null() {
-                *out_is_active = if is_act { 1 } else { 0 };
-            }
-            if !out_eou_triggered.is_null() {
-                *out_eou_triggered = if eou { 1 } else { 0 };
-            }
+    catch_unwind_ffi(-1, Some(set_asr_error_str), || {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (
+                committed_buf,
+                committed_max,
+                partial_buf,
+                partial_max,
+                out_is_active,
+                out_eou_triggered,
+            );
+            -1
         }
 
-        if !committed_buf.is_null() && committed_max > 0 {
-            if let Ok(mut q) = active.shared.committed_queue.lock() {
-                let bytes = q.as_bytes();
-                let n = bytes.len().min(committed_max.saturating_sub(1));
+        #[cfg(target_os = "windows")]
+        {
+            let guard = lock_or_recover(&ACTIVE_DICTATION);
+            let Some(ref active) = *guard else {
                 unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), committed_buf, n);
-                    *committed_buf.add(n) = 0;
+                    let _ = write_ptr_checked(out_is_active, 0);
+                    let _ = write_ptr_checked(out_eou_triggered, 0);
+                }
+                return 0;
+            };
+
+            let is_act = active.shared.is_active.load(Ordering::Acquire);
+            let eou = active.shared.eou_triggered.load(Ordering::Acquire);
+            unsafe {
+                let _ = write_ptr_checked(out_is_active, if is_act { 1 } else { 0 });
+                let _ = write_ptr_checked(out_eou_triggered, if eou { 1 } else { 0 });
+            }
+
+            if !committed_buf.is_null() && committed_max > 0 {
+                let mut q = lock_or_recover(&active.shared.committed_queue);
+                unsafe {
+                    let _ = copy_c_utf8_to_buf(&q, committed_buf, committed_max);
                 }
                 q.clear();
             }
-        }
 
-        if !partial_buf.is_null() && partial_max > 0 {
-            if let Ok(p) = active.shared.current_partial.lock() {
-                let bytes = p.as_bytes();
-                let n = bytes.len().min(partial_max.saturating_sub(1));
+            if !partial_buf.is_null() && partial_max > 0 {
+                let p = lock_or_recover(&active.shared.current_partial);
                 unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), partial_buf, n);
-                    *partial_buf.add(n) = 0;
+                    let _ = copy_c_utf8_to_buf(&p, partial_buf, partial_max);
                 }
             }
-        }
 
-        0
-    }
+            0
+        }
+    })
 }
 
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_asr_dictation_stop(final_buf: *mut u8, final_max: usize) -> i32 {
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (final_buf, final_max);
-        return 0;
-    }
+    catch_unwind_ffi(-1, Some(set_asr_error_str), || {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (final_buf, final_max);
+            0
+        }
 
-    #[cfg(target_os = "windows")]
-    {
-        let active = {
-            let mut guard = match ACTIVE_DICTATION.lock() {
-                Ok(g) => g,
-                Err(_) => return -1,
+        #[cfg(target_os = "windows")]
+        {
+            let active = {
+                let mut guard = lock_or_recover(&ACTIVE_DICTATION);
+                guard.take()
             };
-            guard.take()
-        };
 
-        if let Some(mut d) = active {
-            d.shared.stop_requested.store(true, Ordering::Release);
-            if let Some(h) = d.worker.take() {
-                let _ = h.join();
-            }
-            if !final_buf.is_null() && final_max > 0 {
-                if let Ok(mut q) = d.shared.committed_queue.lock() {
-                    let bytes = q.as_bytes();
-                    let n = bytes.len().min(final_max.saturating_sub(1));
+            if let Some(mut d) = active {
+                d.shared.stop_requested.store(true, Ordering::Release);
+                if let Some(h) = d.worker.take() {
+                    let _ = h.join();
+                }
+                if !final_buf.is_null() && final_max > 0 {
+                    let mut q = lock_or_recover(&d.shared.committed_queue);
                     unsafe {
-                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), final_buf, n);
-                        *final_buf.add(n) = 0;
+                        let _ = copy_c_utf8_to_buf(&q, final_buf, final_max);
                     }
                     q.clear();
                 }
             }
+            0
         }
-        0
-    }
+    })
 }
 
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_asr_get_last_error(buf: *mut u8, max_len: usize) -> usize {
-    if buf.is_null() || max_len == 0 {
-        return 0;
-    }
-    if let Ok(guard) = ASR_LAST_ERROR.lock() {
-        let bytes = guard.as_bytes();
-        let n = bytes.len().min(max_len.saturating_sub(1));
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n);
-            *buf.add(n) = 0;
-        }
-        return n;
-    }
-    0
+    catch_unwind_ffi(0, None, || {
+        let guard = lock_or_recover(&ASR_LAST_ERROR);
+        unsafe { copy_c_utf8_to_buf(&guard, buf, max_len) }
+    })
 }
 
 #[cfg(test)]
@@ -832,5 +815,34 @@ mod tests {
         assert_eq!(islandos_asr_get_noise_cancellation(), 0);
         assert_eq!(islandos_asr_set_noise_cancellation(1), 1);
         assert_eq!(islandos_asr_get_noise_cancellation(), 1);
+    }
+
+    #[test]
+    fn asr_ffi_panic_guard_populates_last_error_without_aborting() {
+        clear_asr_error();
+        let rc = catch_unwind_ffi(-99, Some(set_asr_error_str), || -> i32 {
+            panic!("simulated tinyasr inference panic");
+        });
+        assert_eq!(rc, -99);
+
+        let mut buf = [0u8; 256];
+        let written = islandos_asr_get_last_error(buf.as_mut_ptr(), buf.len());
+        let msg = std::str::from_utf8(&buf[..written]).unwrap_or("");
+        assert!(
+            msg.contains("simulated tinyasr inference panic"),
+            "expected panic message in ASR last error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn asr_ffi_handles_null_and_zero_length_pointers() {
+        assert_eq!(islandos_asr_load_models(std::ptr::null(), std::ptr::null(), 1), -1);
+        assert_eq!(
+            islandos_asr_transcribe_recording_to_srt(std::ptr::null(), std::ptr::null()),
+            -1
+        );
+        assert_eq!(islandos_asr_get_last_error(std::ptr::null_mut(), 64), 0);
+        let mut buf = [0u8; 16];
+        assert_eq!(islandos_asr_get_last_error(buf.as_mut_ptr(), 0), 0);
     }
 }

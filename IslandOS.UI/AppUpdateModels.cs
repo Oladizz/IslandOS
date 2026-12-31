@@ -51,6 +51,7 @@ namespace IslandOS.UI
         public const string ManifestUrl = "https://github.com/Oladizz/IslandOS/releases/download/latest/update.json";
         public const string TrustedDownloadPathPrefix = "/Oladizz/IslandOS/releases/download/";
         public const string InnoAppId = "{D142981E-4B07-4C78-9B9D-14C78160B5B1}";
+        public const string PostUpdateRelaunchArg = "--post-update";
 
         public const long MaxManifestBytes = 64 * 1024;
         public const long MaxInstallerBytes = 500L * 1024 * 1024;
@@ -60,6 +61,20 @@ namespace IslandOS.UI
 
         public static readonly TimeSpan InitialCheckDelay = TimeSpan.FromSeconds(45);
         public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
+        public static readonly TimeSpan PostUpdateMutexRetryTimeout = TimeSpan.FromSeconds(5);
+
+        public static bool HasPostUpdateRelaunchArg(string[] args)
+        {
+            if (args == null) return false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], PostUpdateRelaunchArg, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         public static bool TryParseVersion(string text, out Version version)
         {

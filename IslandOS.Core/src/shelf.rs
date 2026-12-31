@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use windows::Win32::System::Com::{IDataObject, FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{RevokeDragDrop, RegisterDragDrop, IDropTarget, IDropTarget_Impl, DROPEFFECT};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::Foundation::{HWND, POINTL, S_OK};
+use windows::Win32::Foundation::{E_POINTER, HWND, POINTL};
+
+use crate::ffi::write_ptr_checked;
 
 ::lazy_static::lazy_static! {
     /// The Virtual File System (VFS) holding area in RAM.
@@ -21,12 +23,18 @@ pub struct ShelfDropTarget {
 impl IDropTarget_Impl for ShelfDropTarget {
     fn DragEnter(&self, _pdataobj: Option<&IDataObject>, _grfkeystate: MODIFIERKEYS_FLAGS, _pt: &POINTL, pdweffect: *mut DROPEFFECT) -> windows::core::Result<()> {
         // Tell Windows we accept the dragged item (e.g., show the '+' copy cursor)
-        unsafe { *pdweffect = DROPEFFECT(1); /* DROPEFFECT_COPY */ }
+        unsafe {
+            write_ptr_checked(pdweffect, DROPEFFECT(1))
+                .map_err(|_| windows::core::Error::from(E_POINTER))?;
+        }
         Ok(())
     }
 
     fn DragOver(&self, _grfkeystate: MODIFIERKEYS_FLAGS, _pt: &POINTL, pdweffect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        unsafe { *pdweffect = DROPEFFECT(1); }
+        unsafe {
+            write_ptr_checked(pdweffect, DROPEFFECT(1))
+                .map_err(|_| windows::core::Error::from(E_POINTER))?;
+        }
         Ok(())
     }
 
@@ -44,7 +52,10 @@ impl IDropTarget_Impl for ShelfDropTarget {
             // Generate a thumbnail and send a signal to the C# UI to render the new item in the grid.
         }
         
-        unsafe { *pdweffect = DROPEFFECT(1); }
+        unsafe {
+            write_ptr_checked(pdweffect, DROPEFFECT(1))
+                .map_err(|_| windows::core::Error::from(E_POINTER))?;
+        }
         Ok(())
     }
 }

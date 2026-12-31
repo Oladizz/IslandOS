@@ -687,14 +687,9 @@ namespace IslandOS.UI
                 ["telegram"] = "tg:"
             };
 
-            if (aliases.TryGetValue(lower, out string target))
+            if (aliases.TryGetValue(lower, out string target) && ProcessLauncher.TryStartShell(target))
             {
-                try
-                {
-                    Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
-                    return (true, $"Opened {q}.");
-                }
-                catch { }
+                return (true, $"Opened {q}.");
             }
 
             // Search Start Menu shortcuts (.lnk) safely
@@ -730,9 +725,8 @@ namespace IslandOS.UI
                     }
                 }
 
-                if (bestMatch != null)
+                if (bestMatch != null && ProcessLauncher.TryStartShell(bestMatch))
                 {
-                    Process.Start(new ProcessStartInfo { FileName = bestMatch, UseShellExecute = true });
                     return (true, $"Opened {Path.GetFileNameWithoutExtension(bestMatch)}.");
                 }
             }
