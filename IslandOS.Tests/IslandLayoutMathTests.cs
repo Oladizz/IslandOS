@@ -74,21 +74,48 @@ namespace IslandOS.Tests
         public void ComputePillRegionBounds_ClampsDimensionsAndRadius()
         {
             var small = IslandLayoutMath.ComputePillRegionBounds(
-                widthDip: 40, heightDip: 10, radiusDip: 30, dpiScale: 1.0, canvasWidthPx: 580);
+                widthDip: 40, heightDip: 4, radiusDip: 30, dpiScale: 1.0, canvasWidthPx: 580);
 
             Assert.Equal(96, small.Width);
-            Assert.Equal(32, small.Height);
-            // Radius clamped to min(96, 32)/2 = 16 -> diameter 32
-            Assert.Equal(32, small.CornerDiameterPx);
+            Assert.Equal(8, small.Height);
+            // Radius clamped to min(96, 8)/2 = 4 -> diameter 8
+            Assert.Equal(8, small.CornerDiameterPx);
 
             var large = IslandLayoutMath.ComputePillRegionBounds(
-                widthDip: 900, heightDip: 700, radiusDip: 5, dpiScale: 1.0, canvasWidthPx: 580);
+                widthDip: 900, heightDip: 700, radiusDip: 1, dpiScale: 1.0, canvasWidthPx: 580);
 
             Assert.Equal(580, large.Width);
             Assert.Equal(480, large.Height);
             Assert.Equal(0, large.Left);
-            // Radius clamped to min 14 -> diameter 28
-            Assert.Equal(28, large.CornerDiameterPx);
+            // Radius clamped to min 4 -> diameter 8
+            Assert.Equal(8, large.CornerDiameterPx);
+        }
+
+        [Fact]
+        public void ComputePillRegionBounds_SupportsCrisp8pxCollapsedRectangleAndTopLine()
+        {
+            var collapsed = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 142, heightDip: 42, radiusDip: 8, dpiScale: 1.25, canvasWidthPx: 725);
+            Assert.Equal(178, collapsed.Width);
+            Assert.Equal(52, collapsed.Height);
+            Assert.Equal(20, collapsed.CornerDiameterPx);
+
+            var topLine = IslandLayoutMath.ComputePillRegionBounds(
+                widthDip: 116, heightDip: 9, radiusDip: 4, dpiScale: 1.0, canvasWidthPx: 580);
+            Assert.Equal(116, topLine.Width);
+            Assert.Equal(9, topLine.Height);
+            Assert.Equal(8, topLine.CornerDiameterPx);
+        }
+
+        [Theory]
+        [InlineData(false, false, false, true)]
+        [InlineData(true, false, false, false)]
+        [InlineData(false, true, false, false)]
+        [InlineData(false, false, true, false)]
+        public void ShouldUseCompactHwnd_OnlyWhenCollapsedAndSettled(
+            bool isExpanded, bool isNotificationShowing, bool isAnimating, bool expected)
+        {
+            Assert.Equal(expected, IslandLayoutMath.ShouldUseCompactHwnd(isExpanded, isNotificationShowing, isAnimating));
         }
 
         [Theory]

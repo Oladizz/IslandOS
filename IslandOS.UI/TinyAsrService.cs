@@ -125,6 +125,7 @@ namespace IslandOS.UI
         private readonly byte[] _committedBuf = new byte[8192];
         private readonly byte[] _partialBuf = new byte[4096];
         private volatile bool _modelsLoaded;
+        private volatile bool _noiseCancellationEnabled = true;
         private bool _isDownloading;
         private int _downloadPct;
         private bool _isListening;
@@ -139,8 +140,8 @@ namespace IslandOS.UI
         {
             bool downloaded = AreModelsDownloaded();
             _statusMessage = downloaded
-                ? "TinyASR model ready (offline)"
-                : "Download Telegram TinyASR (~34 MB) for offline voice & captions";
+                ? "Offline · Ready"
+                : "34 MB offline voice model";
         }
 
         private static HttpClient CreateHttpClient(bool useProxy)
@@ -185,6 +186,19 @@ namespace IslandOS.UI
         public bool IsListening => _isListening;
         public bool IsAssistantMode => _isAssistantMode;
 
+        public bool NoiseCancellationEnabled
+        {
+            get => _noiseCancellationEnabled;
+            set
+            {
+                _noiseCancellationEnabled = value;
+                if (_modelsLoaded)
+                {
+                    try { NativeInterop.islandos_asr_set_noise_cancellation(value ? 1 : 0); } catch { }
+                }
+            }
+        }
+
         public bool TryUnloadModelsIfIdle()
         {
             if (_isListening || _isDownloading || !_modelsLoaded)
@@ -198,8 +212,8 @@ namespace IslandOS.UI
                 {
                     _modelsLoaded = false;
                     _statusMessage = AreModelsDownloaded()
-                        ? "TinyASR ready (offline — idle unloaded)"
-                        : "Download Telegram TinyASR (~34 MB) for offline voice & captions";
+                        ? "Offline · Ready"
+                        : "34 MB offline voice model";
                     Publish();
                     return true;
                 }
@@ -225,7 +239,7 @@ namespace IslandOS.UI
         {
             if (_modelsLoaded)
             {
-                return (true, "TinyASR ready (offline).");
+                return (true, "Offline · Ready");
             }
 
             if (!AreModelsDownloaded())
@@ -236,19 +250,19 @@ namespace IslandOS.UI
 
             return await Task.Run(() =>
             {
-                UpdateStatus("Loading TinyASR into memory...");
+                UpdateStatus("Loading voice model...");
                 int rc = NativeInterop.islandos_asr_load_models(GetAsrModelPath(), GetVadModelPath(), 2);
                 if (rc != 0)
                 {
                     string err = NativeInterop.GetAsrLastError();
-                    if (string.IsNullOrWhiteSpace(err)) err = $"Failed to load TinyASR (code {rc}).";
+                    if (string.IsNullOrWhiteSpace(err)) err = $"Failed to load voice model (code {rc}).";
                     UpdateStatus(err);
                     return (false, err);
                 }
 
                 _modelsLoaded = true;
-                UpdateStatus("TinyASR loaded — 100% offline & ready.");
-                return (true, "TinyASR ready.");
+                UpdateStatus("Offline · Ready");
+                return (true, "Offline · Ready");
             }, ct).ConfigureAwait(false);
         }
 
@@ -297,8 +311,8 @@ namespace IslandOS.UI
 
                 _modelsLoaded = true;
                 _downloadPct = 100;
-                UpdateStatus("TinyASR ready — offline speech & captions active.");
-                return (true, "TinyASR downloaded & ready!");
+                UpdateStatus("Offline · Ready");
+                return (true, "Offline · Ready");
             }
             catch (Exception ex)
             {
@@ -409,6 +423,8 @@ namespace IslandOS.UI
             var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
             if (!ready.Ok) return ready;
 
+            try { NativeInterop.islandos_asr_set_noise_cancellation(_noiseCancellationEnabled ? 1 : 0); } catch { }
+
             int rc = NativeInterop.islandos_asr_dictation_start(
                 TinyAsrModelCatalog.DefaultLanguageCode,
                 autoStopOnSilence ? 1 : 0);
@@ -424,7 +440,7 @@ namespace IslandOS.UI
             _isListening = true;
             _isAssistantMode = assistantMode;
             _livePartial = "";
-            UpdateStatus(assistantMode ? "Listening for command..." : "Listening — speak to type...");
+            UpdateStatus(assistantMode ? "Listening for command..." : "Listening...");
             return (true, _statusMessage);
         }
 
@@ -458,7 +474,7 @@ namespace IslandOS.UI
             Array.Clear(_committedBuf, 0, _committedBuf.Length);
             NativeInterop.islandos_asr_dictation_stop(_committedBuf, (UIntPtr)_committedBuf.Length);
             string finalText = ReadNullTerminatedUtf8(_committedBuf);
-            UpdateStatus("TinyASR ready (offline)");
+            UpdateStatus("Offline · Ready");
             return finalText;
         }
 

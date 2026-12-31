@@ -18,8 +18,8 @@ namespace IslandOS.UI
     internal static class IslandLayoutMath
     {
         public const double MinPillWidthDip = 96;
-        public const double MinPillHeightDip = 32;
-        public const double MinPillRadiusDip = 14;
+        public const double MinPillHeightDip = 8;
+        public const double MinPillRadiusDip = 4;
         public const double DefaultCanvasLogicalWidth = 580;
         public const double DefaultCanvasLogicalHeight = 480;
 
@@ -27,6 +27,11 @@ namespace IslandOS.UI
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
+
+        public static bool ShouldUseCompactHwnd(bool isExpanded, bool isNotificationShowing, bool isAnimating)
+        {
+            return !isExpanded && !isNotificationShowing && !isAnimating;
+        }
 
         public static PillRegionBounds ComputePillRegionBounds(
             double widthDip,
@@ -43,8 +48,8 @@ namespace IslandOS.UI
             double rDip = Math.Clamp(radiusDip, MinPillRadiusDip, Math.Min(wDip, hDip) / 2.0);
 
             int pillW = Math.Max(80, (int)Math.Round(wDip * scale));
-            int pillH = Math.Max(32, (int)Math.Round(hDip * scale));
-            int rPx = Math.Max(16, (int)Math.Round(rDip * 2 * scale));
+            int pillH = Math.Max(6, (int)Math.Round(hDip * scale));
+            int rPx = Math.Max(4, (int)Math.Round(rDip * 2 * scale));
 
             int leftInCanvas = (canvasWidthPx - pillW) / 2;
             int topInCanvas = 0;

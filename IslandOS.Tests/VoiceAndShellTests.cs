@@ -174,5 +174,123 @@ namespace IslandOS.Tests
             Assert.DoesNotContain("RECENTLY PLAYED", xaml);
             Assert.DoesNotContain("Drop / Add", xaml);
         }
+
+        [Theory]
+        [InlineData("Hey Lola, take a screenshot", VoiceIntentKind.TakeScreenshot, "")]
+        [InlineData("screenshot", VoiceIntentKind.TakeScreenshot, "")]
+        [InlineData("open screenshots folder", VoiceIntentKind.OpenScreenshotsFolder, "")]
+        [InlineData("take a screen record", VoiceIntentKind.RecorderCommand, "start")]
+        [InlineData("stop screen record", VoiceIntentKind.RecorderCommand, "stop")]
+        [InlineData("system audio only", VoiceIntentKind.RecorderCommand, "system only")]
+        [InlineData("voice noise cancellation off", VoiceIntentKind.IslandSettingToggle, "voice_nc")]
+        [InlineData("Lola, open tasks", VoiceIntentKind.OpenIslandTab, "Tasks")]
+        [InlineData("open guard", VoiceIntentKind.OpenIslandTab, "DataGuard")]
+        [InlineData("open lola", VoiceIntentKind.OpenIslandTab, "Voice")]
+        [InlineData("collapse island", VoiceIntentKind.IslandWindowControl, "collapse")]
+        [InlineData("lock position", VoiceIntentKind.IslandWindowControl, "lock_position")]
+        [InlineData("optimize ram", VoiceIntentKind.OptimizeMemory, "")]
+        [InlineData("allow chrome in guard", VoiceIntentKind.DataGuardAppRule, "chrome")]
+        [InlineData("block spotify", VoiceIntentKind.DataGuardAppRule, "spotify")]
+        [InlineData("pause timer", VoiceIntentKind.FocusTimerControl, "pause")]
+        [InlineData("resume focus", VoiceIntentKind.FocusTimerControl, "resume")]
+        [InlineData("start break 10", VoiceIntentKind.FocusTimerControl, "break")]
+        [InlineData("add 5 minutes", VoiceIntentKind.FocusTimerControl, "extend")]
+        [InlineData("complete task buy milk", VoiceIntentKind.TaskControl, "complete")]
+        [InlineData("clear completed tasks", VoiceIntentKind.TaskControl, "clear_completed")]
+        [InlineData("clear clipboard", VoiceIntentKind.ClipboardControl, "clear")]
+        [InlineData("clear shelf", VoiceIntentKind.ShelfControl, "clear")]
+        [InlineData("help", VoiceIntentKind.Help, "")]
+        public void VoiceIntentParser_ParsesLolaScreenshotsAndIslandControls(
+            string input,
+            VoiceIntentKind expectedKind,
+            string expectedTarget)
+        {
+            var intent = VoiceIntentParser.Parse(input);
+            Assert.True(intent.IsMatched, $"Expected '{input}' to match.");
+            Assert.Equal(expectedKind, intent.Kind);
+            if (!string.IsNullOrEmpty(expectedTarget))
+            {
+                Assert.Equal(expectedTarget, intent.Target, ignoreCase: true);
+            }
+        }
+
+        [Fact]
+        public void VoiceIntentParser_ParsesLolaRuleDetailsAndValues()
+        {
+            var allowChrome = VoiceIntentParser.Parse("allow chrome in data guard");
+            Assert.True(allowChrome.BoolValue);
+            Assert.Equal("chrome", allowChrome.Target, ignoreCase: true);
+
+            var blockSpotify = VoiceIntentParser.Parse("block spotify");
+            Assert.False(blockSpotify.BoolValue);
+            Assert.Equal("spotify", blockSpotify.Target, ignoreCase: true);
+
+            var voiceNcOff = VoiceIntentParser.Parse("voice noise cancel off");
+            Assert.Equal(VoiceIntentKind.IslandSettingToggle, voiceNcOff.Kind);
+            Assert.Equal("voice_nc", voiceNcOff.Target);
+            Assert.False(voiceNcOff.BoolValue);
+
+            var extend = VoiceIntentParser.Parse("add 5 minutes");
+            Assert.Equal(5, extend.NumericValue);
+
+            var brk = VoiceIntentParser.Parse("start break 10");
+            Assert.Equal(10, brk.NumericValue);
+
+            var complete = VoiceIntentParser.Parse("complete task buy milk");
+            Assert.Equal("buy milk", complete.Detail, ignoreCase: true);
+
+            Assert.False(VoiceIntentParser.Parse("Hey Lola").IsMatched);
+            Assert.True(VoiceIntentParser.HasWakePrefix("Hey Lola, open chrome"));
+        }
+
+        [Fact]
+        public void ScreenshotPathHelper_BuildsTimestampedPngPath()
+        {
+            string path = ScreenshotPathHelper.BuildScreenshotFilePath("/tmp/shots", new DateTime(2026, 12, 31, 9, 5, 42));
+            Assert.EndsWith("Screenshot_2026-12-31_09-05-42.png", path);
+        }
+
+        [Fact]
+        public void MainWindowXaml_AppliesLolaUnwrappedLayoutFocusRingTaskPlaceholderHoverMoreAndRectPill()
+        {
+            string root = GetRepoRoot();
+            string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // Collapsed rectangular pill (8px radius) & DWM compact HWND mode
+            Assert.Contains("x:Name=\"RootBorder\"\n                Width=\"138\"\n                Height=\"42\"\n                Background=\"#000000\"\n                BorderBrush=\"Transparent\"\n                BorderThickness=\"0\"\n                CornerRadius=\"8\"", xaml);
+            Assert.Contains("CornerRadius=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\">", xaml);
+            Assert.Contains("ApplyCompactCollapsedHwndIfSettled()", codeBehind);
+            Assert.Contains("EnsureCanvasHwndMode()", codeBehind);
+
+            // More modules opens on hover
+            Assert.Contains("PointerEntered=\"MoreTabsButton_PointerEntered\"", xaml);
+            Assert.Contains("x:Name=\"MoreTabsFlyout\"", xaml);
+
+            // Task input placeholder
+            Assert.Contains("PlaceholderText=\"Add a task here\"", xaml);
+
+            // Upgraded Focus countdown ring & mode switch
+            Assert.Contains("x:Name=\"FocusProgressRing\"", xaml);
+            Assert.Contains("x:Name=\"FocusModeBtn\"", xaml);
+            Assert.Contains("x:Name=\"BreakModeBtn\"", xaml);
+            Assert.Contains("x:Name=\"TimerEtaText\"", xaml);
+
+            // Lola panel: renamed, NC button, friendly trigger copy, live meter directly under Lola header
+            Assert.Contains("Text=\"Lola\"", xaml);
+            Assert.DoesNotContain("Voice &amp; Assistant", xaml);
+            Assert.DoesNotContain("Typing Trigger", xaml);
+            Assert.Contains("Text=\"Voice typing\"", xaml);
+            Assert.Contains("Content=\"Show mic when typing\"", xaml);
+            Assert.Contains("Content=\"Listen automatically when typing\"", xaml);
+            Assert.Contains("x:Name=\"VoiceNoiseCancelBtn\"", xaml);
+            Assert.Contains("Content=\"Ask Lola\"", xaml);
+
+            int lolaTitleIdx = xaml.IndexOf("Text=\"Lola\" Foreground=\"#F4F4F6\"", StringComparison.Ordinal);
+            int meterIdx = xaml.IndexOf("x:Name=\"VoiceLiveMeterBar\"", StringComparison.Ordinal);
+            int triggerIdx = xaml.IndexOf("x:Name=\"VoiceTriggerModeCombo\"", StringComparison.Ordinal);
+            Assert.True(lolaTitleIdx > 0 && meterIdx > lolaTitleIdx && triggerIdx > meterIdx,
+                "VoiceLiveMeterBar must appear directly underneath the Lola header and above the trigger dropdown.");
+        }
     }
 }

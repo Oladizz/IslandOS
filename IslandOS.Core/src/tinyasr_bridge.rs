@@ -1,5 +1,4 @@
 use std::ffi::{c_char, CStr};
-#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
@@ -10,6 +9,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use tinyasr::{Event, Session};
 use tinyasr::{Models, Transcription, Word};
+
+static VOICE_NOISE_CANCELLATION: AtomicBool = AtomicBool::new(true);
 
 lazy_static::lazy_static! {
     static ref LOADED_MODELS: Mutex<Option<Arc<Models>>> = Mutex::new(None);
@@ -35,6 +36,22 @@ pub fn resample_48k_to_16k(samples_48k: &[f32]) -> Vec<f32> {
         out.push(((chunk[0] + chunk[1] + chunk[2]) / 3.0).clamp(-1.0, 1.0));
     }
     out
+}
+
+/// Runs RNNoise suppression (when enabled) on 48 kHz mono samples and decimates to 16 kHz for TinyASR.
+/// Returns an empty Vec when fewer than 3 denoised samples are emitted (e.g. while buffering a 10 ms frame).
+pub fn denoise_and_resample_48k_to_16k(
+    denoiser: &mut crate::recorder_dsp::AudioDenoiser,
+    mono_48k: &[f32],
+    denoise_enabled: bool,
+    denoised_48k: &mut Vec<f32>,
+) -> Vec<f32> {
+    denoised_48k.clear();
+    denoiser.process_chunk(mono_48k, denoise_enabled, denoised_48k);
+    if denoised_48k.len() < 3 {
+        return Vec::new();
+    }
+    resample_48k_to_16k(denoised_48k)
 }
 
 /// Stores captured 16 kHz mono audio from the active screen recording so TinyASR can
@@ -207,6 +224,8 @@ fn run_dictation_loop(
 
         let mut scratch_mono = Vec::with_capacity(4096);
         let mut mono_48k = Vec::with_capacity(4096);
+        let mut denoised_48k = Vec::with_capacity(4096);
+        let mut denoiser = crate::recorder_dsp::AudioDenoiser::new();
         let mut heard_any_words = false;
         let mut last_activity = Instant::now();
 
@@ -238,12 +257,24 @@ fn run_dictation_loop(
                 let frame_count = num_frames as usize;
                 let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
                     || data_ptr.is_null();
+                let nc_enabled = VOICE_NOISE_CANCELLATION.load(Ordering::Acquire);
 
                 let pcm_16k = if silent {
                     let out_48k_frames = (((frame_count as u64) * 48_000u64)
                         / (mic.sample_rate as u64))
                         .max(3) as usize;
-                    vec![0.0f32; out_48k_frames / 3]
+                    mono_48k.clear();
+                    mono_48k.resize(out_48k_frames, 0.0f32);
+                    if nc_enabled {
+                        denoise_and_resample_48k_to_16k(
+                            &mut denoiser,
+                            &mono_48k,
+                            true,
+                            &mut denoised_48k,
+                        )
+                    } else {
+                        vec![0.0f32; out_48k_frames / 3]
+                    }
                 } else {
                     let byte_len = frame_count * mic.block_align;
                     let raw = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
@@ -256,11 +287,21 @@ fn run_dictation_loop(
                         &mut scratch_mono,
                         &mut mono_48k,
                     );
-                    resample_48k_to_16k(&mono_48k)
+                    denoise_and_resample_48k_to_16k(
+                        &mut denoiser,
+                        &mono_48k,
+                        nc_enabled,
+                        &mut denoised_48k,
+                    )
                 };
 
                 unsafe {
                     let _ = mic.capture_client.ReleaseBuffer(num_frames);
+                }
+
+                if pcm_16k.is_empty() {
+                    packet_len = unsafe { mic.capture_client.GetNextPacketSize().unwrap_or(0) };
+                    continue;
                 }
 
                 update_live_mic_level(&pcm_16k);
@@ -414,6 +455,18 @@ pub extern "C" fn islandos_asr_unload_models() -> i32 {
         return 1;
     }
     0
+}
+
+#[no_mangle]
+pub extern "C" fn islandos_asr_set_noise_cancellation(enabled: i32) -> i32 {
+    let on = enabled != 0;
+    VOICE_NOISE_CANCELLATION.store(on, Ordering::Release);
+    if on { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn islandos_asr_get_noise_cancellation() -> i32 {
+    if VOICE_NOISE_CANCELLATION.load(Ordering::Acquire) { 1 } else { 0 }
 }
 
 #[no_mangle]
@@ -735,5 +788,49 @@ mod tests {
         let srt = words_to_srt(&words);
         assert!(srt.contains("1\r\n00:00:00,200 --> 00:00:01,100\r\nHello world."));
         assert!(srt.contains("2\r\n00:00:02,500 --> 00:00:03,400\r\nSecond line!"));
+    }
+
+    #[test]
+    fn denoise_and_resample_48k_to_16k_attenuates_steady_noise_and_respects_bypass() {
+        let mut denoiser_on = crate::recorder_dsp::AudioDenoiser::new();
+        let mut denoiser_off = crate::recorder_dsp::AudioDenoiser::new();
+        let mut scratch_on = Vec::new();
+        let mut scratch_off = Vec::new();
+
+        let mut seed: u32 = 0xCAFE_BABEu32;
+        let frame_len = crate::recorder_dsp::RNNOISE_FRAME_SIZE;
+        let mut noisy = Vec::with_capacity(frame_len * 100);
+        for _ in 0..(frame_len * 100) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let u = ((seed >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0;
+            noisy.push(u * 0.08);
+        }
+
+        let out_on = denoise_and_resample_48k_to_16k(&mut denoiser_on, &noisy, true, &mut scratch_on);
+        let out_off = denoise_and_resample_48k_to_16k(&mut denoiser_off, &noisy, false, &mut scratch_off);
+
+        assert_eq!(out_on.len(), noisy.len() / 3);
+        assert_eq!(out_off.len(), noisy.len() / 3);
+
+        let tail_start = (frame_len * 80) / 3;
+        let rms = |s: &[f32]| -> f32 {
+            let sum_sq: f32 = s.iter().map(|v| v * v).sum();
+            (sum_sq / (s.len() as f32)).sqrt()
+        };
+        let on_rms = rms(&out_on[tail_start..]);
+        let off_rms = rms(&out_off[tail_start..]);
+        assert!(
+            on_rms < off_rms * 0.75,
+            "Expected RNNoise voice path to attenuate steady noise (on_rms={on_rms}, off_rms={off_rms})"
+        );
+    }
+
+    #[test]
+    fn voice_noise_cancellation_ffi_defaults_on_and_toggles() {
+        assert_eq!(islandos_asr_get_noise_cancellation(), 1);
+        assert_eq!(islandos_asr_set_noise_cancellation(0), 0);
+        assert_eq!(islandos_asr_get_noise_cancellation(), 0);
+        assert_eq!(islandos_asr_set_noise_cancellation(1), 1);
+        assert_eq!(islandos_asr_get_noise_cancellation(), 1);
     }
 }

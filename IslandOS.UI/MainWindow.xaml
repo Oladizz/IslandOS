@@ -42,7 +42,7 @@
                 Background="#000000"
                 BorderBrush="Transparent"
                 BorderThickness="0"
-                CornerRadius="21"
+                CornerRadius="8"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
                 IsHitTestVisible="False">
@@ -51,7 +51,7 @@
             </Border.RenderTransform>
         </Border>
 
-            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="21" HorizontalAlignment="Center" VerticalAlignment="Top">
+            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="8" HorizontalAlignment="Center" VerticalAlignment="Top">
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, keyboard, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
@@ -71,7 +71,7 @@
                     <Button x:Name="CollapsedExpandButton"
                             Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
                             local:IslandStyling.SkipDepthStyling="True"
-                            CornerRadius="18"
+                            CornerRadius="6"
                             Margin="-8,2"
                             Click="CollapsedExpandButton_Click"
                             AutomationProperties.Name="Expand IslandOS"/>
@@ -139,7 +139,7 @@
                                 local:IslandStyling.SkipDepthStyling="True"
                                 Visibility="Collapsed"
                                 Background="#33EF4444"
-                                CornerRadius="9"
+                                CornerRadius="6"
                                 Padding="6,1"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
@@ -159,7 +159,7 @@
                                 local:IslandStyling.SkipDepthStyling="True"
                                 Visibility="Collapsed"
                                 Background="#3314B8A6"
-                                CornerRadius="9"
+                                CornerRadius="6"
                                 Width="22"
                                 Height="20"
                                 Padding="0"
@@ -179,7 +179,7 @@
                                 local:IslandStyling.SkipDepthStyling="True"
                                 Visibility="Collapsed"
                                 Background="#3306B6D4"
-                                CornerRadius="9"
+                                CornerRadius="6"
                                 Width="22"
                                 Height="20"
                                 Padding="0"
@@ -188,7 +188,7 @@
                                 HorizontalContentAlignment="Center"
                                 VerticalContentAlignment="Center"
                                 Click="CollapsedVoicePrompt_Click"
-                                ToolTipService.ToolTip="Click to speak &amp; type (TinyASR)"
+                                ToolTipService.ToolTip="Speak to type (Lola)"
                                 AutomationProperties.Name="Start voice typing">
                             <FontIcon Glyph="&#xE720;" FontSize="10.5" Foreground="#22D3EE" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
@@ -199,7 +199,7 @@
                                 local:IslandStyling.SkipDepthStyling="True"
                                 Visibility="Collapsed"
                                 Background="#3310B981"
-                                CornerRadius="9"
+                                CornerRadius="6"
                                 Padding="6,1"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
@@ -214,10 +214,10 @@
                             </StackPanel>
                         </Button>
 
-                        <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" CornerRadius="9" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <Border x:Name="CollapsedPomodoroIndicator" Visibility="Collapsed" Background="#33F59E0B" CornerRadius="6" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
                             <TextBlock x:Name="CollapsedPomodoroText" Text="25:00" Foreground="#FBBF24" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         </Border>
-                        <Border x:Name="CollapsedTaskIndicator" Visibility="Collapsed" Background="#33A855F7" CornerRadius="9" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <Border x:Name="CollapsedTaskIndicator" Visibility="Collapsed" Background="#33A855F7" CornerRadius="6" Padding="6,1" VerticalAlignment="Center" IsHitTestVisible="False">
                             <StackPanel Orientation="Horizontal" Spacing="4">
                                 <FontIcon Glyph="&#xE73A;" FontSize="10" Foreground="#C084FC" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                 <TextBlock x:Name="CollapsedTaskCount" Text="0" Foreground="#E9D5FF" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -524,10 +524,10 @@
                                 </StackPanel>
                             </RadioButton>
 
-                            <RadioButton x:Name="VoiceTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Voice" AutomationProperties.Name="Voice &amp; Assistant" ToolTipService.ToolTip="Voice &amp; Assistant (TinyASR)">
+                            <RadioButton x:Name="VoiceTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Voice" AutomationProperties.Name="Lola" ToolTipService.ToolTip="Lola">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE720;" FontSize="14" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                    <TextBlock x:Name="VoiceTabText" Text="Voice" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="VoiceTabText" Text="Lola" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
@@ -576,11 +576,12 @@
                                     Width="30"
                                     Height="30"
                                     Padding="0"
+                                    PointerEntered="MoreTabsButton_PointerEntered"
                                     ToolTipService.ToolTip="More modules"
                                     AutomationProperties.Name="More modules">
                                 <FontIcon Glyph="&#xE712;" FontSize="13" Foreground="#94A3B8" AutomationProperties.AccessibilityView="Raw"/>
                                 <Button.Flyout>
-                                    <MenuFlyout>
+                                    <MenuFlyout x:Name="MoreTabsFlyout" Closed="MoreTabsFlyout_Closed">
                                         <MenuFlyoutItem Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
                                         <MenuFlyoutItem Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
                                         <MenuFlyoutItem Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
@@ -763,7 +764,7 @@
                                     </Grid.ColumnDefinitions>
 
                                     <Grid Grid.Column="0">
-                                        <TextBox x:Name="TaskInputBox" AutomationProperties.Name="New task" AutomationProperties.HelpText="Type a task title and optional time such as at 4pm, then press Enter to add" PlaceholderText="Task" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="32" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown" Padding="10,5,34,5" FontSize="12.5"/>
+                                        <TextBox x:Name="TaskInputBox" AutomationProperties.Name="New task" AutomationProperties.HelpText="Type a task title and optional time such as at 4pm, then press Enter to add" PlaceholderText="Add a task here" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="32" VerticalAlignment="Center" KeyDown="TaskInputBox_KeyDown" Padding="10,5,34,5" FontSize="12.5"/>
                                         <controls:AccessibleIconButton x:Name="TaskTimeToggleBtn" Click="TaskTimeToggle_Click" AccessibleName="Set reminder time" Glyph="&#xE823;" GlyphSize="12" Background="Transparent" Foreground="#A855F7" BorderThickness="0" CornerRadius="7" Height="26" Width="26" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"/>
                                     </Grid>
 
@@ -1049,72 +1050,104 @@
                             </ScrollViewer>
                         </StackPanel>
 
-                        <!-- 6. POMODORO / FOCUS PANEL (With User-Customizable Focus & Break Minutes) -->
+                        <!-- 6. POMODORO / FOCUS PANEL (Circular Ring + Mode Switch + ETA + Live Steppers) -->
                         <StackPanel x:Name="PomodoroPanel" Visibility="Collapsed" Spacing="10">
-                            <Grid>
-                                <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="12" Padding="16,12">
-                                    <Grid RowSpacing="12">
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/>
-                                        </Grid.RowDefinitions>
+                            <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="12" Padding="14,12">
+                                <Grid RowSpacing="12">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
-                                        <!-- Countdown & Mode Label -->
-                                        <Grid Grid.Row="0">
-                                            <TextBlock x:Name="TimerText" Text="25:00" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="44" FontWeight="Bold" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,-4,0,0"/>
-                                            <TextBlock x:Name="TimerStatus" Text="Focus" Foreground="#F59E0B" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                        </Grid>
+                                    <!-- Row 0: Focus / Break Segmented Switch + Status + Session Dots -->
+                                    <Grid Grid.Row="0" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
 
-                                        <!-- Custom Duration Picker Bar (Set Your Own Time!) -->
-                                        <Grid Grid.Row="1" Background="#111317" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="8,6">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-
-                                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                <Button Click="FocusPreset_Click" Tag="15" Content="15m" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"/>
-                                                <Button Click="FocusPreset_Click" Tag="25" Content="25m" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"/>
-                                                <Button Click="FocusPreset_Click" Tag="45" Content="45m" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"/>
-                                                <Button Click="FocusPreset_Click" Tag="60" Content="60m" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"/>
+                                        <Border Grid.Column="0" Background="#111317" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Padding="2">
+                                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                                <Button x:Name="FocusModeBtn" Click="FocusModeSwitch_Click" Tag="Focus" Content="Focus" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#FBBF24" CornerRadius="6" Height="24" Padding="11,0" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <Button x:Name="BreakModeBtn" Click="FocusModeSwitch_Click" Tag="Break" Content="Break" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Foreground="#8E95A2" CornerRadius="6" Height="24" Padding="11,0" FontSize="11.5" FontWeight="SemiBold"/>
                                             </StackPanel>
+                                        </Border>
 
-                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                <Button Click="AdjustFocusTime_Click" Tag="-5" Content="-5" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="7,0" FontSize="11.5"/>
-                                                <Button Click="AdjustFocusTime_Click" Tag="-1" Content="-1" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="7,0" FontSize="11.5"/>
-                                                <TextBox x:Name="CustomFocusMinutesBox" AutomationProperties.Name="Focus duration in minutes" AutomationProperties.HelpText="Enter a duration between 1 and 240 minutes" Text="25" KeyDown="CustomFocusMinutesBox_KeyDown" LostFocus="CustomFocusMinutesBox_LostFocus" Width="46" Height="26" Padding="4,2" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Background="#14161A" Foreground="#F4F4F6" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="7" VerticalAlignment="Center"/>
-                                                <TextBlock Text="min" Foreground="#8E95A2" FontSize="11" VerticalAlignment="Center" Margin="2,0"/>
-                                                <Button Click="AdjustFocusTime_Click" Tag="1" Content="+1" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="7,0" FontSize="11.5"/>
-                                                <Button Click="AdjustFocusTime_Click" Tag="5" Content="+5" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="7" Height="26" Padding="7,0" FontSize="11.5"/>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <StackPanel x:Name="PomodoroSessionsPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                <Border x:Name="PomoDot0" CornerRadius="7" Width="14" Height="14" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
+                                                <Border x:Name="PomoDot1" CornerRadius="7" Width="14" Height="14" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
+                                                <Border x:Name="PomoDot2" CornerRadius="7" Width="14" Height="14" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
+                                                <Border x:Name="PomoDot3" CornerRadius="7" Width="14" Height="14" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
                                             </StackPanel>
-                                        </Grid>
-
-                                        <!-- Controls & Session Dots -->
-                                        <Grid Grid.Row="2">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-
-                                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                                <controls:AccessibleIconButton x:Name="PomodoroPlayPauseBtn" Click="StartTimer_Click" AccessibleName="Start focus timer" Glyph="&#xE768;" GlyphSize="16" GlyphForeground="#0B0C0F" Background="#F59E0B" BorderThickness="0" CornerRadius="8" Width="56" Height="36" Padding="0"/>
-                                                <controls:AccessibleIconButton Click="ResetTimer_Click" AccessibleName="Reset to custom time" Glyph="&#xE72C;" GlyphSize="14" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Width="36" Height="36" Padding="0"/>
-                                                <controls:AccessibleIconButton Click="SkipTimer_Click" AccessibleName="Skip phase" Glyph="&#xE893;" GlyphSize="14" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Width="36" Height="36" Padding="0"/>
-                                            </StackPanel>
-
-                                            <StackPanel x:Name="PomodoroSessionsPanel" Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <Border x:Name="PomoDot0" CornerRadius="8" Width="16" Height="16" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
-                                                <Border x:Name="PomoDot1" CornerRadius="8" Width="16" Height="16" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
-                                                <Border x:Name="PomoDot2" CornerRadius="8" Width="16" Height="16" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
-                                                <Border x:Name="PomoDot3" CornerRadius="8" Width="16" Height="16" BorderBrush="#40F59E0B" BorderThickness="1.5"/>
-                                            </StackPanel>
-                                        </Grid>
+                                        </StackPanel>
                                     </Grid>
-                                </Border>
-                            </Grid>
+
+                                    <!-- Row 1: Circular Countdown Ring + Presets, Steppers & Controls -->
+                                    <Grid Grid.Row="1" ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- Circular Progress Ring -->
+                                        <Grid Grid.Column="0" Width="120" Height="120" VerticalAlignment="Center">
+                                            <ProgressRing x:Name="FocusProgressRing" IsIndeterminate="False" Minimum="0" Maximum="100" Value="100" Width="120" Height="120" Foreground="#F59E0B" Background="#1CFFFFFF"/>
+                                            <StackPanel Spacing="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TimerText" Text="25:00" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="27" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="TimerEtaText" Text="25 min" Foreground="#8E95A2" FontSize="11" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <!-- Right Controls Column -->
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
+                                            <!-- Presets -->
+                                            <Grid ColumnSpacing="5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button x:Name="FocusPresetBtn0" Grid.Column="0" Click="FocusPreset_Click" Tag="15" Content="15m" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="28" Padding="0" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <Button x:Name="FocusPresetBtn1" Grid.Column="1" Click="FocusPreset_Click" Tag="25" Content="25m" HorizontalAlignment="Stretch" Background="#24262C" Foreground="#FBBF24" BorderBrush="#40F59E0B" BorderThickness="1" CornerRadius="8" Height="28" Padding="0" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <Button x:Name="FocusPresetBtn2" Grid.Column="2" Click="FocusPreset_Click" Tag="45" Content="45m" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="28" Padding="0" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <Button x:Name="FocusPresetBtn3" Grid.Column="3" Click="FocusPreset_Click" Tag="60" Content="60m" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="28" Padding="0" FontSize="11.5" FontWeight="SemiBold"/>
+                                            </Grid>
+
+                                            <!-- Live Time Steppers & Custom Minutes -->
+                                            <Grid ColumnSpacing="5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="52"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button Grid.Column="0" Click="AdjustFocusTime_Click" Tag="-5" Content="-5" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="30" Padding="0" FontSize="11.5"/>
+                                                <Button Grid.Column="1" Click="AdjustFocusTime_Click" Tag="-1" Content="-1" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="30" Padding="0" FontSize="11.5"/>
+                                                <TextBox x:Name="CustomFocusMinutesBox" Grid.Column="2" AutomationProperties.Name="Focus duration in minutes" AutomationProperties.HelpText="Enter a duration between 1 and 240 minutes" Text="25" KeyDown="CustomFocusMinutesBox_KeyDown" LostFocus="CustomFocusMinutesBox_LostFocus" Height="30" Padding="4,3" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Background="#111317" Foreground="#F4F4F6" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="8" VerticalAlignment="Center"/>
+                                                <Button Grid.Column="3" Click="AdjustFocusTime_Click" Tag="1" Content="+1" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="30" Padding="0" FontSize="11.5"/>
+                                                <Button Grid.Column="4" Click="AdjustFocusTime_Click" Tag="5" Content="+5" HorizontalAlignment="Stretch" Background="#1E2026" Foreground="#CBD5E1" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Height="30" Padding="0" FontSize="11.5"/>
+                                            </Grid>
+
+                                            <!-- Play / Pause + Reset + Skip -->
+                                            <Grid ColumnSpacing="6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <controls:AccessibleIconButton x:Name="PomodoroPlayPauseBtn" Grid.Column="0" Click="StartTimer_Click" AccessibleName="Start focus timer" Glyph="&#xE768;" GlyphSize="15" GlyphForeground="#0B0C0F" Background="#F59E0B" BorderThickness="0" CornerRadius="8" HorizontalAlignment="Stretch" Height="34" Padding="0"/>
+                                                <controls:AccessibleIconButton Grid.Column="1" Click="ResetTimer_Click" AccessibleName="Reset to custom time" Glyph="&#xE72C;" GlyphSize="13.5" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Width="34" Height="34" Padding="0"/>
+                                                <controls:AccessibleIconButton Grid.Column="2" Click="SkipTimer_Click" AccessibleName="Skip phase" Glyph="&#xE893;" GlyphSize="13.5" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Width="34" Height="34" Padding="0"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Grid>
+                                </Grid>
+                            </Border>
                         </StackPanel>
 
                         <!-- 7. SYSTEM & LIVE METRICS PANEL (Interactive) -->
@@ -1590,55 +1623,30 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- 7D. VOICE & ASSISTANT PANEL (Telegram TinyASR Offline Speech-to-Text + Siri-like Commands) -->
+                        <!-- 7D. LOLA PANEL (Offline Voice Typing + Commands + RNNoise) -->
                         <StackPanel x:Name="VoicePanel" Visibility="Collapsed" Spacing="9">
-                            <!-- Header & Model Status / Download -->
-                            <Border Background="#14161A" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="12" Padding="12,9">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                            <TextBlock Text="Voice &amp; Assistant" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <Border x:Name="TinyAsrBadge" Visibility="Collapsed" Background="#1E2026" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
-                                                <TextBlock x:Name="TinyAsrBadgeText" Text="TinyASR" Foreground="#8E95A2" FontSize="10" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </StackPanel>
-                                        <TextBlock x:Name="VoiceStatusText" Text="34 MB offline model" Foreground="#8E95A2" FontSize="11" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                    <Button x:Name="VoiceDownloadModelBtn" Grid.Column="1" Click="VoiceDownloadModel_Click" Content="Download (34 MB)" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="32" Padding="10,0" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
-
-                            <!-- 3-Option Voice Trigger Mode Dropdown -->
+                            <!-- Unwrapped Header (sits directly on the Island canvas) -->
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Typing Trigger" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
-                                    <ComboBoxItem Content="Hotkey (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
-                                    <ComboBoxItem Content="Pill Mic on Focus" Tag="SmartPillPrompt"/>
-                                    <ComboBoxItem Content="Auto-Listen on Focus" Tag="AutoListenOnFocus"/>
-                                </ComboBox>
-                            </Grid>
-
-                            <!-- Primary Action Row: Dictate (Voice Type) + Ask Assistant (Siri-like) -->
-                            <Grid ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="#33FFFFFF" BorderThickness="1" Foreground="#09090B" CornerRadius="8" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Shift+Space"/>
-                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="34" FontSize="12" FontWeight="SemiBold" Content="Assistant" ToolTipService.ToolTip="Ctrl+Shift+V"/>
-                                <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Type command" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Width="34" Height="34" Padding="0"/>
+                                <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                                    <TextBlock Text="Lola" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="VoiceStatusText" Text="34 MB offline voice model" Foreground="#8E95A2" FontSize="11.5" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <Button x:Name="VoiceNoiseCancelBtn" Click="VoiceNoiseCancel_Click" Height="30" Padding="9,0" CornerRadius="8" Background="#2638BDF8" BorderBrush="#4D38BDF8" BorderThickness="1" ToolTipService.ToolTip="Voice noise cancellation: On" AutomationProperties.Name="Toggle voice noise cancellation">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon x:Name="VoiceNoiseCancelIcon" Glyph="&#xE9D9;" FontSize="12" Foreground="#38BDF8" AutomationProperties.AccessibilityView="Raw"/>
+                                            <TextBlock x:Name="VoiceNoiseCancelText" Text="NC" FontSize="11.5" FontWeight="SemiBold" Foreground="#E0F2FE"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="VoiceDownloadModelBtn" Click="VoiceDownloadModel_Click" Content="Download" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="30" Padding="10,0" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
                             </Grid>
 
-                            <!-- Live Voice Waveform Bar (visible whenever listening in Voice panel) -->
+                            <!-- Live Voice Waveform Bar (positioned directly underneath Lola) -->
                             <Border x:Name="VoiceLiveMeterBar" Visibility="Collapsed" Background="#14161A" BorderBrush="#1AFFFFFF" BorderThickness="1" CornerRadius="10" Padding="10,7">
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" Spacing="2.5" VerticalAlignment="Center" Height="16">
@@ -1648,9 +1656,35 @@
                                         <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar4" ScaleY="0.32" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
                                         <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar5" ScaleY="0.20" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
                                     </StackPanel>
-                                    <TextBlock x:Name="VoiceLiveMeterLabel" Text="Listening — speak now..." Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="VoiceLiveMeterLabel" Text="Listening..." Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Border>
+
+                            <!-- Friendly 3-Option Voice Typing Selector -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Voice typing" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
+                                    <ComboBoxItem Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
+                                    <ComboBoxItem Content="Show mic when typing" Tag="SmartPillPrompt"/>
+                                    <ComboBoxItem Content="Listen automatically when typing" Tag="AutoListenOnFocus"/>
+                                </ComboBox>
+                            </Grid>
+
+                            <!-- Primary Action Row: Dictate + Ask Lola + Keyboard Command Toggle -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="#33FFFFFF" BorderThickness="1" Foreground="#09090B" CornerRadius="8" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Shift+Space"/>
+                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Ctrl+Shift+V"/>
+                                <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Type command" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="8" Width="34" Height="34" Padding="0"/>
+                            </Grid>
 
                             <!-- Collapsible typed command box -->
                             <Grid x:Name="VoiceCommandContainer" Visibility="Collapsed" ColumnSpacing="6">
@@ -1658,7 +1692,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="VoiceAssistantCommandBox" Grid.Column="0" PlaceholderText="Ask or run command..." KeyDown="VoiceAssistantCommandBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="32" Padding="10,5" FontSize="12"/>
+                                <TextBox x:Name="VoiceAssistantCommandBox" Grid.Column="0" PlaceholderText="Ask Lola anything..." KeyDown="VoiceAssistantCommandBox_KeyDown" Background="#111317" BorderBrush="#18FFFFFF" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="8" Height="32" Padding="10,5" FontSize="12"/>
                                 <controls:AccessibleIconButton Grid.Column="1" Click="VoiceRunAssistantCommand_Click" AccessibleName="Send command" Glyph="&#xE724;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="8" Width="32" Height="32" Padding="0"/>
                             </Grid>
 
