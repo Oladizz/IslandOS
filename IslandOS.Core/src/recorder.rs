@@ -48,8 +48,8 @@ use crate::ffi::{
 };
 use crate::recorder_dsp::{
     convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
-    select_capture_action, AudioDenoiser, MicSampleFormat, RecordingClock, WindowCaptureAction,
-    RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
+    select_capture_action, AudioDenoiser, MicSampleFormat, RecorderDiagnostics, RecordingClock,
+    WindowCaptureAction, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
 };
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
@@ -80,7 +80,8 @@ struct ActiveRecorder {
 
 lazy_static::lazy_static! {
     static ref ACTIVE_RECORDER: Mutex<Option<ActiveRecorder>> = Mutex::new(None);
-    static ref LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+    static ref RECORDER_DIAGNOSTICS: Mutex<RecorderDiagnostics> =
+        Mutex::new(RecorderDiagnostics::new());
 }
 
 static MIC_LIVE_LEVEL_MILLI: AtomicU32 = AtomicU32::new(0);
@@ -112,16 +113,26 @@ pub(crate) fn reset_live_mic_level() {
 }
 
 fn set_last_error(msg: impl Into<String>) {
-    let mut guard = lock_or_recover(&LAST_ERROR);
-    *guard = msg.into();
+    let mut guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+    guard.set_error(msg);
 }
 
 fn set_last_error_str(msg: String) {
     set_last_error(msg);
 }
 
-fn clear_last_error() {
-    set_last_error(String::new());
+fn set_last_warning(msg: impl Into<String>) {
+    let mut guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+    guard.set_warning(msg);
+}
+
+fn set_last_warning_str(msg: String) {
+    set_last_warning(msg);
+}
+
+fn clear_diagnostics() {
+    let mut guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+    guard.clear_all();
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -138,7 +149,7 @@ pub(crate) fn create_com_guard_pub() -> bool {
 
 fn spawn_system_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
-        catch_unwind_ffi((), Some(set_last_error_str), || {
+        catch_unwind_ffi((), Some(set_last_warning_str), || {
             let com_ok = create_com_guard();
             let _ = run_system_audio_loop(&shared);
             if com_ok {
@@ -218,6 +229,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                 let mut packet_len = match capture_client.GetNextPacketSize() {
                     Ok(len) => len,
                     Err(e) if is_wasapi_reconnect_error(&e) => {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("System audio device invalidated; reconnecting...");
+                        }
                         needs_reconnect = true;
                         break;
                     }
@@ -246,6 +260,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                         None,
                         None,
                     ) {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("System audio device invalidated; reconnecting...");
+                        }
                         if is_wasapi_reconnect_error(&e) {
                             needs_reconnect = true;
                         }
@@ -288,6 +305,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                     match capture_client.GetNextPacketSize() {
                         Ok(next_len) => packet_len = next_len,
                         Err(e) if is_wasapi_reconnect_error(&e) => {
+                            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                                set_last_warning("System audio device invalidated; reconnecting...");
+                            }
                             needs_reconnect = true;
                             break;
                         }
@@ -451,11 +471,11 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
 
 fn spawn_mic_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
     thread::spawn(move || {
-        catch_unwind_ffi((), Some(set_last_error_str), || {
+        catch_unwind_ffi((), Some(set_last_warning_str), || {
             let com_ok = create_com_guard();
             if let Err(err) = run_mic_audio_loop(&shared) {
                 if shared.mic_enabled.load(Ordering::Acquire) {
-                    set_last_error(format!("Mic warning: {err}"));
+                    set_last_warning(format!("Mic warning: {err}"));
                 }
             }
             reset_live_mic_level();
@@ -494,6 +514,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                 let mut packet_len = match mic.capture_client.GetNextPacketSize() {
                     Ok(len) => len,
                     Err(e) if is_wasapi_reconnect_error(&e) => {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("Microphone device invalidated; reconnecting...");
+                        }
                         needs_reconnect = true;
                         break;
                     }
@@ -522,6 +545,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                         None,
                         None,
                     ) {
+                        if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                            set_last_warning("Microphone device invalidated; reconnecting...");
+                        }
                         if is_wasapi_reconnect_error(&e) {
                             needs_reconnect = true;
                         }
@@ -590,6 +616,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                     match mic.capture_client.GetNextPacketSize() {
                         Ok(next_len) => packet_len = next_len,
                         Err(e) if is_wasapi_reconnect_error(&e) => {
+                            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                                set_last_warning("Microphone device invalidated; reconnecting...");
+                            }
                             needs_reconnect = true;
                             break;
                         }
@@ -1136,7 +1165,7 @@ pub extern "C" fn islandos_recorder_start(
     nc_enabled: i32,
 ) -> i32 {
     catch_unwind_ffi(-99, Some(set_last_error_str), || {
-        clear_last_error();
+        clear_diagnostics();
 
         if output_path_utf8.is_null() {
             set_last_error("Output path is null.");
@@ -1224,7 +1253,7 @@ pub extern "C" fn islandos_recorder_start(
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 shared.stop_requested.store(true, Ordering::Release);
                 let _ = worker.join();
-                let is_empty = lock_or_recover(&LAST_ERROR).is_empty();
+                let is_empty = lock_or_recover(&RECORDER_DIAGNOSTICS).error().is_empty();
                 if is_empty {
                     set_last_error("Recorder worker exited unexpectedly during startup.");
                 }
@@ -1352,8 +1381,17 @@ pub extern "C" fn islandos_recorder_is_recording() -> i32 {
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_recorder_get_last_error(buf: *mut u8, max_len: usize) -> usize {
     catch_unwind_ffi(0, None, || {
-        let guard = lock_or_recover(&LAST_ERROR);
-        unsafe { copy_c_utf8_to_buf(&guard, buf, max_len) }
+        let guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+        unsafe { copy_c_utf8_to_buf(guard.error(), buf, max_len) }
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn islandos_recorder_get_last_warning(buf: *mut u8, max_len: usize) -> usize {
+    catch_unwind_ffi(0, None, || {
+        let guard = lock_or_recover(&RECORDER_DIAGNOSTICS);
+        unsafe { copy_c_utf8_to_buf(guard.warning(), buf, max_len) }
     })
 }
 
@@ -1368,7 +1406,7 @@ pub extern "C" fn islandos_recorder_test_mic(
     nc_enabled: i32,
 ) -> i32 {
     catch_unwind_ffi(-99, Some(set_last_error_str), || {
-        clear_last_error();
+        clear_diagnostics();
 
         if output_wav_utf8.is_null() {
             set_last_error("Test WAV path is null.");
@@ -1402,7 +1440,17 @@ pub extern "C" fn islandos_recorder_test_mic(
                 let deadline = Instant::now() + Duration::from_millis(dur_ms as u64);
 
                 while Instant::now() < deadline {
-                    let mut packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
+                    let mut packet_len = match mic.capture_client.GetNextPacketSize() {
+                        Ok(len) => len,
+                        Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => {
+                            let _ = mic.audio_client.Stop();
+                            return Err("Microphone device was disconnected during test.".to_string());
+                        }
+                        Err(e) => {
+                            let _ = mic.audio_client.Stop();
+                            return Err(format!("Microphone capture error: {e}"));
+                        }
+                    };
                     if packet_len == 0 {
                         thread::sleep(Duration::from_millis(5));
                         continue;
@@ -1413,11 +1461,14 @@ pub extern "C" fn islandos_recorder_test_mic(
                         let mut num_frames: u32 = 0;
                         let mut buf_flags: u32 = 0;
 
-                        if mic
+                        if let Err(e) = mic
                             .capture_client
                             .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
-                            .is_err()
                         {
+                            if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
+                                let _ = mic.audio_client.Stop();
+                                return Err("Microphone device was disconnected during test.".to_string());
+                            }
                             break;
                         }
 
@@ -1458,7 +1509,17 @@ pub extern "C" fn islandos_recorder_test_mic(
                         }
 
                         let _ = mic.capture_client.ReleaseBuffer(num_frames);
-                        packet_len = mic.capture_client.GetNextPacketSize().unwrap_or(0);
+                        packet_len = match mic.capture_client.GetNextPacketSize() {
+                            Ok(next_len) => next_len,
+                            Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => {
+                                let _ = mic.audio_client.Stop();
+                                return Err("Microphone device was disconnected during test.".to_string());
+                            }
+                            Err(e) => {
+                                let _ = mic.audio_client.Stop();
+                                return Err(format!("Microphone capture error: {e}"));
+                            }
+                        };
                     }
                 }
 
@@ -1507,4 +1568,37 @@ pub extern "C" fn islandos_recorder_get_last_test_peak() -> f32 {
     catch_unwind_ffi(0.0, Some(set_last_error_str), || {
         (MIC_TEST_PEAK_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_fatal_warning_does_not_overwrite_fatal_error() {
+        clear_diagnostics();
+        set_last_error("Video encode error: fatal");
+        set_last_warning("Mic warning: device invalidated");
+
+        let mut err_buf = [0u8; 128];
+        let err_len = islandos_recorder_get_last_error(err_buf.as_mut_ptr(), err_buf.len());
+        let err_str = std::str::from_utf8(&err_buf[..err_len]).unwrap_or("");
+
+        let mut warn_buf = [0u8; 128];
+        let warn_len = islandos_recorder_get_last_warning(warn_buf.as_mut_ptr(), warn_buf.len());
+        let warn_str = std::str::from_utf8(&warn_buf[..warn_len]).unwrap_or("");
+
+        assert_eq!(err_str, "Video encode error: fatal");
+        assert_eq!(warn_str, "Mic warning: device invalidated");
+
+        clear_diagnostics();
+        assert_eq!(
+            islandos_recorder_get_last_error(err_buf.as_mut_ptr(), err_buf.len()),
+            0
+        );
+        assert_eq!(
+            islandos_recorder_get_last_warning(warn_buf.as_mut_ptr(), warn_buf.len()),
+            0
+        );
+    }
 }

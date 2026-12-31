@@ -27,7 +27,7 @@ namespace IslandOS.UI
     /// Because it is NOT marked WDA_EXCLUDEFROMCAPTURE, toggling it ON automatically includes
     /// the webcam bubble in screen recordings, and toggling it OFF removes it cleanly.
     /// </summary>
-    public sealed class CameraOverlayWindow : IDisposable
+    public sealed class CameraOverlayWindow : IRecorderCameraOverlay
     {
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -161,6 +161,11 @@ namespace IslandOS.UI
             try
             {
                 var groups = await MediaFrameSourceGroup.FindAllAsync();
+                if (_disposed)
+                {
+                    return (false, "Camera overlay disposed.");
+                }
+
                 var group = groups.FirstOrDefault(g =>
                     g.SourceInfos.Any(s => s.MediaStreamType == MediaStreamType.VideoPreview ||
                                            s.MediaStreamType == MediaStreamType.VideoRecord));
@@ -177,10 +182,20 @@ namespace IslandOS.UI
                     MemoryPreference = MediaCaptureMemoryPreference.Auto
                 };
 
-                _mediaCapture = new MediaCapture();
-                await _mediaCapture.InitializeAsync(settings);
+                var mediaCapture = new MediaCapture();
+                _mediaCapture = mediaCapture;
+                await mediaCapture.InitializeAsync(settings);
+                if (_disposed)
+                {
+                    try { mediaCapture.Dispose(); } catch { }
+                    if (ReferenceEquals(_mediaCapture, mediaCapture))
+                    {
+                        _mediaCapture = null;
+                    }
+                    return (false, "Camera overlay disposed.");
+                }
 
-                var videoSource = _mediaCapture.FrameSources.Values.FirstOrDefault(s =>
+                var videoSource = mediaCapture.FrameSources.Values.FirstOrDefault(s =>
                     s.Info.MediaStreamType == MediaStreamType.VideoPreview ||
                     s.Info.MediaStreamType == MediaStreamType.VideoRecord);
 

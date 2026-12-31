@@ -329,7 +329,7 @@ namespace IslandOS.UI
 
         // Screen Recorder State (Phase 1)
         private ScreenRecorderController _recorderController;
-        private CameraOverlayWindow _cameraOverlay;
+        private readonly RecorderCameraCoordinator _cameraOverlayCoordinator = new RecorderCameraCoordinator();
         private DispatcherTimer _recorderTimer;
         private List<CapturableWindowInfo> _capturableWindows = new();
         private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
@@ -5455,8 +5455,7 @@ namespace IslandOS.UI
             try
             {
                 _recorderTimer?.Stop();
-                _cameraOverlay?.Dispose();
-                _cameraOverlay = null;
+                _cameraOverlayCoordinator.InvalidateAndDispose();
                 if (_recorderController != null)
                 {
                     _recorderController.Dispose();
@@ -8939,22 +8938,9 @@ namespace IslandOS.UI
 
                 var recController = _recorderController;
                 _ = Task.Run(() => recController.StartCommandPipeServer(commandText =>
-                {
-                    var tcs = new TaskCompletionSource<string>();
-                    DispatcherQueue.TryEnqueue(async () =>
-                    {
-                        try
-                        {
-                            string reply = await ExecuteRecorderCommandAsync(commandText);
-                            tcs.TrySetResult(reply);
-                        }
-                        catch (Exception ex)
-                        {
-                            tcs.TrySetResult($"Error: {ex.Message}");
-                        }
-                    });
-                    return tcs.Task;
-                }));
+                    ScreenRecorderController.DispatchPipeCommandAsync(
+                        action => DispatcherQueue != null && DispatcherQueue.TryEnqueue(() => action()),
+                        () => ExecuteRecorderCommandAsync(commandText))));
 
                 SyncRecorderToggleVisuals();
             }
@@ -9007,6 +8993,13 @@ namespace IslandOS.UI
         private void StartScreenRecording()
         {
             if (_recorderController == null || _isRecordingActive) return;
+
+            if (!ScreenRecorderController.TryValidateStartPreconditions(_isRecordingActive, _isMicTestRunning, out string blockedReason))
+            {
+                _recorderController.State.StatusMessage = blockedReason;
+                if (RecordStatusText != null) RecordStatusText.Text = blockedReason;
+                return;
+            }
 
             IntPtr targetHwnd = IntPtr.Zero;
             if (_recorderController.State.CaptureMode == RecorderCaptureMode.Window)
@@ -9065,13 +9058,9 @@ namespace IslandOS.UI
             var (ok, outputPath, error) = _recorderController.StopRecording();
             _isRecordingActive = false;
 
-            // Close front camera bubble if it was open for the recording
-            if (_cameraOverlay != null)
-            {
-                _cameraOverlay.Dispose();
-                _cameraOverlay = null;
-                _recorderController.State.CameraEnabled = false;
-            }
+            // Close front camera bubble if it was open or starting for the recording
+            _cameraOverlayCoordinator.InvalidateAndDispose();
+            _recorderController.State.CameraEnabled = false;
 
             ScreenRecorderController.SetExcludeFromCapture(_hwnd, false);
 
@@ -9192,37 +9181,23 @@ namespace IslandOS.UI
         {
             if (_recorderController == null) return "Recorder unavailable.";
 
-            if (!enable)
+            var result = await _cameraOverlayCoordinator.SetEnabledAsync(
+                enable,
+                () => new CameraOverlayWindow());
+
+            if (result.WasSuperseded)
             {
-                _cameraOverlay?.Dispose();
-                _cameraOverlay = null;
-                _recorderController.State.CameraEnabled = false;
-                SyncRecorderToggleVisuals();
-                return "Camera OFF";
+                return _recorderController.State.CameraEnabled ? "Camera ON" : "Camera OFF";
             }
 
-            if (_cameraOverlay != null && _cameraOverlay.IsOpen)
+            _recorderController.State.CameraEnabled = result.Enabled;
+            if (!result.Ok && !string.IsNullOrWhiteSpace(result.Message) && RecordStatusText != null)
             {
-                _recorderController.State.CameraEnabled = true;
-                SyncRecorderToggleVisuals();
-                return "Camera ON";
+                RecordStatusText.Text = result.Message;
             }
 
-            var overlay = new CameraOverlayWindow();
-            var (ok, err) = await overlay.StartAsync();
-            if (!ok)
-            {
-                overlay.Dispose();
-                _recorderController.State.CameraEnabled = false;
-                if (RecordStatusText != null) RecordStatusText.Text = err;
-                SyncRecorderToggleVisuals();
-                return err;
-            }
-
-            _cameraOverlay = overlay;
-            _recorderController.State.CameraEnabled = true;
             SyncRecorderToggleVisuals();
-            return "Camera ON";
+            return result.Message;
         }
 
         private Task<string> ToggleRecorderCameraAsync()
