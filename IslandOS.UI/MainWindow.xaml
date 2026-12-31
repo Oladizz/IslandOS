@@ -828,7 +828,7 @@
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
-                                <TextBlock x:Name="CalendarEmptyStateText" Text="No events" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed"/>
+                                <TextBlock x:Name="CalendarEmptyStateText" Text="No events" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
 
                             <!-- Single-Month Calendar Grid View -->
@@ -918,7 +918,7 @@
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <TextBlock x:Name="TasksEmptyStateText" Text="No tasks" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed"/>
+                            <TextBlock x:Name="TasksEmptyStateText" Text="No tasks" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
 
                         <!-- 4. CLIPBOARD PANEL (Strictly Single-Line + Copied Image Preview) -->
@@ -1021,7 +1021,7 @@
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <TextBlock x:Name="ClipboardEmptyStateText" Text="Clipboard empty" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed"/>
+                            <TextBlock x:Name="ClipboardEmptyStateText" Text="Clipboard empty" Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" Margin="0,6" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
 
                         <!-- 5. REAL-LIFE SHELF PANEL (Unlimited Items + Drag-Out Copies Repeatedly) -->
@@ -1139,7 +1139,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#EC4899" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                    <TextBlock x:Name="ShelfStatusText" Text="Drop files here" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+                                    <TextBlock x:Name="ShelfStatusText" Text="Drop files here" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                     <controls:AccessibleIconButton Click="AddFilesToShelf_Click" AccessibleName="Add files" Glyph="&#xE710;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
@@ -1191,7 +1191,7 @@
                                         </Border>
 
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
                                             <StackPanel x:Name="PomodoroSessionsPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                                 <Border x:Name="PomoDot0" Style="{StaticResource IslandPomodoroSessionRingStyle}"/>
                                                 <Border x:Name="PomoDot1" Style="{StaticResource IslandPomodoroSessionRingStyle}"/>
@@ -1462,7 +1462,7 @@
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                             <FontIcon x:Name="DataGuardErrorIcon" Glyph="&#xE7BA;" FontSize="11" Foreground="#FCA5A5" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
-                                            <TextBlock x:Name="DataGuardStatusText" Text="Off" Foreground="#8E95A2" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="DataGuardStatusText" Text="Off" Foreground="#8E95A2" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                                         </StackPanel>
                                     </StackPanel>
 
@@ -1551,7 +1551,7 @@
                                     </ListView.ItemTemplate>
                                 </ListView>
 
-                                <TextBlock x:Name="DataGuardEmptyText" Text="No apps" Foreground="#64748B" FontSize="12" HorizontalAlignment="Center" Margin="0,2" Visibility="Collapsed"/>
+                                <TextBlock x:Name="DataGuardEmptyText" Text="No apps" Foreground="#64748B" FontSize="12" HorizontalAlignment="Center" Margin="0,2" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
 
                             <!-- Sub-View 2: Compact Wi-Fi Session Data Usage (Current or Last Session + Top Apps) -->
@@ -1637,7 +1637,7 @@
                                             <FontIcon Glyph="&#xE7C8;" FontSize="14" Foreground="#F4F4F6" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock Text="Screen Recorder" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="RecordStatusText" Text="Videos\IslandOS" Foreground="#8E95A2" FontSize="11" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="RecordStatusText" Text="Videos\IslandOS" Foreground="#8E95A2" FontSize="11" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                                     </StackPanel>
                                     <Border Grid.Column="1" Background="#DC2626" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" CornerRadius="6" Height="32" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal">
@@ -2008,6 +2008,12 @@
                                                                  IsOn="True"
                                                                  Toggled="AutoNotificationToggle_Toggled"/>
 
+                                    <controls:SettingsToggleCard x:Name="MuteStatusAnnouncementsToggle"
+                                                                 Title="Mute Status Announcements"
+                                                                 Subtitle="Silences volume, brightness, and panel status speech while keeping critical alerts active"
+                                                                 IsOn="False"
+                                                                 Toggled="MuteStatusAnnouncementsToggle_Toggled"/>
+
                                     <!-- Auto Updates -->
                                     <controls:SettingsToggleCard x:Name="AutoUpdateToggle"
                                                                  Title="Auto Updates"
@@ -2026,7 +2032,8 @@
                                                            Foreground="#8E95A2"
                                                            FontSize="11.5"
                                                            VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis"/>
+                                                           TextTrimming="CharacterEllipsis"
+                                                           AutomationProperties.LiveSetting="Polite"/>
                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                                     <controls:AccessibleIconButton x:Name="CheckUpdateBtn"
                                                                                    Click="CheckUpdate_Click"
