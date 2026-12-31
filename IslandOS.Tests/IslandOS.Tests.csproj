@@ -28,6 +28,7 @@
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardStore.cs" Link="DataGuardStore.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardWfpEngine.cs" Link="DataGuardWfpEngine.cs" />
+    <Compile Include="..\IslandOS.UI\DesktopUtilityController.cs" Link="DesktopUtilityController.cs" />
     <Compile Include="..\IslandOS.UI\FormInputValidator.cs" Link="FormInputValidator.cs" />
     <Compile Include="..\IslandOS.UI\IdleMemoryHygiene.cs" Link="IdleMemoryHygiene.cs" />
     <Compile Include="..\IslandOS.UI\GlobalHotkeyManager.cs" Link="GlobalHotkeyManager.cs" />

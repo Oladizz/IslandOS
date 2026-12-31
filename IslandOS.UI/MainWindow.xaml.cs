@@ -416,6 +416,8 @@ namespace IslandOS.UI
 
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
+        private readonly DesktopUtilityController _desktopUtilityController = new DesktopUtilityController();
+        private string _lastDesktopUtilityStatusMessage = "";
         private readonly DeferredTabPanelCoordinator _tabPanelCoordinator = new DeferredTabPanelCoordinator();
         private bool _suppressTextInputBlurDemote = false;
         private FormValidationPresenter _formValidationPresenter;
@@ -870,6 +872,9 @@ namespace IslandOS.UI
                 _minuteClockTimer = new DispatcherTimer();
                 _minuteClockTimer.Tick += MinuteClockTimer_Tick;
 
+                _desktopUtilityController.StateChanged += OnDesktopUtilityStateChanged;
+                _desktopUtilityController.KeepAwakeExpired += OnDesktopUtilityKeepAwakeExpired;
+
                 _idleMaintenanceTimer = new DispatcherTimer { Interval = IdleTimerPolicy.IdleMaintenanceInterval };
                 _idleMaintenanceTimer.Tick += IdleMaintenanceTimer_Tick;
 
@@ -1054,6 +1059,7 @@ namespace IslandOS.UI
             bool showPomodoro = _isTimerRunning;
             bool showTasks = pendingTasks > 0;
             bool showMeeting = _activeUpcomingMeeting != null && !_isRecordingActive && !_isVoiceListeningActive;
+            bool showKeepAwake = _desktopUtilityController.IsKeepAwakeActive && !_isRecordingActive && !_isVoiceListeningActive;
 
             return new CollapsedStatusBadgesState(
                 ShowRamBadge: showRam,
@@ -1062,7 +1068,8 @@ namespace IslandOS.UI
                 ShowUpdateBadge: showUpdate,
                 ShowPomodoroBadge: showPomodoro,
                 ShowTaskBadge: showTasks,
-                ShowMeetingBadge: showMeeting);
+                ShowMeetingBadge: showMeeting,
+                ShowKeepAwakeBadge: showKeepAwake);
         }
 
         private void UpdateCollapsedState(bool recalculateSize = true)
@@ -1127,6 +1134,28 @@ namespace IslandOS.UI
                 CollapsedUpdateIndicator.Visibility = badges.ShowUpdateBadge
                     ? Visibility.Visible
                     : Visibility.Collapsed;
+            }
+
+            if (CollapsedKeepAwakeIndicator != null)
+            {
+                if (badges.ShowKeepAwakeBadge)
+                {
+                    var awakeSnap = _desktopUtilityController.GetKeepAwakeSnapshot();
+                    CollapsedKeepAwakeIndicator.Visibility = Visibility.Visible;
+                    if (CollapsedKeepAwakeText != null)
+                    {
+                        CollapsedKeepAwakeText.Text = string.IsNullOrWhiteSpace(awakeSnap.BadgeText)
+                            ? "Awake"
+                            : awakeSnap.BadgeText;
+                    }
+                    string awakeLabel = $"Keep Awake {awakeSnap.StatusText} — click to open System";
+                    ToolTipService.SetToolTip(CollapsedKeepAwakeIndicator, awakeLabel);
+                    AutomationProperties.SetName(CollapsedKeepAwakeIndicator, awakeLabel);
+                }
+                else
+                {
+                    CollapsedKeepAwakeIndicator.Visibility = Visibility.Collapsed;
+                }
             }
 
             if (CollapsedMeetingIndicator != null)
@@ -2033,6 +2062,15 @@ namespace IslandOS.UI
                             {
                                 ToggleIslandVisibility(IslandActivationSource.KeyboardHotkey);
                             }
+                            else if (hotkeyAction == HotkeyAction.PinActiveWindow)
+                            {
+                                _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
+                                DispatcherQueue.TryEnqueue(HandlePinActiveWindowHotkey);
+                            }
+                            else if (hotkeyAction == HotkeyAction.ToggleKeepAwake)
+                            {
+                                DispatcherQueue.TryEnqueue(HandleToggleKeepAwakeHotkey);
+                            }
                             else if (hotkeyAction == HotkeyAction.VoiceDictate || hotkeyAction == HotkeyAction.VoiceAssistant)
                             {
                                 DispatcherQueue.TryEnqueue(() => HandleVoiceHotkey((int)hotkeyAction));
@@ -2080,6 +2118,7 @@ namespace IslandOS.UI
                 else if (uMsg == WM_ENDSESSION && wParam != IntPtr.Zero)
                 {
                     StopActiveRecordingForShutdown(TimeSpan.FromSeconds(2));
+                    _desktopUtilityController.Shutdown(unpinTrackedWindows: true);
                     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
                 }
                 else if (uMsg == WM_DISPLAYCHANGE || uMsg == WM_SETTINGCHANGE)
@@ -3826,6 +3865,11 @@ namespace IslandOS.UI
             ExpandIsland("Settings");
         }
 
+        private void CollapsedKeepAwakeIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("System");
+        }
+
         private void CollapsedPomodoroIndicator_Click(object sender, RoutedEventArgs e)
         {
             ExpandIsland("Pomodoro");
@@ -4572,6 +4616,8 @@ namespace IslandOS.UI
                     break;
 
                 case "System":
+                    SyncDesktopUtilityUi();
+                    RefreshHotkeyLabelsAndTooltips();
                     break;
 
                 case "DataGuard":
@@ -4664,7 +4710,14 @@ namespace IslandOS.UI
             EnsureTabPanelRealized(tag);
 
             if (MediaPanel != null) MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
-            if (SystemPanel != null) SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
+            if (SystemPanel != null)
+            {
+                SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
+                if (tag == "System")
+                {
+                    SyncDesktopUtilityUi();
+                }
+            }
             if (DataGuardPanel != null) DataGuardPanel.Visibility = tag == "DataGuard" ? Visibility.Visible : Visibility.Collapsed;
             if (RecordPanel != null) RecordPanel.Visibility = tag == "Record" ? Visibility.Visible : Visibility.Collapsed;
             if (VoicePanel != null) VoicePanel.Visibility = tag == "Voice" ? Visibility.Visible : Visibility.Collapsed;
@@ -5281,6 +5334,24 @@ namespace IslandOS.UI
             string dictateShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate);
             string assistantShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.VoiceAssistant);
             string recordShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop);
+            string pinShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PinActiveWindow);
+            string awakeShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.ToggleKeepAwake);
+
+            if (SysPinWindowBtn != null)
+            {
+                string pinTip = string.IsNullOrWhiteSpace(pinShortcut)
+                    ? "Pin or unpin the previous active window on top"
+                    : $"Pin or unpin the previous active window on top ({pinShortcut})";
+                ToolTipService.SetToolTip(SysPinWindowBtn, pinTip);
+            }
+
+            if (SysKeepAwakeBtn != null)
+            {
+                string awakeTip = string.IsNullOrWhiteSpace(awakeShortcut)
+                    ? "Prevent display and system sleep"
+                    : $"Prevent display and system sleep ({awakeShortcut})";
+                ToolTipService.SetToolTip(SysKeepAwakeBtn, awakeTip);
+            }
 
             if (VoiceTriggerHotkeyOnlyItem != null)
             {
@@ -6177,6 +6248,195 @@ namespace IslandOS.UI
             });
         }
 
+        private void OnDesktopUtilityStateChanged()
+        {
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                SyncDesktopUtilityUi();
+                UpdateCollapsedState();
+            });
+        }
+
+        private void OnDesktopUtilityKeepAwakeExpired()
+        {
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                _lastDesktopUtilityStatusMessage = "Keep Awake timer ended — normal sleep restored.";
+                SyncDesktopUtilityUi();
+                UpdateCollapsedState();
+                ShowNotificationBanner("KEEP AWAKE", "Timer finished", "Normal Windows sleep restored.", "\uE706", "System");
+            });
+        }
+
+        private void SysPinWindowBtn_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(SysPinWindowBtn_Click), () =>
+            {
+                var result = _desktopUtilityController.TogglePinWindow(_focusCoordinator.PreviousForegroundHwnd, _hwnd);
+                _lastDesktopUtilityStatusMessage = result.Message;
+                SyncDesktopUtilityUi();
+                if (!result.Success && !_isExpanded)
+                {
+                    ShowNotificationBanner("PIN WINDOW", "Could not pin window", result.Message, "\uE718", "System");
+                }
+            });
+        }
+
+        private void SysKeepAwakeBtn_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(SysKeepAwakeBtn_Click), () =>
+            {
+                var result = _desktopUtilityController.ToggleKeepAwake();
+                _lastDesktopUtilityStatusMessage = result.Message;
+                SyncDesktopUtilityUi();
+                UpdateCollapsedState();
+            });
+        }
+
+        private void SysAwakePreset_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(SysAwakePreset_Click), () =>
+            {
+                string tag = (sender as FrameworkElement)?.Tag as string ?? "";
+                KeepAwakePreset preset = tag switch
+                {
+                    "30m" => KeepAwakePreset.Minutes30,
+                    "1h" => KeepAwakePreset.Hours1,
+                    "2h" => KeepAwakePreset.Hours2,
+                    _ => KeepAwakePreset.Indefinite
+                };
+
+                var result = _desktopUtilityController.EnableKeepAwakePreset(preset);
+                _lastDesktopUtilityStatusMessage = result.Message;
+                SyncDesktopUtilityUi();
+                UpdateCollapsedState();
+            });
+        }
+
+        private void HandlePinActiveWindowHotkey()
+        {
+            var result = _desktopUtilityController.TogglePinWindow(_focusCoordinator.PreviousForegroundHwnd, _hwnd);
+            _lastDesktopUtilityStatusMessage = result.Message;
+            SyncDesktopUtilityUi();
+            if (!_isExpanded)
+            {
+                ShowDeviceAlert(
+                    result.Success ? (result.IsPinned ? "Pinned" : "Unpinned") : "Pin Failed",
+                    result.Success && !string.IsNullOrWhiteSpace(result.WindowTitle) ? result.WindowTitle : result.Message,
+                    "\uE718",
+                    result.Success
+                        ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                        : Windows.UI.Color.FromArgb(255, 248, 113, 113),
+                    "System",
+                    2800);
+            }
+        }
+
+        private void HandleToggleKeepAwakeHotkey()
+        {
+            var result = _desktopUtilityController.ToggleKeepAwake();
+            _lastDesktopUtilityStatusMessage = result.Message;
+            SyncDesktopUtilityUi();
+            UpdateCollapsedState();
+            if (!_isExpanded)
+            {
+                bool active = _desktopUtilityController.IsKeepAwakeActive;
+                ShowDeviceAlert(
+                    "Keep Awake",
+                    active ? "On (Indefinite)" : "Off",
+                    "\uE706",
+                    active
+                        ? Windows.UI.Color.FromArgb(255, 251, 191, 36)
+                        : Windows.UI.Color.FromArgb(255, 148, 163, 184),
+                    "System",
+                    2600);
+            }
+        }
+
+        private void SyncDesktopUtilityUi()
+        {
+            if (SysPinWindowBtn == null || SysKeepAwakeBtn == null)
+            {
+                return;
+            }
+
+            _desktopUtilityController.PruneClosedWindows();
+            IntPtr targetHwnd = _focusCoordinator.PreviousForegroundHwnd;
+            bool isTargetPinned = targetHwnd != IntPtr.Zero && _desktopUtilityController.IsWindowPinned(targetHwnd);
+            int pinnedCount = _desktopUtilityController.PinnedWindowCount;
+
+            SysPinWindowBtn.IsChecked = isTargetPinned;
+            if (SysPinWindowText != null)
+            {
+                SysPinWindowText.Text = isTargetPinned
+                    ? "Unpin Window"
+                    : (pinnedCount > 0 ? $"Pin ({pinnedCount})" : "Pin Window");
+            }
+            if (SysPinWindowIcon != null)
+            {
+                SysPinWindowIcon.Foreground = isTargetPinned
+                    ? GetCachedBrush(255, 56, 189, 248)
+                    : GetCachedBrush(255, 148, 163, 184);
+            }
+            AutomationProperties.SetName(SysPinWindowBtn, isTargetPinned ? "Unpin active window" : "Pin active window on top");
+
+            var awakeSnap = _desktopUtilityController.GetKeepAwakeSnapshot();
+            SysKeepAwakeBtn.IsChecked = awakeSnap.IsActive;
+            if (SysKeepAwakeText != null)
+            {
+                SysKeepAwakeText.Text = awakeSnap.IsActive
+                    ? (string.IsNullOrWhiteSpace(awakeSnap.BadgeText) ? "Awake On" : $"Awake · {awakeSnap.BadgeText}")
+                    : "Keep Awake";
+            }
+            if (SysKeepAwakeIcon != null)
+            {
+                SysKeepAwakeIcon.Foreground = awakeSnap.IsActive
+                    ? GetCachedBrush(255, 251, 191, 36)
+                    : GetCachedBrush(255, 148, 163, 184);
+            }
+            AutomationProperties.SetName(SysKeepAwakeBtn, awakeSnap.IsActive ? $"Keep Awake {awakeSnap.StatusText}. Click to turn off" : "Enable Keep Awake");
+
+            HighlightKeepAwakePresetButton(SysAwakePresetIndefBtn, awakeSnap.IsActive && awakeSnap.Preset == KeepAwakePreset.Indefinite);
+            HighlightKeepAwakePresetButton(SysAwakePreset30mBtn, awakeSnap.IsActive && awakeSnap.Preset == KeepAwakePreset.Minutes30);
+            HighlightKeepAwakePresetButton(SysAwakePreset1hBtn, awakeSnap.IsActive && awakeSnap.Preset == KeepAwakePreset.Hours1);
+            HighlightKeepAwakePresetButton(SysAwakePreset2hBtn, awakeSnap.IsActive && awakeSnap.Preset == KeepAwakePreset.Hours2);
+
+            if (SysUtilityStatusText != null)
+            {
+                if (!string.IsNullOrWhiteSpace(_lastDesktopUtilityStatusMessage))
+                {
+                    SysUtilityStatusText.Text = _lastDesktopUtilityStatusMessage;
+                }
+                else if (awakeSnap.IsActive)
+                {
+                    SysUtilityStatusText.Text = $"Keep Awake {awakeSnap.StatusText}";
+                }
+                else if (pinnedCount > 0)
+                {
+                    SysUtilityStatusText.Text = pinnedCount == 1
+                        ? "1 window pinned on top"
+                        : $"{pinnedCount} windows pinned on top";
+                }
+                else
+                {
+                    SysUtilityStatusText.Text = "Pin keeps a window on top; Awake prevents sleep";
+                }
+            }
+        }
+
+        private void HighlightKeepAwakePresetButton(Button btn, bool active)
+        {
+            if (btn == null) return;
+            btn.Background = active
+                ? GetCachedBrush(0x33, 0xF5, 0x9E, 0x0B)
+                : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+            btn.Foreground = active
+                ? GetCachedBrush(0xFF, 0xFD, 0xE6, 0x8A)
+                : GetCachedBrush(0xFF, 0xCB, 0xD5, 0xE1);
+        }
+
         private void SyncActiveTimers()
         {
             if (_hardwareMonitorsDisposed) return;
@@ -6339,6 +6599,16 @@ namespace IslandOS.UI
             DateTime now = DateTime.Now;
             CheckUpcomingMeetings(now);
             MaybeRefreshWindowsAppointmentsCacheAsync(now);
+
+            if (_desktopUtilityController.IsKeepAwakeActive)
+            {
+                _desktopUtilityController.CheckKeepAwakeExpiration();
+                if (IsSystemPanelVisible)
+                {
+                    SyncDesktopUtilityUi();
+                }
+                UpdateCollapsedState(recalculateSize: false);
+            }
 
             ScheduleNextMinuteClockTick();
         }
@@ -6563,6 +6833,7 @@ namespace IslandOS.UI
         {
             try
             {
+                _desktopUtilityController.Shutdown(unpinTrackedWindows: true);
                 CleanupHardwareMonitors();
                 _dataGuardController?.Dispose();
             }
@@ -6627,6 +6898,13 @@ namespace IslandOS.UI
             _isTopLineContrastMonitoringActive = false;
             UnregisterTopLineWinEventHooks();
             try { _tinyAsrService?.Dispose(); } catch { }
+            try
+            {
+                _desktopUtilityController.StateChanged -= OnDesktopUtilityStateChanged;
+                _desktopUtilityController.KeepAwakeExpired -= OnDesktopUtilityKeepAwakeExpired;
+                _desktopUtilityController.Shutdown(unpinTrackedWindows: true);
+            }
+            catch { }
             EndHotkeyCapture(demoteFocus: false);
             _hotkeyManager.SetRecordingSessionActive(false);
             _hotkeyManager.UnregisterAll();
@@ -14987,13 +15265,57 @@ namespace IslandOS.UI
                 switch (intent.Kind)
                 {
                     case VoiceIntentKind.Help:
-                        reply = "Lola can: record this, allow/block this, study mode, recording mode, take a screenshot, screen record, manage Guard/tasks/Focus, clear clipboard/shelf, open any tab, change settings, or open apps & sites.";
+                        reply = "Lola can: pin/unpin this window, keep awake (30m/1h/2h/off), record this, allow/block this, study mode, take a screenshot, screen record, manage Guard/tasks/Focus, clear clipboard/shelf, open any tab, or open apps & sites.";
                         break;
+
+                    case VoiceIntentKind.KeepAwakeControl:
+                    {
+                        bool turnOn = intent.BoolValue ?? !string.Equals(intent.Target, "off", StringComparison.OrdinalIgnoreCase);
+                        DesktopUtilityOperationResult awakeResult;
+                        if (turnOn)
+                        {
+                            TimeSpan? duration = intent.NumericValue.HasValue && intent.NumericValue.Value > 0
+                                ? TimeSpan.FromMinutes(intent.NumericValue.Value)
+                                : null;
+                            awakeResult = _desktopUtilityController.EnableKeepAwake(duration);
+                        }
+                        else
+                        {
+                            awakeResult = _desktopUtilityController.DisableKeepAwake();
+                        }
+                        _lastDesktopUtilityStatusMessage = awakeResult.Message;
+                        SyncDesktopUtilityUi();
+                        UpdateCollapsedState();
+                        reply = awakeResult.Message;
+                        break;
+                    }
 
                     case VoiceIntentKind.ActiveWindowAction:
                     {
+                        if (intent.Target == "unpin_all")
+                        {
+                            int unpinned = _desktopUtilityController.UnpinAll(_hwnd);
+                            reply = unpinned == 0
+                                ? "No pinned windows to unpin."
+                                : (unpinned == 1 ? "Unpinned 1 window." : $"Unpinned {unpinned} windows.");
+                            _lastDesktopUtilityStatusMessage = reply;
+                            SyncDesktopUtilityUi();
+                            break;
+                        }
+
                         var appInfo = TinyAsrService.GetActiveExternalAppInfo(_hwnd, _focusCoordinator.PreviousForegroundHwnd);
-                        if (intent.Target == "record")
+                        if (intent.Target == "pin" || intent.Target == "unpin")
+                        {
+                            IntPtr targetHwnd = appInfo.Hwnd != IntPtr.Zero
+                                ? appInfo.Hwnd
+                                : _focusCoordinator.PreviousForegroundHwnd;
+                            bool pin = intent.Target == "pin";
+                            var pinResult = _desktopUtilityController.SetWindowPinned(targetHwnd, pin, _hwnd);
+                            _lastDesktopUtilityStatusMessage = pinResult.Message;
+                            SyncDesktopUtilityUi();
+                            reply = pinResult.Message;
+                        }
+                        else if (intent.Target == "record")
                         {
                             if (appInfo.Hwnd == IntPtr.Zero)
                             {
