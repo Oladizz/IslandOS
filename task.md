@@ -1,28 +1,30 @@
-# IslandOS Backlog (`task.md`)
+# IslandOS Roadmap (`task.md`)
 
-## Lola Personal Voice Roadmap (Phases 1–4)
+## Lola Personal Voice — Next-Gen Offline Stack (Beat Windows Voice Access)
 
-### Phase 1 — Instant Accuracy Boost (~0 extra RAM)
-- **Fuzzy & phonetic command matching:** Handle small mishearings (e.g., *"take a screen shut"*, *"alow crome"*, *"start focuz 25"*) safely without breaking exact matches.
-- **Confidence guardrails:**
-  - High confidence / exact match → execute immediately.
-  - Medium confidence fuzzy match → run for safe/reversible actions, or show a quick *"Did you mean…?"* confirmation for destructive actions (delete/clear/lock).
-- **Personal correction memory:** Tiny local JSON map (`raw → intended`) updated when the user corrects a misheard word/app/command. Applied strictly as a post-processing step after transcription (the model stays frozen).
-- **Custom voice aliases & multi-step macros:** e.g., *"Study mode"* → enable Data Guard + start 25-min Focus timer + lower volume.
-- **Active-window context commands:** *"Record this"* (records active window), *"Allow this"* / *"Block this"* (updates active app in Data Guard).
+### Phase 1 — Personal Brain, Fuzzy Matching & Active-Window Context ✅ (Shipped)
+- **Post-transcription personal corrections & custom aliases** (`voice_profile.json`, 100% offline, ~0 extra RAM).
+- **Multi-step macros:** Built-in `"study mode"` and `"recording mode"`.
+- **Fuzzy & phonetic command matching** with safe confidence guardrails (destructive commands like delete/clear/lock require confirmation).
+- **Polite filler-word stripping** (*"please"*, *"can you"*, *"could you"*, *"just"*).
+- **Active-window context commands:** *"record this"*, *"allow this"*, *"block this"*.
+- **Personalize drawer** inside **Lola** to teach/remove custom rules & aliases.
+- **Hotwords export helper** (`VoicePersonalizer.BuildHotwordsList`) ready for `sherpa-onnx`.
 
-### Phase 2 — Better Audio & Model Options
-- **15-second mic & pause calibration:** Measure room noise floor and normal speaking volume to tune RNNoise VAD gate threshold + end-of-speech silence timeout automatically (instead of hardcoded `0.15` / `1800ms`).
-- **Auto-gain + smart silence handling:** Stay reliable when sitting farther from the mic or when fan noise rises.
-- **User-selectable offline speech-to-text models (lazy-loaded & idle-unloaded for 8 GB RAM):**
-  - **TinyASR** (~34 MB, default, fastest & smallest, 75 languages)
-  - **Moonshine v2 Small Streaming** (~123 MB, MIT, ~7.84% Open ASR English WER, live CPU streaming)
-  - **Moonshine v2 Medium Streaming** (~245 MB, MIT, ~6.65% Open ASR English WER, beats Whisper Large v3 in English on CPU)
+### Phase 2 — `sherpa-onnx` Engine + Live In-Decoder Hotwords
+- Integrate **`sherpa-onnx` C API** inside `IslandOS.Core` (lazy-loaded & idle-unloaded for 8 GB RAM).
+- Add user-selectable offline CPU models:
+  - **TinyASR** (~34 MB, default, 75 languages, smallest footprint)
+  - **Streaming Zipformer (int8)** with **live hotwords contextual biasing** (auto-fed from installed apps, commands, aliases, and corrections)
+  - **NVIDIA Parakeet TDT 0.6B (int8)** (~6.91% English WER, fast CPU)
+  - **Moonshine v2 Small/Medium Streaming** (123 MB / 245 MB, MIT, 148–258 ms response latency)
+- **15-second mic & pause calibration** (room noise floor + speaking volume → tune RNNoise VAD gate & silence timeout dynamically).
 
-### Phase 3 — Lola Talks Back (Offline Voice Output)
-- **Zero-download baseline:** Built-in Windows voices (0 MB download, instant, minimal RAM) for short confirmations (*"Done — screenshot saved"*, *"Chrome allowed"*).
-- **Optional natural voice:** Add **Piper** or **Kokoro-82M** as an opt-in download for a more natural offline voice.
+### Phase 3 — Speaker Verification & Windows UI Automation
+- **NeMo TitaNet speaker voiceprint** (via `sherpa-onnx`) so Lola responds only to your voice and ignores background TV/videos/others.
+- **Native Windows UI Automation control** (*"click [button]"*, *"show numbers"* overlay on any Windows app) to match & surpass Windows Voice Access.
 
 ### Phase 4 — Opt-In Extras
-- **Always-listening `"Hey Lola"` wake word:** Tiny opt-in engine (e.g., `openWakeWord`) that stays OFF by default to protect battery and CPU.
-- **Optional smart Q&A fallback:** Keep the fast offline parser for commands, with an opt-in hook (user API key or local `llama.cpp` / Ollama on stronger PCs) for open-ended questions.
+- Always-listening **`"Hey Lola"`** wake word (`openWakeWord`, OFF by default for battery).
+- Optional smart Q&A fallback (user API key or local `llama.cpp` / Ollama on higher-RAM PCs).
+- Voice output / TTS (deferred for later).
