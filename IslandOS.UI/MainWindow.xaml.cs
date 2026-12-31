@@ -100,19 +100,54 @@ namespace IslandOS.UI
         /// </summary>
         private sealed class TransparentDirectCompositionBackdrop : SystemBackdrop
         {
-            private readonly Dictionary<ICompositionSupportsSystemBackdrop, CompositionColorBrush> _brushes = new();
+            [StructLayout(LayoutKind.Sequential)]
+            private struct DispatcherQueueOptions
+            {
+                public int dwSize;
+                public int threadType;
+                public int apartmentType;
+            }
+
+            [DllImport("CoreMessaging.dll")]
+            [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+            private static extern int CreateDispatcherQueueController(
+                DispatcherQueueOptions options,
+                out IntPtr dispatcherQueueController);
+
+            private static IntPtr _dispatcherQueueController;
+            private Windows.UI.Composition.Compositor _compositor;
+            private readonly Dictionary<ICompositionSupportsSystemBackdrop, Windows.UI.Composition.CompositionColorBrush> _brushes = new();
+
+            private static void EnsureWindowsSystemDispatcherQueue()
+            {
+                if (Windows.System.DispatcherQueue.GetForCurrentThread() != null || _dispatcherQueueController != IntPtr.Zero)
+                {
+                    return;
+                }
+
+                var options = new DispatcherQueueOptions
+                {
+                    dwSize = Marshal.SizeOf<DispatcherQueueOptions>(),
+                    threadType = 2,    // DQTYPE_THREAD_CURRENT
+                    apartmentType = 2  // DQTAT_COM_STA
+                };
+                CreateDispatcherQueueController(options, out _dispatcherQueueController);
+            }
 
             protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
             {
                 base.OnTargetConnected(connectedTarget, xamlRoot);
                 if (connectedTarget == null) return;
 
-                var compositor = CompositionTarget.GetCompositorForCurrentThread();
-                if (compositor == null) return;
-
-                var brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
-                connectedTarget.SystemBackdrop = brush;
-                _brushes[connectedTarget] = brush;
+                try
+                {
+                    EnsureWindowsSystemDispatcherQueue();
+                    _compositor ??= new Windows.UI.Composition.Compositor();
+                    var brush = _compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                    connectedTarget.SystemBackdrop = brush;
+                    _brushes[connectedTarget] = brush;
+                }
+                catch { }
             }
 
             protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
@@ -124,6 +159,12 @@ namespace IslandOS.UI
                     {
                         brush.Dispose();
                     }
+                }
+
+                if (_brushes.Count == 0 && _compositor != null)
+                {
+                    _compositor.Dispose();
+                    _compositor = null;
                 }
 
                 base.OnTargetDisconnected(disconnectedTarget);
