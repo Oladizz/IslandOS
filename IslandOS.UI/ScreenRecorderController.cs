@@ -355,7 +355,8 @@ namespace IslandOS.UI
         // ====================================================================
         public static string GetUserCommandPipeName()
         {
-            string sid = WindowsIdentity.GetCurrent()?.User?.Value ?? Environment.UserName;
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            string sid = identity?.User?.Value ?? Environment.UserName;
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sid));
             return "IslandOS.RecorderCmd." + Convert.ToHexString(hash.AsSpan(0, 8));
         }
@@ -369,12 +370,13 @@ namespace IslandOS.UI
 
             _ = Task.Run(async () =>
             {
+                PipeSecurity pipeSecurity = null;
                 while (!ct.IsCancellationRequested)
                 {
                     NamedPipeServerStream server = null;
                     try
                     {
-                        var pipeSecurity = BuildCurrentUserPipeSecurity();
+                        pipeSecurity ??= BuildCurrentUserPipeSecurity();
                         server = NamedPipeServerStreamAcl.Create(
                             pipeName,
                             PipeDirection.InOut,
@@ -448,7 +450,8 @@ namespace IslandOS.UI
             var security = new PipeSecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
 
-            var currentUser = WindowsIdentity.GetCurrent()?.User;
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            var currentUser = identity?.User;
             if (currentUser != null)
             {
                 security.AddAccessRule(new PipeAccessRule(currentUser, PipeAccessRights.FullControl, AccessControlType.Allow));

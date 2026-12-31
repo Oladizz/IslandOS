@@ -561,8 +561,7 @@ namespace IslandOS.UI
             {
                 psi.ArgumentList.Add(arg);
             }
-            var proc = Process.Start(psi);
-            return proc != null;
+            return ProcessLauncher.StartAndDispose(psi);
         }
 
         private async Task<string> DownloadStringBoundedAsync(string url, long maxBytes, CancellationToken ct)
