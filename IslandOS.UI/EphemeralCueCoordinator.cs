@@ -16,6 +16,7 @@ namespace IslandOS.UI
     public enum EphemeralCuePriority
     {
         ClipboardChip = 10,
+        BackgroundTrayCue = 15,
         BatteryAlert = 20,
         DeviceAlert = 30,
         NotificationBanner = 40,

@@ -760,6 +760,22 @@
                     </Button>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <Button x:Name="NotifBannerPrimaryActionButton"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Visibility="Collapsed"
+                                Click="NotifBannerPrimaryActionButton_Click"
+                                Background="#26EF4444"
+                                BorderBrush="{StaticResource IslandAccentRedBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Height="28"
+                                Padding="9,0"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="End background task">
+                            <TextBlock x:Name="NotifBannerPrimaryActionText" Text="End task" Foreground="#FCA5A5" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </Button>
+
                         <Button x:Name="NotifBannerSecondaryActionButton"
                                 Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
                                 local:IslandStyling.SkipDepthStyling="True"

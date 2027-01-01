@@ -12,7 +12,8 @@ namespace IslandOS.UI
     {
         ExpandTab,
         LaunchMeetingUrl,
-        OpenDataGuard
+        OpenDataGuard,
+        BackgroundTrayApp
     }
 
     public sealed record NotificationBannerAction(
@@ -21,7 +22,10 @@ namespace IslandOS.UI
         string ActionLabel = null,
         string MeetingUrl = null,
         string BlockedAppPath = null,
-        string BlockedAppName = null)
+        string BlockedAppName = null,
+        int TargetProcessId = 0,
+        string TargetExecutableName = null,
+        string TargetAppDisplayName = null)
     {
         public static NotificationBannerAction ExpandTab(string targetTab, string actionLabel = null) =>
             new NotificationBannerAction(NotificationActionKind.ExpandTab, TargetTab: targetTab, ActionLabel: actionLabel);
@@ -51,6 +55,18 @@ namespace IslandOS.UI
                 ActionLabel: "Data Guard",
                 BlockedAppPath: blockedAppPath ?? "",
                 BlockedAppName: blockedAppName ?? "");
+
+        public static NotificationBannerAction ForBackgroundTrayApp(
+            int processId,
+            string executableName,
+            string displayName) =>
+            new NotificationBannerAction(
+                NotificationActionKind.BackgroundTrayApp,
+                TargetTab: "System",
+                ActionLabel: "End task",
+                TargetProcessId: processId,
+                TargetExecutableName: executableName ?? string.Empty,
+                TargetAppDisplayName: string.IsNullOrWhiteSpace(displayName) ? (executableName ?? "App") : displayName);
     }
 
     /// <summary>
@@ -98,6 +114,20 @@ namespace IslandOS.UI
                 && !isOsdHudActive
                 && !isDeviceAlertActive
                 && !isBatteryAlertActive;
+        }
+
+        public static bool ShouldShowBackgroundTrayCue(
+            bool internalAlertsEnabled,
+            bool isExpanded,
+            bool isRecordingActive,
+            bool isVoiceListeningActive,
+            bool isAppMuted)
+        {
+            return internalAlertsEnabled
+                && !isExpanded
+                && !isRecordingActive
+                && !isVoiceListeningActive
+                && !isAppMuted;
         }
     }
 }
