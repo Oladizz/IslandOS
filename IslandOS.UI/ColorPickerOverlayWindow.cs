@@ -39,7 +39,7 @@ namespace IslandOS.UI
     /// mixed-DPI monitors, supports arrow-key single-pixel nudging and HEX/RGB/HSL
     /// cycling, and disposes all snapshot buffers and native handles immediately on exit.
     /// </summary>
-    internal sealed class ColorPickerOverlaySession : IDisposable
+    internal sealed partial class ColorPickerOverlaySession : IDisposable
     {
         private const int LoupeGridCells = 11;
         private const int LoupeCellPixels = 14;

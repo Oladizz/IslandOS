@@ -180,7 +180,9 @@ namespace IslandOS.UI.Tests
             string source = File.ReadAllText(animatorPath);
 
             Assert.Contains("ElementCompositionPreview.GetElementVisual", source);
-            Assert.Contains("ElementCompositionPreview.SetIsTranslationEnabled", source);
+            // KineticIconAnimator only animates Scale, RotationAngleInDegrees, and Opacity —
+            // it must not call SetIsTranslationEnabled, which conflicts with UIElement.Translation on styled buttons.
+            Assert.DoesNotContain("ElementCompositionPreview.SetIsTranslationEnabled", source);
             Assert.Contains("CreateSpringVector3Animation()", source);
             Assert.Contains("CreateScalarKeyFrameAnimation()", source);
             Assert.Contains("RotationAngleInDegrees", source);

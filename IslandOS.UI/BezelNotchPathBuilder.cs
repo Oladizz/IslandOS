@@ -10,7 +10,7 @@ namespace IslandOS.UI
     /// Lightweight Direct2D-backed builder that creates a <see cref="CompositionPath"/> with flat top corners
     /// and smooth rounded bottom corners for <see cref="CollapsedShellStyle.TopBezelNotch"/> without requiring Win2D.
     /// </summary>
-    internal sealed class BezelNotchPathBuilder : IDisposable
+    internal sealed partial class BezelNotchPathBuilder : IDisposable
     {
         private static readonly Guid IidID2D1Factory = new("06152247-6f50-465a-9245-118bfd3b6007");
         private static readonly Guid IidID2D1Geometry = new("2cd906a1-12e2-11dc-9fed-001143a055f9");

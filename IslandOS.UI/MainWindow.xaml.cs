@@ -593,6 +593,7 @@ namespace IslandOS.UI
         private int _tabPanelTransitionVersion;
         private FrameworkElement _activeVisiblePanel;
         private FrameworkElement _outgoingFadingPanel;
+        private bool _pendingExpandedResizeAfterTabFade;
         private bool _hasPositionedNavIndicator;
         private bool _effectiveFoldOverflowTabs = true;
         private bool? _lastRenderedVolumeMuted;
@@ -3398,14 +3399,21 @@ namespace IslandOS.UI
         {
             if (_outgoingFadingPanel != null && _outgoingFadingPanel.Visibility == Visibility.Visible)
             {
+                _pendingExpandedResizeAfterTabFade = true;
                 return;
             }
 
+            _pendingExpandedResizeAfterTabFade = false;
+            ApplyExpandedContentSizeChanged(e.NewSize.Height);
+        }
+
+        private void ApplyExpandedContentSizeChanged(double newHeight)
+        {
             double verticalMargin = ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom;
             if (IslandLayoutMath.ShouldApplyExpandedSizeChanged(
                     _isExpanded,
                     ExpandedContent.Visibility == Visibility.Visible,
-                    e.NewSize.Height,
+                    newHeight,
                     verticalMargin,
                     _targetHeight,
                     out double newTargetHeight))
@@ -3422,51 +3430,71 @@ namespace IslandOS.UI
             return _collapsedShellStyle == CollapsedShellStyle.TopBezelNotch;
         }
 
+        private static void ReportUiCompositionFailure(string stage, Exception ex)
+        {
+            UiExceptionGuard.LogException(stage, ex);
+        }
+
         private void EnsureShellVisualClip()
         {
             if (_shellClipGeometry != null || ShellClipContainer == null) return;
             try
             {
-                _shellVisual = ElementCompositionPreview.GetElementVisual(ShellClipContainer);
-                if (_shellVisual == null) return;
+                Visual shellVisual = ElementCompositionPreview.GetElementVisual(ShellClipContainer);
+                if (shellVisual == null) return;
 
-                var compositor = _shellVisual.Compositor;
-                _shellClipGeometry = compositor.CreateRoundedRectangleGeometry();
-                _shellPathClipGeometry = compositor.CreatePathGeometry();
-                _shellClip = compositor.CreateGeometricClip(_shellClipGeometry);
-                _shellVisual.Clip = _shellClip;
+                var compositor = shellVisual.Compositor;
+                var clipGeometry = compositor.CreateRoundedRectangleGeometry();
+                var pathClipGeometry = compositor.CreatePathGeometry();
+                var shellClip = compositor.CreateGeometricClip(clipGeometry);
+                shellVisual.Clip = shellClip;
 
                 if (ShellShadowHost != null)
                 {
-                    _shellShadowMaskFillBrush = compositor.CreateColorBrush(Microsoft.UI.Colors.White);
-                    _shellShadowMaskShape = compositor.CreateSpriteShape(_shellClipGeometry);
-                    _shellShadowMaskShape.FillBrush = _shellShadowMaskFillBrush;
+                    var shadowMaskFillBrush = compositor.CreateColorBrush(Microsoft.UI.Colors.White);
+                    var shadowMaskShape = compositor.CreateSpriteShape(clipGeometry);
+                    shadowMaskShape.FillBrush = shadowMaskFillBrush;
 
-                    _shellShadowMaskVisual = compositor.CreateShapeVisual();
-                    _shellShadowMaskVisual.Shapes.Add(_shellShadowMaskShape);
+                    var shadowMaskVisual = compositor.CreateShapeVisual();
+                    shadowMaskVisual.Shapes.Add(shadowMaskShape);
 
-                    _shellShadowMaskSurface = compositor.CreateVisualSurface();
-                    _shellShadowMaskSurface.SourceVisual = _shellShadowMaskVisual;
-                    _shellShadowMaskSurface.SourceOffset = Vector2.Zero;
+                    var shadowMaskSurface = compositor.CreateVisualSurface();
+                    shadowMaskSurface.SourceVisual = shadowMaskVisual;
+                    shadowMaskSurface.SourceOffset = Vector2.Zero;
 
-                    _shellShadowMaskBrush = compositor.CreateSurfaceBrush(_shellShadowMaskSurface);
-                    _shellShadowMaskBrush.Stretch = CompositionStretch.Fill;
+                    var shadowMaskBrush = compositor.CreateSurfaceBrush(shadowMaskSurface);
+                    shadowMaskBrush.Stretch = CompositionStretch.Fill;
 
-                    _shellDropShadow = compositor.CreateDropShadow();
-                    _shellDropShadow.BlurRadius = 22f;
-                    _shellDropShadow.Offset = new Vector3(0f, 6f, 0f);
-                    _shellDropShadow.Color = Windows.UI.Color.FromArgb(190, 0, 0, 0);
-                    _shellDropShadow.Opacity = IsCollapsedTopLineActive() ? 0f : 1f;
-                    _shellDropShadow.Mask = _shellShadowMaskBrush;
+                    var dropShadow = compositor.CreateDropShadow();
+                    dropShadow.BlurRadius = 22f;
+                    dropShadow.Offset = new Vector3(0f, 6f, 0f);
+                    dropShadow.Color = Windows.UI.Color.FromArgb(190, 0, 0, 0);
+                    dropShadow.Opacity = IsCollapsedTopLineActive() ? 0f : 1f;
+                    dropShadow.Mask = shadowMaskBrush;
 
-                    _shellShadowVisual = compositor.CreateSpriteVisual();
-                    _shellShadowVisual.Shadow = _shellDropShadow;
-                    ElementCompositionPreview.SetElementChildVisual(ShellShadowHost, _shellShadowVisual);
+                    var shadowVisual = compositor.CreateSpriteVisual();
+                    shadowVisual.Shadow = dropShadow;
+                    ElementCompositionPreview.SetElementChildVisual(ShellShadowHost, shadowVisual);
+
+                    _shellShadowMaskFillBrush = shadowMaskFillBrush;
+                    _shellShadowMaskShape = shadowMaskShape;
+                    _shellShadowMaskVisual = shadowMaskVisual;
+                    _shellShadowMaskSurface = shadowMaskSurface;
+                    _shellShadowMaskBrush = shadowMaskBrush;
+                    _shellDropShadow = dropShadow;
+                    _shellShadowVisual = shadowVisual;
                 }
 
+                _shellVisual = shellVisual;
+                _shellClipGeometry = clipGeometry;
+                _shellPathClipGeometry = pathClipGeometry;
+                _shellClip = shellClip;
                 _hasAppliedPillClip = false;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                ReportUiCompositionFailure("MainWindow.EnsureShellVisualClip failed", ex);
+            }
         }
 
         private void InvalidatePillClipCache()
@@ -3527,12 +3555,18 @@ namespace IslandOS.UI
 
         private bool HasOpenPopups()
         {
+            if (_hardwareMonitorsDisposed) return false;
             try
             {
                 var root = this.Content?.XamlRoot;
                 return root != null && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count > 0;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                if (_hardwareMonitorsDisposed) return false;
+                UiExceptionGuard.LogException("MainWindow.HasOpenPopups failed", ex);
+                return false;
+            }
         }
 
         private void RecalculateTargetSize(bool immediate = false)
@@ -4763,65 +4797,85 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (spec.ApplyInitialState)
+            try
             {
-                visual.StopAnimation("Opacity");
-                visual.StopAnimation("Translation.Y");
-                visual.Opacity = spec.InitialOpacity;
-                visual.Properties.InsertVector3("Translation", new Vector3(0.0f, spec.InitialOffsetY, 0.0f));
-            }
-
-            if (show && el.Visibility != Visibility.Visible)
-            {
-                el.Visibility = Visibility.Visible;
-            }
-
-            CubicBezierEasingFunction easing = show
-                ? compositor.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
-                : compositor.CreateCubicBezierEasingFunction(new Vector2(0.32f, 0.0f), new Vector2(0.67f, 0.0f));
-
-            TimeSpan duration = TimeSpan.FromMilliseconds(spec.DurationMs);
-
-            ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
-            opacityAnim.InsertKeyFrame(1.0f, spec.TargetOpacity, easing);
-            opacityAnim.Duration = duration;
-            if (spec.EffectiveDelayMs > 0)
-            {
-                opacityAnim.DelayTime = TimeSpan.FromMilliseconds(spec.EffectiveDelayMs);
-            }
-
-            ScalarKeyFrameAnimation translationAnim = compositor.CreateScalarKeyFrameAnimation();
-            translationAnim.InsertKeyFrame(1.0f, spec.TargetOffsetY, easing);
-            translationAnim.Duration = duration;
-            if (spec.EffectiveDelayMs > 0)
-            {
-                translationAnim.DelayTime = TimeSpan.FromMilliseconds(spec.EffectiveDelayMs);
-            }
-
-            CompositionScopedBatch batch = onCompleted != null
-                ? compositor.CreateScopedBatch(CompositionBatchTypes.Animation)
-                : null;
-
-            visual.StartAnimation("Opacity", opacityAnim);
-            visual.StartAnimation("Translation.Y", translationAnim);
-
-            if (batch != null)
-            {
-                int capturedVersion = transitionVersion;
-                batch.Completed += (s, args) =>
+                if (spec.ApplyInitialState)
                 {
-                    try
-                    {
-                        batch.Dispose();
-                    }
-                    catch { }
+                    visual.StopAnimation("Opacity");
+                    visual.StopAnimation("Translation.Y");
+                    visual.Opacity = spec.InitialOpacity;
+                    visual.Properties.InsertVector3("Translation", new Vector3(0.0f, spec.InitialOffsetY, 0.0f));
+                }
+                else if (visual.Properties.TryGetVector3("Translation", out _) == CompositionGetValueStatus.NotFound)
+                {
+                    visual.Properties.InsertVector3("Translation", Vector3.Zero);
+                }
 
-                    if (ContentFadePolicy.ShouldExecuteCompletion(_contentTransitionVersion, capturedVersion))
+                if (show && el.Visibility != Visibility.Visible)
+                {
+                    el.Visibility = Visibility.Visible;
+                }
+
+                CubicBezierEasingFunction easing = show
+                    ? compositor.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                    : compositor.CreateCubicBezierEasingFunction(new Vector2(0.32f, 0.0f), new Vector2(0.67f, 0.0f));
+
+                TimeSpan duration = TimeSpan.FromMilliseconds(spec.DurationMs);
+
+                ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                opacityAnim.InsertKeyFrame(1.0f, spec.TargetOpacity, easing);
+                opacityAnim.Duration = duration;
+                if (spec.EffectiveDelayMs > 0)
+                {
+                    opacityAnim.DelayTime = TimeSpan.FromMilliseconds(spec.EffectiveDelayMs);
+                }
+
+                ScalarKeyFrameAnimation translationAnim = compositor.CreateScalarKeyFrameAnimation();
+                translationAnim.InsertKeyFrame(1.0f, spec.TargetOffsetY, easing);
+                translationAnim.Duration = duration;
+                if (spec.EffectiveDelayMs > 0)
+                {
+                    translationAnim.DelayTime = TimeSpan.FromMilliseconds(spec.EffectiveDelayMs);
+                }
+
+                CompositionScopedBatch batch = onCompleted != null
+                    ? compositor.CreateScopedBatch(CompositionBatchTypes.Animation)
+                    : null;
+
+                visual.StartAnimation("Opacity", opacityAnim);
+                visual.StartAnimation("Translation.Y", translationAnim);
+
+                if (batch != null)
+                {
+                    int capturedVersion = transitionVersion;
+                    batch.Completed += (s, args) =>
                     {
-                        onCompleted();
-                    }
-                };
-                batch.End();
+                        try
+                        {
+                            batch.Dispose();
+                        }
+                        catch { }
+
+                        if (ContentFadePolicy.ShouldExecuteCompletion(_contentTransitionVersion, capturedVersion))
+                        {
+                            onCompleted();
+                        }
+                    };
+                    batch.End();
+                }
+            }
+            catch (Exception ex)
+            {
+                ReportUiCompositionFailure("MainWindow.AnimateContentFade failed", ex);
+                if (show && el.Visibility != Visibility.Visible)
+                {
+                    el.Visibility = Visibility.Visible;
+                }
+                ResetContentVisualImmediate(el, spec.TargetOpacity, spec.TargetOffsetY);
+                if (onCompleted != null && ContentFadePolicy.ShouldExecuteCompletion(_contentTransitionVersion, transitionVersion))
+                {
+                    onCompleted();
+                }
             }
         }
 
@@ -4888,7 +4942,6 @@ namespace IslandOS.UI
                     else
                     {
                         _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
-                        UpdateWindowSwitcherVisibility(isExpanded: true);
                         this.Activate();
                         DispatcherQueue.TryEnqueue(() =>
                         {
@@ -4911,15 +4964,11 @@ namespace IslandOS.UI
             ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
             CollapsedContent.Visibility = Visibility.Collapsed;
 
-            bool expandedWasVisible = ExpandedContent.Visibility == Visibility.Visible;
-            if (!expandedWasVisible)
-            {
-                PrepareColdStartContentVisual(
-                    ExpandedContent,
-                    ContentFadePolicy.DefaultExpandedColdStartOffsetY,
-                    IsSystemAnimationsEnabled());
-                ExpandedContent.Visibility = Visibility.Visible;
-            }
+            PrepareColdStartContentVisual(
+                ExpandedContent,
+                ContentFadePolicy.DefaultExpandedColdStartOffsetY,
+                IsSystemAnimationsEnabled());
+            ExpandedContent.Visibility = Visibility.Visible;
 
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
@@ -4946,7 +4995,6 @@ namespace IslandOS.UI
                 else
                 {
                     _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
-                    UpdateWindowSwitcherVisibility(isExpanded: true);
                     this.Activate();
                     DispatcherQueue.TryEnqueue(() =>
                     {
@@ -4958,12 +5006,56 @@ namespace IslandOS.UI
             AnimateContentFade(
                 ExpandedContent,
                 show: true,
-                wasVisible: expandedWasVisible,
+                wasVisible: false,
                 durationMs: 210,
                 delayMs: 35,
                 coldStartOffsetY: ContentFadePolicy.DefaultExpandedColdStartOffsetY,
                 transitionVersion: ver);
             SyncAudioWaveformState();
+        }
+
+        internal void RunSmokeTestExpand(string initialTab = "Media")
+        {
+            ExpandIsland(targetTab: initialTab, activationSource: IslandActivationSource.PointerClick, focusCommandBar: false);
+            if (!_isExpanded || ExpandedContent == null || ExpandedContent.Visibility != Visibility.Visible)
+            {
+                throw new InvalidOperationException($"ExpandIsland did not transition ExpandedContent to Visible for tab '{initialTab}'.");
+            }
+        }
+
+        internal void RunSmokeTestSelectTab(string tag)
+        {
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                throw new ArgumentException("Smoke test tab tag cannot be null or empty.", nameof(tag));
+            }
+
+            _activeTab = tag;
+            SelectTabUI(tag);
+            RecalculateTargetSize();
+
+            if (!string.Equals(_activeTab, tag, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"SelectTabUI did not activate tab '{tag}'.");
+            }
+        }
+
+        internal void RunSmokeTestCollapse()
+        {
+            CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: false, preserveFocusInRecordingPill: false);
+            if (_isExpanded)
+            {
+                throw new InvalidOperationException("CollapseIsland left _isExpanded == true.");
+            }
+        }
+
+        internal bool IsSmokeTestCollapsedSettled()
+        {
+            return !_isExpanded
+                && ExpandedContent != null
+                && ExpandedContent.Visibility == Visibility.Collapsed
+                && CollapsedContent != null
+                && CollapsedContent.Visibility == Visibility.Visible;
         }
 
         private bool CollapseIsland(
@@ -6480,7 +6572,10 @@ namespace IslandOS.UI
                     btn.Translation = new System.Numerics.Vector3(0, 0, 0);
                 };
             }
-            catch { }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.StyleButtonWithDepthAndNoise failed", ex);
+            }
         }
 
         private Windows.UI.Color GetModuleAccentColor(string tag)
@@ -6731,12 +6826,17 @@ namespace IslandOS.UI
                     visual.Properties.InsertVector3("Translation", Vector3.Zero);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                ReportUiCompositionFailure("MainWindow.ResetTabPanelVisualImmediate failed", ex);
+            }
         }
 
         private void FinalizeOutgoingTabPanelTransition()
         {
             _tabPanelTransitionVersion++;
+            bool hadPendingResize = _pendingExpandedResizeAfterTabFade;
+            _pendingExpandedResizeAfterTabFade = false;
             if (_outgoingFadingPanel != null)
             {
                 FrameworkElement outgoing = _outgoingFadingPanel;
@@ -6747,6 +6847,11 @@ namespace IslandOS.UI
                 {
                     outgoing.Visibility = Visibility.Collapsed;
                 }
+            }
+
+            if (hadPendingResize && _isExpanded)
+            {
+                RecalculateTargetSize();
             }
         }
 
@@ -6864,6 +6969,10 @@ namespace IslandOS.UI
                 outgoingVisual.StopAnimation("Opacity");
                 outgoingVisual.StopAnimation("Translation.X");
                 outgoingVisual.StopAnimation("Translation.Y");
+                if (outgoingVisual.Properties.TryGetVector3("Translation", out _) == CompositionGetValueStatus.NotFound)
+                {
+                    outgoingVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+                }
 
                 ScalarKeyFrameAnimation outOpacity = compositor.CreateScalarKeyFrameAnimation();
                 outOpacity.InsertKeyFrame(1.0f, 0.0f, easeOut);
@@ -6884,7 +6993,8 @@ namespace IslandOS.UI
                 int capturedVersion = transitionVersion;
                 batch.Completed += (_, _) =>
                 {
-                    try { batch.Dispose(); } catch { }
+                    try { batch.Dispose(); }
+                    catch (Exception ex) { ReportUiCompositionFailure("MainWindow.TransitionModulePanels batch.Dispose failed", ex); }
 
                     if (capturedIncoming == _activeVisiblePanel)
                     {
@@ -6901,16 +7011,32 @@ namespace IslandOS.UI
                     if (_tabPanelTransitionVersion == capturedVersion && _outgoingFadingPanel == capturedOutgoing)
                     {
                         _outgoingFadingPanel = null;
+                        bool hadPendingResize = _pendingExpandedResizeAfterTabFade;
+                        _pendingExpandedResizeAfterTabFade = false;
                         if (_isExpanded)
                         {
                             RecalculateTargetSize();
+                            if (hadPendingResize)
+                            {
+                                DispatcherQueue.TryEnqueue(() =>
+                                {
+                                    if (_isExpanded &&
+                                        ExpandedContent != null &&
+                                        ExpandedContent.Visibility == Visibility.Visible &&
+                                        (_outgoingFadingPanel == null || _outgoingFadingPanel.Visibility != Visibility.Visible))
+                                    {
+                                        ApplyExpandedContentSizeChanged(ExpandedContent.ActualHeight);
+                                    }
+                                });
+                            }
                         }
                     }
                 };
                 batch.End();
             }
-            catch
+            catch (Exception ex)
             {
+                ReportUiCompositionFailure("MainWindow.TransitionModulePanels failed", ex);
                 FinalizeOutgoingTabPanelTransition();
                 ResetTabPanelVisualImmediate(incomingPanel);
             }
@@ -6995,20 +7121,32 @@ namespace IslandOS.UI
                 double targetWidth;
                 bool needsDeferredSync = false;
 
-                if (target.IsLoaded && NavHost.IsLoaded && target.ActualWidth > 0)
+                if (target.IsLoaded && NavHost.IsLoaded &&
+                    target.Visibility == Visibility.Visible && NavHost.Visibility == Visibility.Visible &&
+                    target.ActualWidth > 0)
                 {
-                    var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
-                    targetX = Math.Round(pt.X);
-                    targetWidth = Math.Round(target.ActualWidth);
-                    target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
-                    if (Math.Abs(target.DesiredSize.Width - targetWidth) > 0.5)
+                    try
                     {
-                        targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, Math.Round(target.DesiredSize.Width));
-                        needsDeferredSync = true;
+                        var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
+                        targetX = Math.Round(pt.X);
+                        targetWidth = Math.Round(target.ActualWidth);
+                        target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
+                        if (Math.Abs(target.DesiredSize.Width - targetWidth) > 0.5)
+                        {
+                            targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, Math.Round(target.DesiredSize.Width));
+                            needsDeferredSync = true;
+                        }
+                        else if (allowDeferredResync)
+                        {
+                            // Selected tab label visibility changes sibling offsets on the next layout pass.
+                            needsDeferredSync = true;
+                        }
                     }
-                    else if (allowDeferredResync)
+                    catch (ArgumentException)
                     {
-                        // Selected tab label visibility changes sibling offsets on the next layout pass.
+                        // Element is not yet connected to NavHost's visual tree; defer until layout settles.
+                        targetX = IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(visibleIndex);
+                        targetWidth = IslandLayoutMath.TopNavTabButtonWidthDip;
                         needsDeferredSync = true;
                     }
                 }
@@ -7036,6 +7174,10 @@ namespace IslandOS.UI
                 {
                     visual.StopAnimation("Translation.X");
                     visual.StopAnimation("Opacity");
+                    if (visual.Properties.TryGetVector3("Translation", out _) == CompositionGetValueStatus.NotFound)
+                    {
+                        visual.Properties.InsertVector3("Translation", new Vector3((float)targetX, 0.0f, 0.0f));
+                    }
 
                     SpringScalarNaturalMotionAnimation slideSpring = compositor.CreateSpringScalarAnimation();
                     slideSpring.FinalValue = (float)targetX;
@@ -7063,7 +7205,10 @@ namespace IslandOS.UI
                     });
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                ReportUiCompositionFailure("MainWindow.UpdateNavSelectionIndicator failed", ex);
+            }
         }
 
         private void SelectTabUI(string tag)
@@ -7092,6 +7237,7 @@ namespace IslandOS.UI
 
             foreach (var tab in tabs)
             {
+                if (tab == null) continue;
                 string tabTag = tab.Tag as string ?? "";
                 bool isSelected = tabTag == tag;
                 var tabColor = GetModuleAccentColor(tabTag);
@@ -20218,7 +20364,7 @@ namespace IslandOS.UI
     // ====================================================================
     // DATA MODELS
     // ====================================================================
-    public class CalendarEventItem
+    public partial class CalendarEventItem
     {
         public string Id { get; set; }
         public string Title { get; set; }
