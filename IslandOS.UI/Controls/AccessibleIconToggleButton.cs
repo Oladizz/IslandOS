@@ -16,6 +16,9 @@ namespace IslandOS.UI.Controls
     {
         private readonly FontIcon _icon;
         private readonly Border _activeIndicator;
+        private bool _isLoaded;
+        private bool? _lastRenderedState;
+        private string _lastRenderedGlyph = string.Empty;
 
         public static readonly DependencyProperty AccessibleNameProperty =
             DependencyProperty.Register(
@@ -107,7 +110,11 @@ namespace IslandOS.UI.Controls
 
             RegisterPropertyChangedCallback(IsCheckedProperty, OnIsCheckedChanged);
             RegisterPropertyChangedCallback(ForegroundProperty, OnForegroundChanged);
-            UpdateVisualState();
+            KineticIconAnimator.AttachCenteredPivot(_icon);
+            KineticIconAnimator.AttachCenteredPivot(_activeIndicator);
+            Loaded += OnLoaded;
+            Unloaded += OnUnloaded;
+            UpdateVisualState(allowAnimation: false);
         }
 
         public string AccessibleName
@@ -158,9 +165,20 @@ namespace IslandOS.UI.Controls
             set => SetValue(IndicatorBrushProperty, value);
         }
 
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            _isLoaded = true;
+            UpdateVisualState(allowAnimation: false);
+        }
+
+        private void OnUnloaded(object sender, RoutedEventArgs e)
+        {
+            _isLoaded = false;
+        }
+
         private void OnIsCheckedChanged(DependencyObject sender, DependencyProperty dp)
         {
-            UpdateVisualState();
+            UpdateVisualState(allowAnimation: true);
         }
 
         private void OnForegroundChanged(DependencyObject sender, DependencyProperty dp)
@@ -168,7 +186,7 @@ namespace IslandOS.UI.Controls
             SyncIndicatorBrush();
         }
 
-        private void UpdateVisualState()
+        private void UpdateVisualState(bool allowAnimation)
         {
             bool? state = IsChecked;
             string resolvedGlyph;
@@ -187,8 +205,33 @@ namespace IslandOS.UI.Controls
                 resolvedGlyph = !string.IsNullOrEmpty(UncheckedGlyph) ? UncheckedGlyph : Glyph;
             }
 
-            _icon.Glyph = resolvedGlyph ?? string.Empty;
-            _activeIndicator.Visibility = state != false ? Visibility.Visible : Visibility.Collapsed;
+            string nextGlyph = resolvedGlyph ?? string.Empty;
+            bool stateChanged = state != _lastRenderedState;
+            bool glyphChanged = !string.Equals(_lastRenderedGlyph, nextGlyph, System.StringComparison.Ordinal);
+            bool shouldAnimate = allowAnimation && _isLoaded && IsLoaded && (stateChanged || glyphChanged);
+
+            if (shouldAnimate)
+            {
+                if (glyphChanged)
+                {
+                    KineticIconAnimator.PlayGlyphCrossfadeSwap(_icon, nextGlyph);
+                }
+                else
+                {
+                    _icon.Glyph = nextGlyph;
+                    KineticIconAnimator.PlayScaleSpringPop(_icon);
+                }
+
+                KineticIconAnimator.PlayRotationNudge(_icon, state != false ? 10.0f : -10.0f);
+            }
+            else
+            {
+                _icon.Glyph = nextGlyph;
+            }
+
+            KineticIconAnimator.AnimateActiveIndicator(_activeIndicator, isActive: state != false, animate: shouldAnimate);
+            _lastRenderedState = state;
+            _lastRenderedGlyph = nextGlyph;
             SyncIndicatorBrush();
         }
 
@@ -219,7 +262,7 @@ namespace IslandOS.UI.Controls
         {
             if (d is AccessibleIconToggleButton button)
             {
-                button.UpdateVisualState();
+                button.UpdateVisualState(allowAnimation: false);
             }
         }
 
