@@ -6,39 +6,66 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows::core::{PCWSTR, Result as WinResult};
-use windows::Win32::Foundation::{E_INVALIDARG, E_POINTER, HANDLE, HWND, RECT};
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, CreatedHDC, DeleteDC, DeleteObject, GetDC,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
-    HBITMAP, HBRUSH, HDC, HGDIOBJ, SRCCOPY,
+use windows::core::{ComInterface, PCWSTR, Result as WinResult};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::{
+    E_INVALIDARG, E_POINTER, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11RenderTargetView,
+    ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
     IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
-    WAVE_FORMAT_PCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVE_FORMAT_PCM,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter, MFAudioFormat_AAC,
-    MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer,
+    IMF2DBuffer, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
+    IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes,
+    MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown,
-    MFStartup, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_RGB32,
-    MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
+    MFStartup, MFTranscodeContainerType_MPEG4, MFVideoFormat_ARGB32, MFVideoFormat_H264,
+    MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+    MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER,
+    MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
 };
-use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject, INFINITE};
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetCursorInfo, GetIconInfo, GetSystemMetrics, GetWindowRect, IsWindow, CURSORINFO,
-    CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO, SM_CXSCREEN, SM_CYSCREEN,
+    GetSystemMetrics, GetWindowRect, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 use crate::ffi::{
@@ -48,21 +75,23 @@ use crate::ffi::{
 pub(crate) use crate::recorder_core::{reset_live_mic_level, update_live_mic_level};
 use crate::recorder_core::{
     get_live_mic_level, get_mic_test_peak, set_mic_test_peak, AudioFrameScheduler,
-    AudioWorkersGuard, RecorderManager, RecorderShared, MAX_AUDIO_QUEUE_SAMPLES,
+    AudioWorkersGuard, RecorderManager, RecorderShared, WinEvent, MAX_AUDIO_QUEUE_SAMPLES,
 };
 use crate::recorder_dsp::{
     convert_and_resample_to_48k_mono, even_dimension, mix_audio_to_stereo_i16, pack_u64_attr,
-    select_capture_action, AudioDenoiser, MicSampleFormat, RecorderDiagnostics, RecordingClock,
-    WindowCaptureAction, RECORDER_CHANNELS, RECORDER_SAMPLE_RATE,
+    AudioDenoiser, MicSampleFormat, RecorderDiagnostics, RecordingClock, RECORDER_CHANNELS,
+    RECORDER_SAMPLE_RATE,
 };
 use crate::recorder_lifecycle::{RecordingFlagGuard, StagingFileGuard};
 
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
-const PW_RENDERFULLCONTENT_FLAG: u32 = 2;
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const WASAPI_RECONNECT_INITIAL_MS: u64 = 100;
 const WASAPI_RECONNECT_MAX_MS: u64 = 2_000;
+const WGC_ENCODE_RING_LEN: usize = 3;
+const WGC_INITIAL_FRAME_WAIT_MS: u32 = 250;
+const CLEAR_BLACK_RGBA: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 lazy_static::lazy_static! {
     static ref RECORDER_MANAGER: RecorderManager = RecorderManager::new();
@@ -135,6 +164,28 @@ impl Drop for ComGuard {
     }
 }
 
+/// RAII guard for WinRT multithreaded apartment initialization (also initializes COM MTA).
+struct WinRtGuard {
+    initialized: bool,
+}
+
+impl WinRtGuard {
+    fn new() -> Self {
+        let ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+        Self { initialized: ok }
+    }
+}
+
+impl Drop for WinRtGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe {
+                RoUninitialize();
+            }
+        }
+    }
+}
+
 /// RAII guard for Windows Media Foundation startup/shutdown.
 struct MediaFoundationGuard;
 
@@ -157,82 +208,433 @@ impl Drop for MediaFoundationGuard {
     }
 }
 
-/// RAII guard owning desktop DC, compatible memory DC, and bottom-up RGB32 DIB section.
-/// Partial allocation failures and panics cleanly release all acquired GDI handles in reverse order.
-struct GdiCaptureSurface {
-    screen_dc: HDC,
-    mem_dc: CreatedHDC,
-    dib: HBITMAP,
-    old_obj: HGDIOBJ,
-    bits_ptr: *mut core::ffi::c_void,
+fn is_device_removed_error(err: &windows::core::Error) -> bool {
+    err.code() == DXGI_ERROR_DEVICE_REMOVED || err.code() == DXGI_ERROR_DEVICE_RESET
 }
 
-impl GdiCaptureSurface {
-    unsafe fn new(width: u32, height: u32) -> Result<Self, String> {
-        let mut surface = Self {
-            screen_dc: HDC::default(),
-            mem_dc: CreatedHDC::default(),
-            dib: HBITMAP::default(),
-            old_obj: HGDIOBJ::default(),
-            bits_ptr: std::ptr::null_mut(),
-        };
+unsafe fn create_d3d11_device() -> WinResult<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice)> {
+    let feature_levels = [
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    ];
 
-        let screen_dc = GetDC(HWND(0));
-        if screen_dc.is_invalid() {
-            return Err("Failed to acquire desktop graphics context.".to_string());
+    let attempts = [
+        (
+            D3D_DRIVER_TYPE_HARDWARE,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        ),
+        (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+        (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+    ];
+
+    let mut last_err: Option<windows::core::Error> = None;
+    let mut created: Option<(ID3D11Device, ID3D11DeviceContext)> = None;
+
+    for (driver_type, flags) in attempts {
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        match D3D11CreateDevice(
+            None,
+            driver_type,
+            None,
+            D3D11_CREATE_DEVICE_FLAG(flags.0),
+            Some(&feature_levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        ) {
+            Ok(()) => {
+                if let (Some(d), Some(c)) = (device, context) {
+                    created = Some((d, c));
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
         }
-        surface.screen_dc = screen_dc;
+    }
 
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_invalid() {
-            return Err("Failed to create compatible capture graphics context.".to_string());
+    let (device, context) = match created {
+        Some(pair) => pair,
+        None => {
+            return Err(last_err.unwrap_or_else(|| windows::core::Error::from(E_POINTER)));
         }
-        surface.mem_dc = mem_dc;
+    };
 
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                biHeight: height as i32, // Positive height = bottom-up DIB matching MFVideoFormat_RGB32
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0 as u32,
-                biSizeImage: width.saturating_mul(height).saturating_mul(4),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+    if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+        let _ = mt.SetMultithreadProtected(true);
+    }
 
-        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE(0), 0)
-            .map_err(|e| format!("Failed to allocate capture bitmap: {e}"))?;
-        if dib.is_invalid() || bits_ptr.is_null() {
-            return Err("Failed to allocate capture bitmap: null DIB buffer.".to_string());
-        }
-        surface.dib = dib;
-        surface.bits_ptr = bits_ptr;
-        surface.old_obj = SelectObject(mem_dc, dib);
+    let dxgi_device: IDXGIDevice = device.cast()?;
+    let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)?;
+    let winrt_device: IDirect3DDevice = inspectable.cast()?;
+    Ok((device, context, winrt_device))
+}
 
-        Ok(surface)
+unsafe fn create_gpu_encode_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> WinResult<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+        CPUAccessFlags: Default::default(),
+        MiscFlags: Default::default(),
+    };
+
+    let mut tex: Option<ID3D11Texture2D> = None;
+    device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+    let tex = tex.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+
+    let mut rtv: Option<ID3D11RenderTargetView> = None;
+    let _ = device.CreateRenderTargetView(&tex, None, Some(&mut rtv));
+    Ok((tex, rtv))
+}
+
+unsafe fn create_cpu_staging_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> WinResult<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: Default::default(),
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ,
+        MiscFlags: Default::default(),
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+    tex.ok_or_else(|| windows::core::Error::from(E_POINTER))
+}
+
+unsafe fn create_capture_item(target_hwnd: HWND) -> WinResult<GraphicsCaptureItem> {
+    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    if target_hwnd.0 != 0 && IsWindow(target_hwnd).as_bool() {
+        interop.CreateForWindow(target_hwnd)
+    } else {
+        let hmonitor: HMONITOR =
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        interop.CreateForMonitor(hmonitor)
     }
 }
 
-impl Drop for GdiCaptureSurface {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.mem_dc.is_invalid() && !self.old_obj.is_invalid() {
-                let _ = SelectObject(self.mem_dc, self.old_obj);
+/// GPU-native Windows Graphics Capture session targeting either a monitor or single HWND.
+/// Copies captured frames GPU-to-GPU into a ring of `ID3D11Texture2D` surfaces sized to
+/// the SinkWriter dimensions, recovering cleanly from window resize and device removal.
+struct WgcCapturer {
+    target_hwnd: HWND,
+    encode_width: u32,
+    encode_height: u32,
+    d3d_device: ID3D11Device,
+    d3d_context: ID3D11DeviceContext,
+    winrt_device: IDirect3DDevice,
+    _item: GraphicsCaptureItem,
+    frame_pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    pool_size: SizeInt32,
+    encode_textures: Vec<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)>,
+    current_tex_idx: usize,
+    has_frame: bool,
+    frame_arrived_event: Arc<WinEvent>,
+}
+
+impl WgcCapturer {
+    unsafe fn new(target_hwnd: HWND) -> Result<Self, String> {
+        let (d3d_device, d3d_context, winrt_device) =
+            create_d3d11_device().map_err(|e| format!("Failed to create D3D11 device: {e}"))?;
+
+        let item = create_capture_item(target_hwnd)
+            .map_err(|e| format!("Failed to create Windows Graphics Capture item: {e}"))?;
+        let item_size = item
+            .Size()
+            .map_err(|e| format!("Failed to query capture item size: {e}"))?;
+
+        let (encode_width, encode_height) = if item_size.Width >= 64 && item_size.Height >= 64 {
+            (even_dimension(item_size.Width), even_dimension(item_size.Height))
+        } else {
+            determine_capture_size(target_hwnd)
+        };
+
+        let pool_size = SizeInt32 {
+            Width: item_size.Width.max(1),
+            Height: item_size.Height.max(1),
+        };
+
+        let frame_arrived_event = Arc::new(
+            WinEvent::new(false)
+                .map_err(|e| format!("Failed to create WGC frame arrival event: {e}"))?,
+        );
+
+        let (frame_pool, session) =
+            Self::build_pool_and_session(&winrt_device, &item, pool_size, &frame_arrived_event)?;
+
+        let mut encode_textures = Vec::with_capacity(WGC_ENCODE_RING_LEN);
+        for _ in 0..WGC_ENCODE_RING_LEN {
+            let pair = create_gpu_encode_texture(&d3d_device, encode_width, encode_height)
+                .map_err(|e| format!("Failed to allocate GPU encode texture: {e}"))?;
+            if let Some(ref rtv) = pair.1 {
+                d3d_context.ClearRenderTargetView(rtv, CLEAR_BLACK_RGBA.as_ptr());
             }
-            if !self.dib.is_invalid() {
-                let _ = DeleteObject(self.dib);
-            }
-            if !self.mem_dc.is_invalid() {
-                let _ = DeleteDC(self.mem_dc);
-            }
-            if !self.screen_dc.is_invalid() {
-                let _ = ReleaseDC(HWND(0), self.screen_dc);
-            }
+            encode_textures.push(pair);
         }
+
+        session
+            .StartCapture()
+            .map_err(|e| format!("Failed to start Windows Graphics Capture session: {e}"))?;
+
+        Ok(Self {
+            target_hwnd,
+            encode_width,
+            encode_height,
+            d3d_device,
+            d3d_context,
+            winrt_device,
+            _item: item,
+            frame_pool,
+            session,
+            pool_size,
+            encode_textures,
+            current_tex_idx: 0,
+            has_frame: false,
+            frame_arrived_event,
+        })
+    }
+
+    unsafe fn build_pool_and_session(
+        winrt_device: &IDirect3DDevice,
+        item: &GraphicsCaptureItem,
+        pool_size: SizeInt32,
+        frame_arrived_event: &Arc<WinEvent>,
+    ) -> Result<(Direct3D11CaptureFramePool, GraphicsCaptureSession), String> {
+        let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            winrt_device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            pool_size,
+        )
+        .map_err(|e| format!("Failed to create Direct3D11CaptureFramePool: {e}"))?;
+
+        let ev_clone = Arc::clone(frame_arrived_event);
+        let handler = TypedEventHandler::<
+            Direct3D11CaptureFramePool,
+            windows::core::IInspectable,
+        >::new(move |_, _| {
+            ev_clone.set();
+            Ok(())
+        });
+        let _ = frame_pool.FrameArrived(&handler);
+
+        let session = frame_pool
+            .CreateCaptureSession(item)
+            .map_err(|e| format!("Failed to create GraphicsCaptureSession: {e}"))?;
+
+        // Disable the yellow capture border on Windows 11 when supported.
+        let _ = session.SetIsBorderRequired(false);
+        // Capture hardware cursor natively on the GPU.
+        let _ = session.SetIsCursorCaptureEnabled(true);
+
+        Ok((frame_pool, session))
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        (self.encode_width, self.encode_height)
+    }
+
+    fn device(&self) -> &ID3D11Device {
+        &self.d3d_device
+    }
+
+    fn context(&self) -> &ID3D11DeviceContext {
+        &self.d3d_context
+    }
+
+    fn current_texture(&self) -> &ID3D11Texture2D {
+        &self.encode_textures[self.current_tex_idx].0
+    }
+
+    unsafe fn wait_for_initial_frame(&self, timeout_ms: u32) {
+        let _ = WaitForSingleObject(self.frame_arrived_event.handle(), timeout_ms);
+    }
+
+    unsafe fn poll_and_copy_latest_frame(&mut self) -> WinResult<bool> {
+        // Check for device removal before touching the frame pool.
+        let reason = self.d3d_device.GetDeviceRemovedReason();
+        if reason.is_err() {
+            return Err(windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED));
+        }
+
+        // Drain queued frames so we always encode the freshest GPU surface.
+        let mut latest_frame = None;
+        while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
+            latest_frame = Some(frame);
+        }
+
+        let Some(frame) = latest_frame else {
+            return Ok(self.has_frame);
+        };
+
+        let content_size = frame.ContentSize()?;
+        let surface = frame.Surface()?;
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
+        let src_tex: ID3D11Texture2D = access.GetInterface()?;
+
+        let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+        src_tex.GetDesc(&mut src_desc);
+
+        let copy_w = src_desc
+            .Width
+            .min(content_size.Width.max(0) as u32)
+            .min(self.encode_width);
+        let copy_h = src_desc
+            .Height
+            .min(content_size.Height.max(0) as u32)
+            .min(self.encode_height);
+
+        if copy_w > 0 && copy_h > 0 {
+            self.current_tex_idx = (self.current_tex_idx + 1) % self.encode_textures.len();
+            let (ref dst_tex, ref dst_rtv) = self.encode_textures[self.current_tex_idx];
+            if copy_w < self.encode_width || copy_h < self.encode_height {
+                if let Some(ref rtv) = dst_rtv {
+                    self.d3d_context
+                        .ClearRenderTargetView(rtv, CLEAR_BLACK_RGBA.as_ptr());
+                }
+            }
+            let src_box = D3D11_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: copy_w,
+                bottom: copy_h,
+                back: 1,
+            };
+            self.d3d_context.CopySubresourceRegion(
+                dst_tex,
+                0,
+                0,
+                0,
+                0,
+                &src_tex,
+                0,
+                Some(&src_box),
+            );
+            self.has_frame = true;
+        }
+
+        // Release the WGC frame back to the pool before potentially recreating the pool.
+        drop(src_tex);
+        drop(access);
+        drop(surface);
+        drop(frame);
+
+        if content_size.Width > 0
+            && content_size.Height > 0
+            && (content_size.Width != self.pool_size.Width
+                || content_size.Height != self.pool_size.Height)
+        {
+            self.frame_pool.Recreate(
+                &self.winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                content_size,
+            )?;
+            self.pool_size = content_size;
+        }
+
+        Ok(self.has_frame)
+    }
+
+    unsafe fn recover_device(
+        &mut self,
+        dxgi_manager: Option<(&IMFDXGIDeviceManager, u32)>,
+    ) -> Result<(), String> {
+        let _ = self.session.Close();
+        let _ = self.frame_pool.Close();
+
+        let (d3d_device, d3d_context, winrt_device) =
+            create_d3d11_device().map_err(|e| format!("Failed to recreate D3D11 device: {e}"))?;
+
+        if let Some((mgr, reset_token)) = dxgi_manager {
+            mgr.ResetDevice(&d3d_device, reset_token)
+                .map_err(|e| format!("Failed to reset IMFDXGIDeviceManager: {e}"))?;
+        }
+
+        let item = create_capture_item(self.target_hwnd)
+            .map_err(|e| format!("Failed to recreate capture item: {e}"))?;
+        let item_size = item
+            .Size()
+            .unwrap_or(SizeInt32 {
+                Width: self.encode_width as i32,
+                Height: self.encode_height as i32,
+            });
+        let pool_size = SizeInt32 {
+            Width: item_size.Width.max(1),
+            Height: item_size.Height.max(1),
+        };
+
+        let (frame_pool, session) = Self::build_pool_and_session(
+            &winrt_device,
+            &item,
+            pool_size,
+            &self.frame_arrived_event,
+        )?;
+
+        let mut encode_textures = Vec::with_capacity(WGC_ENCODE_RING_LEN);
+        for _ in 0..WGC_ENCODE_RING_LEN {
+            let pair =
+                create_gpu_encode_texture(&d3d_device, self.encode_width, self.encode_height)
+                    .map_err(|e| format!("Failed to recreate GPU encode texture: {e}"))?;
+            if let Some(ref rtv) = pair.1 {
+                d3d_context.ClearRenderTargetView(rtv, CLEAR_BLACK_RGBA.as_ptr());
+            }
+            encode_textures.push(pair);
+        }
+
+        session
+            .StartCapture()
+            .map_err(|e| format!("Failed to restart WGC session after device reset: {e}"))?;
+
+        self.d3d_device = d3d_device;
+        self.d3d_context = d3d_context;
+        self.winrt_device = winrt_device;
+        self._item = item;
+        self.frame_pool = frame_pool;
+        self.session = session;
+        self.pool_size = pool_size;
+        self.encode_textures = encode_textures;
+        self.current_tex_idx = 0;
+        self.has_frame = false;
+
+        Ok(())
+    }
+}
+
+impl Drop for WgcCapturer {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.frame_pool.Close();
     }
 }
 
@@ -246,14 +648,40 @@ fn spawn_system_audio_thread(shared: Arc<RecorderShared>) -> JoinHandle<()> {
 }
 
 fn sleep_interruptible(shared: &RecorderShared, total: Duration) {
-    let deadline = Instant::now() + total;
-    while !shared.stop_requested.load(Ordering::Acquire) {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
+    if shared.stop_requested.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(stop_handle) = shared.stop_event_handle() {
+        let ms = u32::try_from(total.as_millis()).unwrap_or(u32::MAX - 1);
+        unsafe {
+            let _ = WaitForSingleObject(stop_handle, ms);
         }
-        let step = (deadline - now).min(Duration::from_millis(25));
-        thread::sleep(step);
+    } else {
+        let deadline = Instant::now() + total;
+        while !shared.stop_requested.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let step = (deadline - now).min(Duration::from_millis(25));
+            thread::sleep(step);
+        }
+    }
+}
+
+/// Waits on both the manual-reset stop event and the WASAPI audio buffer event.
+/// Returns `true` if stop was requested, `false` if audio data (or device invalidation) arrived.
+unsafe fn wait_for_audio_or_stop(shared: &RecorderShared, audio_event: HANDLE) -> bool {
+    if shared.stop_requested.load(Ordering::Acquire) {
+        return true;
+    }
+    if let Some(stop_handle) = shared.stop_event_handle() {
+        let handles = [stop_handle, audio_event];
+        let wait_res = WaitForMultipleObjects(&handles, false, INFINITE);
+        wait_res == WAIT_OBJECT_0 || shared.stop_requested.load(Ordering::Acquire)
+    } else {
+        let _ = WaitForSingleObject(audio_event, 50);
+        shared.stop_requested.load(Ordering::Acquire)
     }
 }
 
@@ -261,7 +689,14 @@ fn is_wasapi_reconnect_error(err: &windows::core::Error) -> bool {
     err.code() == AUDCLNT_E_DEVICE_INVALIDATED || err.code().is_err()
 }
 
-unsafe fn open_default_system_audio_capture() -> WinResult<(IAudioClient, IAudioCaptureClient)> {
+struct OpenedSystemAudioCapture {
+    // Drop order matters: capture_client & audio_client must drop before sample_ready_event closes.
+    capture_client: IAudioCaptureClient,
+    audio_client: IAudioClient,
+    sample_ready_event: WinEvent,
+}
+
+unsafe fn open_default_system_audio_capture() -> WinResult<OpenedSystemAudioCapture> {
     let enumerator: IMMDeviceEnumerator =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let device: IMMDevice = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
@@ -278,6 +713,7 @@ unsafe fn open_default_system_audio_capture() -> WinResult<(IAudioClient, IAudio
     };
 
     let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+        | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
         | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
         | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
@@ -290,9 +726,16 @@ unsafe fn open_default_system_audio_capture() -> WinResult<(IAudioClient, IAudio
         None,
     )?;
 
+    let sample_ready_event = WinEvent::new(false)?;
+    audio_client.SetEventHandle(sample_ready_event.handle())?;
+
     let capture_client: IAudioCaptureClient = audio_client.GetService()?;
     audio_client.Start()?;
-    Ok((audio_client, capture_client))
+    Ok(OpenedSystemAudioCapture {
+        capture_client,
+        audio_client,
+        sample_ready_event,
+    })
 }
 
 fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
@@ -300,8 +743,8 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
         let mut backoff_ms = WASAPI_RECONNECT_INITIAL_MS;
 
         while !shared.stop_requested.load(Ordering::Acquire) {
-            let (audio_client, capture_client) = match open_default_system_audio_capture() {
-                Ok(pair) => pair,
+            let sys = match open_default_system_audio_capture() {
+                Ok(opened) => opened,
                 Err(_) => {
                     sleep_interruptible(shared, Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(WASAPI_RECONNECT_MAX_MS);
@@ -312,7 +755,7 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
             let mut needs_reconnect = false;
 
             while !shared.stop_requested.load(Ordering::Acquire) {
-                let mut packet_len = match capture_client.GetNextPacketSize() {
+                let mut packet_len = match sys.capture_client.GetNextPacketSize() {
                     Ok(len) => len,
                     Err(e) if is_wasapi_reconnect_error(&e) => {
                         if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
@@ -328,7 +771,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                 };
 
                 if packet_len == 0 {
-                    thread::sleep(Duration::from_millis(5));
+                    if wait_for_audio_or_stop(shared, sys.sample_ready_event.handle()) {
+                        break;
+                    }
                     continue;
                 }
 
@@ -339,7 +784,7 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                     let mut num_frames: u32 = 0;
                     let mut buf_flags: u32 = 0;
 
-                    if let Err(e) = capture_client.GetBuffer(
+                    if let Err(e) = sys.capture_client.GetBuffer(
                         &mut data_ptr,
                         &mut num_frames,
                         &mut buf_flags,
@@ -356,7 +801,7 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                     }
 
                     let Some(sample_count) = (num_frames as usize).checked_mul(2) else {
-                        let _ = capture_client.ReleaseBuffer(num_frames);
+                        let _ = sys.capture_client.ReleaseBuffer(num_frames);
                         break;
                     };
                     let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
@@ -386,9 +831,9 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                         }
                     }
 
-                    let _ = capture_client.ReleaseBuffer(num_frames);
+                    let _ = sys.capture_client.ReleaseBuffer(num_frames);
 
-                    match capture_client.GetNextPacketSize() {
+                    match sys.capture_client.GetNextPacketSize() {
                         Ok(next_len) => packet_len = next_len,
                         Err(e) if is_wasapi_reconnect_error(&e) => {
                             if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
@@ -409,7 +854,7 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
                 }
             }
 
-            let _ = audio_client.Stop();
+            let _ = sys.audio_client.Stop();
 
             if needs_reconnect && !shared.stop_requested.load(Ordering::Acquire) {
                 sleep_interruptible(shared, Duration::from_millis(backoff_ms));
@@ -422,8 +867,10 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
 }
 
 pub(crate) struct OpenedMicCapture {
-    pub(crate) audio_client: IAudioClient,
+    // Drop order matters: capture_client & audio_client must drop before sample_ready_event closes.
     pub(crate) capture_client: IAudioCaptureClient,
+    pub(crate) audio_client: IAudioClient,
+    pub(crate) sample_ready_event: WinEvent,
     pub(crate) channels: usize,
     pub(crate) sample_rate: u32,
     pub(crate) block_align: usize,
@@ -480,7 +927,9 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
         wBitsPerSample: 16,
         cbSize: 0,
     };
-    let auto_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    let auto_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
     if let Ok(auto_client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
         if auto_client
@@ -494,16 +943,21 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
             )
             .is_ok()
         {
-            if let Ok(capture_client) = auto_client.GetService::<IAudioCaptureClient>() {
-                if auto_client.Start().is_ok() {
-                    return Ok(OpenedMicCapture {
-                        audio_client: auto_client,
-                        capture_client,
-                        channels: 1,
-                        sample_rate: RECORDER_SAMPLE_RATE,
-                        block_align: 2,
-                        format: MicSampleFormat::Int16,
-                    });
+            if let Ok(sample_ready_event) = WinEvent::new(false) {
+                if auto_client.SetEventHandle(sample_ready_event.handle()).is_ok() {
+                    if let Ok(capture_client) = auto_client.GetService::<IAudioCaptureClient>() {
+                        if auto_client.Start().is_ok() {
+                            return Ok(OpenedMicCapture {
+                                capture_client,
+                                audio_client: auto_client,
+                                sample_ready_event,
+                                channels: 1,
+                                sample_rate: RECORDER_SAMPLE_RATE,
+                                block_align: 2,
+                                format: MicSampleFormat::Int16,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -529,7 +983,7 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
 
     let init_res = audio_client.Initialize(
         AUDCLNT_SHAREMODE_SHARED,
-        0,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
         1_000_000, // 100 ms buffer
         0,
         mix_ptr,
@@ -537,6 +991,12 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
     );
     CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
     init_res.map_err(|e| format!("Mic initialize error: {e}"))?;
+
+    let sample_ready_event = WinEvent::new(false)
+        .map_err(|e| format!("Mic event creation error: {e}"))?;
+    audio_client
+        .SetEventHandle(sample_ready_event.handle())
+        .map_err(|e| format!("Mic SetEventHandle error: {e}"))?;
 
     let capture_client: IAudioCaptureClient = audio_client
         .GetService()
@@ -546,8 +1006,9 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
         .map_err(|e| format!("Mic start error: {e}"))?;
 
     Ok(OpenedMicCapture {
-        audio_client,
         capture_client,
+        audio_client,
+        sample_ready_event,
         channels,
         sample_rate,
         block_align,
@@ -610,7 +1071,9 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                 };
 
                 if packet_len == 0 {
-                    thread::sleep(Duration::from_millis(5));
+                    if wait_for_audio_or_stop(shared, mic.sample_ready_event.handle()) {
+                        break;
+                    }
                     continue;
                 }
 
@@ -749,84 +1212,58 @@ fn determine_capture_size(target_hwnd: HWND) -> (u32, u32) {
     }
 }
 
-fn draw_cursor_on_dc(mem_dc: HDC, origin_x: i32, origin_y: i32) {
-    unsafe {
-        let mut ci = CURSORINFO {
-            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetCursorInfo(&mut ci).as_bool() {
-            return;
-        }
-        if (ci.flags.0 & CURSOR_SHOWING.0) == 0 || ci.hCursor.is_invalid() {
-            return;
-        }
-
-        let mut draw_x = ci.ptScreenPos.x - origin_x;
-        let mut draw_y = ci.ptScreenPos.y - origin_y;
-
-        let cursor_icon = HICON(ci.hCursor.0);
-        let mut icon_info = ICONINFO::default();
-        if GetIconInfo(cursor_icon, &mut icon_info).as_bool() {
-            draw_x -= icon_info.xHotspot as i32;
-            draw_y -= icon_info.yHotspot as i32;
-            if !icon_info.hbmColor.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmColor);
-            }
-            if !icon_info.hbmMask.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmMask);
-            }
-        }
-
-        let _ = DrawIconEx(
-            mem_dc,
-            draw_x,
-            draw_y,
-            cursor_icon,
-            0,
-            0,
-            0,
-            HBRUSH(0),
-            DI_NORMAL,
-        );
-    }
+struct SinkWriterBundle {
+    sink_writer: IMFSinkWriter,
+    video_stream: u32,
+    audio_stream: u32,
+    dxgi_manager: Option<(IMFDXGIDeviceManager, u32)>,
 }
 
-fn create_sink_writer(
+unsafe fn configure_sink_writer(
     output_path: &Path,
     width: u32,
     height: u32,
     fps: u32,
+    dxgi_manager: Option<&IMFDXGIDeviceManager>,
 ) -> WinResult<(IMFSinkWriter, u32, u32)> {
-    unsafe {
-        let mut attrs: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs, 2)?;
-        let attrs = attrs.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+    let mut attrs: Option<IMFAttributes> = None;
+    MFCreateAttributes(&mut attrs, 3)?;
+    let attrs = attrs.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+    let enable_hw = if dxgi_manager.is_some() { 1u32 } else { 0u32 };
+    let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, enable_hw);
+    attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+    if let Some(mgr) = dxgi_manager {
+        attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, mgr)?;
+    }
 
-        let wide_path = to_wide_null_path(output_path);
-        let sink_writer =
-            MFCreateSinkWriterFromURL(PCWSTR(wide_path.as_ptr()), None, Some(&attrs))?;
+    let wide_path = to_wide_null_path(output_path);
+    let sink_writer =
+        MFCreateSinkWriterFromURL(PCWSTR(wide_path.as_ptr()), None, Some(&attrs))?;
 
-        // 1. Video output type (H.264)
-        let video_out: IMFMediaType = MFCreateMediaType()?;
-        video_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        video_out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-        video_out.SetUINT32(&MF_MT_AVG_BITRATE, 6_000_000)?;
-        video_out.SetUINT32(
-            &MF_MT_INTERLACE_MODE,
-            MFVideoInterlace_Progressive.0 as u32,
-        )?;
-        video_out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64_attr(width, height))?;
-        video_out.SetUINT64(&MF_MT_FRAME_RATE, pack_u64_attr(fps, 1))?;
-        video_out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64_attr(1, 1))?;
-        let video_stream = sink_writer.AddStream(&video_out)?;
+    // 1. Video output type (H.264)
+    let video_out: IMFMediaType = MFCreateMediaType()?;
+    video_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    video_out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+    video_out.SetUINT32(&MF_MT_AVG_BITRATE, 6_000_000)?;
+    video_out.SetUINT32(
+        &MF_MT_INTERLACE_MODE,
+        MFVideoInterlace_Progressive.0 as u32,
+    )?;
+    video_out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64_attr(width, height))?;
+    video_out.SetUINT64(&MF_MT_FRAME_RATE, pack_u64_attr(fps, 1))?;
+    video_out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64_attr(1, 1))?;
+    let video_stream = sink_writer.AddStream(&video_out)?;
 
-        // Video input type (RGB32 bottom-up DIB)
+    // Video input type (top-down BGRA / ARGB32 GPU surface or CPU RGB32 fallback)
+    let primary_subtype = if dxgi_manager.is_some() {
+        &MFVideoFormat_ARGB32
+    } else {
+        &MFVideoFormat_RGB32
+    };
+    let set_input = |subtype: &windows::core::GUID| -> WinResult<()> {
         let video_in: IMFMediaType = MFCreateMediaType()?;
         video_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        video_in.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        video_in.SetGUID(&MF_MT_SUBTYPE, subtype)?;
         video_in.SetUINT32(
             &MF_MT_INTERLACE_MODE,
             MFVideoInterlace_Progressive.0 as u32,
@@ -834,55 +1271,102 @@ fn create_sink_writer(
         video_in.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64_attr(width, height))?;
         video_in.SetUINT64(&MF_MT_FRAME_RATE, pack_u64_attr(fps, 1))?;
         video_in.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64_attr(1, 1))?;
-        sink_writer.SetInputMediaType(video_stream, &video_in, None)?;
+        // Positive stride = top-down layout matching DXGI_FORMAT_B8G8R8A8_UNORM.
+        let _ = video_in.SetUINT32(&MF_MT_DEFAULT_STRIDE, width.saturating_mul(4));
+        sink_writer.SetInputMediaType(video_stream, &video_in, None)
+    };
+    if set_input(primary_subtype).is_err() {
+        set_input(&MFVideoFormat_RGB32)?;
+    }
 
-        // 2. Audio output type (AAC 48 kHz stereo 160 kbps)
-        let audio_out: IMFMediaType = MFCreateMediaType()?;
-        audio_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        audio_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-        audio_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        audio_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RECORDER_SAMPLE_RATE)?;
-        audio_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, RECORDER_CHANNELS as u32)?;
-        audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 20_000)?;
-        let audio_stream = sink_writer.AddStream(&audio_out)?;
+    // 2. Audio output type (AAC 48 kHz stereo 160 kbps)
+    let audio_out: IMFMediaType = MFCreateMediaType()?;
+    audio_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+    audio_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+    audio_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+    audio_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RECORDER_SAMPLE_RATE)?;
+    audio_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, RECORDER_CHANNELS as u32)?;
+    audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 20_000)?;
+    let audio_stream = sink_writer.AddStream(&audio_out)?;
 
-        // Audio input type (PCM 48 kHz stereo 16-bit)
-        let audio_in: IMFMediaType = MFCreateMediaType()?;
-        audio_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        audio_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-        audio_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        audio_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RECORDER_SAMPLE_RATE)?;
-        audio_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, RECORDER_CHANNELS as u32)?;
-        audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, (RECORDER_CHANNELS as u32) * 2)?;
-        audio_in.SetUINT32(
-            &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-            RECORDER_SAMPLE_RATE * (RECORDER_CHANNELS as u32) * 2,
-        )?;
-        sink_writer.SetInputMediaType(audio_stream, &audio_in, None)?;
+    // Audio input type (PCM 48 kHz stereo 16-bit)
+    let audio_in: IMFMediaType = MFCreateMediaType()?;
+    audio_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+    audio_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+    audio_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+    audio_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RECORDER_SAMPLE_RATE)?;
+    audio_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, RECORDER_CHANNELS as u32)?;
+    audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, (RECORDER_CHANNELS as u32) * 2)?;
+    audio_in.SetUINT32(
+        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+        RECORDER_SAMPLE_RATE * (RECORDER_CHANNELS as u32) * 2,
+    )?;
+    sink_writer.SetInputMediaType(audio_stream, &audio_in, None)?;
 
-        sink_writer.BeginWriting()?;
-        Ok((sink_writer, video_stream, audio_stream))
+    sink_writer.BeginWriting()?;
+    Ok((sink_writer, video_stream, audio_stream))
+}
+
+/// Creates a GPU-accelerated `IMFSinkWriter` bound to `IMFDXGIDeviceManager`,
+/// automatically falling back to a safe CPU software H.264 encoder if the machine
+/// lacks a hardware H.264 MFT.
+fn create_sink_writer(
+    output_path: &Path,
+    d3d_device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> WinResult<SinkWriterBundle> {
+    unsafe {
+        let mut reset_token: u32 = 0;
+        let mut dxgi_mgr: Option<IMFDXGIDeviceManager> = None;
+        if MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_mgr).is_ok() {
+            if let Some(mgr) = dxgi_mgr {
+                if mgr.ResetDevice(d3d_device, reset_token).is_ok() {
+                    if let Ok((sink_writer, video_stream, audio_stream)) =
+                        configure_sink_writer(output_path, width, height, fps, Some(&mgr))
+                    {
+                        return Ok(SinkWriterBundle {
+                            sink_writer,
+                            video_stream,
+                            audio_stream,
+                            dxgi_manager: Some((mgr, reset_token)),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Safe CPU fallback path when no hardware H.264 MFT is available.
+        let _ = std::fs::remove_file(output_path);
+        let (sink_writer, video_stream, audio_stream) =
+            configure_sink_writer(output_path, width, height, fps, None)?;
+        Ok(SinkWriterBundle {
+            sink_writer,
+            video_stream,
+            audio_stream,
+            dxgi_manager: None,
+        })
     }
 }
 
-fn write_video_frame(
+/// Submits a captured GPU `ID3D11Texture2D` directly to Media Foundation via
+/// `MFCreateDXGISurfaceBuffer` with zero per-frame CPU RGB32 allocations or copies.
+fn write_video_frame_dxgi(
     sink_writer: &IMFSinkWriter,
     stream_idx: u32,
-    pixels: &[u8],
+    texture: &ID3D11Texture2D,
     pts_100ns: i64,
     dur_100ns: i64,
 ) -> WinResult<()> {
     unsafe {
-        let byte_len_u32 = u32::try_from(pixels.len())
-            .map_err(|_| windows::core::Error::from(E_INVALIDARG))?;
-        let buffer: IMFMediaBuffer = MFCreateMemoryBuffer(byte_len_u32)?;
-        let mut dst: *mut u8 = std::ptr::null_mut();
-        let mut max_len: u32 = 0;
-        buffer.Lock(&mut dst, Some(&mut max_len), None)?;
-        let copy_res = copy_to_raw_buf_checked(pixels, dst, max_len as usize);
-        buffer.Unlock()?;
-        copy_res.map_err(|_| windows::core::Error::from(E_POINTER))?;
-        buffer.SetCurrentLength(byte_len_u32)?;
+        let buffer: IMFMediaBuffer =
+            MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
+        if let Ok(buf2d) = buffer.cast::<IMF2DBuffer>() {
+            if let Ok(len) = buf2d.GetContiguousLength() {
+                let _ = buffer.SetCurrentLength(len);
+            }
+        }
 
         let sample: IMFSample = MFCreateSample()?;
         sample.AddBuffer(&buffer)?;
@@ -890,6 +1374,81 @@ fn write_video_frame(
         sample.SetSampleDuration(dur_100ns)?;
         sink_writer.WriteSample(stream_idx, &sample)?;
         Ok(())
+    }
+}
+
+/// Safe CPU fallback encoder path used only when the system lacks a hardware H.264 MFT.
+fn write_video_frame_cpu_fallback(
+    sink_writer: &IMFSinkWriter,
+    stream_idx: u32,
+    wgc: &WgcCapturer,
+    staging_slot: &mut Option<ID3D11Texture2D>,
+    pts_100ns: i64,
+    dur_100ns: i64,
+) -> WinResult<()> {
+    let (width, height) = wgc.dimensions();
+    let device = wgc.device();
+    let context = wgc.context();
+    let gpu_texture = wgc.current_texture();
+    unsafe {
+        if staging_slot.is_none() {
+            *staging_slot = Some(create_cpu_staging_texture(device, width, height)?);
+        }
+        let staging = staging_slot
+            .as_ref()
+            .ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+
+        context.CopyResource(staging, gpu_texture);
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+
+        let row_bytes = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+        let total_bytes = row_bytes
+            .checked_mul(height as usize)
+            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+        let total_bytes_u32 =
+            u32::try_from(total_bytes).map_err(|_| windows::core::Error::from(E_INVALIDARG))?;
+
+        let write_res = (|| -> WinResult<()> {
+            let buffer: IMFMediaBuffer = MFCreateMemoryBuffer(total_bytes_u32)?;
+            let mut dst: *mut u8 = std::ptr::null_mut();
+            let mut max_len: u32 = 0;
+            buffer.Lock(&mut dst, Some(&mut max_len), None)?;
+
+            let copy_ok = if dst.is_null()
+                || mapped.pData.is_null()
+                || (max_len as usize) < total_bytes
+                || (mapped.RowPitch as usize) < row_bytes
+            {
+                Err(windows::core::Error::from(E_POINTER))
+            } else {
+                let src_base = mapped.pData as *const u8;
+                let src_pitch = mapped.RowPitch as usize;
+                for row in 0..(height as usize) {
+                    let src_row = src_base.add(row * src_pitch);
+                    let dst_row = dst.add(row * row_bytes);
+                    std::ptr::copy_nonoverlapping(src_row, dst_row, row_bytes);
+                }
+                Ok(())
+            };
+
+            buffer.Unlock()?;
+            copy_ok?;
+            buffer.SetCurrentLength(total_bytes_u32)?;
+
+            let sample: IMFSample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(pts_100ns)?;
+            sample.SetSampleDuration(dur_100ns)?;
+            sink_writer.WriteSample(stream_idx, &sample)?;
+            Ok(())
+        })();
+
+        context.Unmap(staging, 0);
+        write_res
     }
 }
 
@@ -944,32 +1503,47 @@ fn run_recording_session(
     let mut ready_tx = Some(ready_tx);
 
     // Drop order (reverse of declaration):
-    // 1. AudioThreadsGuard -> signals stop and joins sys/mic threads
-    // 2. GdiCaptureSurface -> restores old object, deletes DIB & mem_dc, releases screen_dc
+    // 1. AudioWorkersGuard -> signals stop_event and joins sys/mic threads
+    // 2. WgcCapturer       -> closes GraphicsCaptureSession & Direct3D11CaptureFramePool
     // 3. IMFSinkWriter     -> closes the open handle on the .mp4.tmp staging file
     // 4. StagingFileGuard  -> deletes .mp4.tmp if not committed via rename after Finalize()
     // 5. MediaFoundationGuard -> MFShutdown()
-    // 6. ComGuard          -> CoUninitialize()
+    // 6. WinRtGuard        -> RoUninitialize()
     // 7. RecordingFlagGuard -> resets shared.is_recording = false
     let _recording_flag_guard = RecordingFlagGuard::new(Arc::clone(&shared.is_recording));
-    let _com_guard = ComGuard::new();
+    let _winrt_guard = WinRtGuard::new();
 
     let result = (|| -> Result<(), String> {
         let _mf_guard = MediaFoundationGuard::new()?;
         let staging_guard = StagingFileGuard::new(PathBuf::from(&output_path));
 
         let target_hwnd = HWND(target_hwnd_raw);
-        let (width, height) = determine_capture_size(target_hwnd);
-        let (sink_writer, video_stream, audio_stream) =
-            create_sink_writer(staging_guard.staging_path(), width, height, fps)
-                .map_err(|e| format!("Failed to create MP4 writer: {e}"))?;
+
+        // Initialize Windows Graphics Capture + D3D11 BEFORE SinkWriter and audio threads
+        // so setup failures never spawn or leak background threads.
+        let mut wgc = unsafe { WgcCapturer::new(target_hwnd)? };
+        let (width, height) = wgc.dimensions();
+
+        let writer_bundle = create_sink_writer(
+            staging_guard.staging_path(),
+            wgc.device(),
+            width,
+            height,
+            fps,
+        )
+        .map_err(|e| format!("Failed to create MP4 writer: {e}"))?;
+        let SinkWriterBundle {
+            sink_writer,
+            video_stream,
+            audio_stream,
+            dxgi_manager,
+        } = writer_bundle;
 
         unsafe {
-            // Allocate all GDI resources BEFORE spawning audio capture threads so
-            // allocation failures never spawn or leak background threads.
-            let gdi_surface = GdiCaptureSurface::new(width, height)?;
+            // Wait briefly for the first GPU frame so frame #0 is never blank.
+            wgc.wait_for_initial_frame(WGC_INITIAL_FRAME_WAIT_MS);
 
-            // Startup readiness achieved: Media Foundation, SinkWriter, and DIBSection all succeeded.
+            // Startup readiness achieved: Media Foundation, D3D11/WGC, and SinkWriter succeeded.
             if let Some(tx) = ready_tx.take() {
                 let _ = tx.send(Ok(()));
             }
@@ -983,13 +1557,12 @@ fn run_recording_session(
             let mut audio_scheduler = AudioFrameScheduler::new(RECORDER_SAMPLE_RATE, fps);
             let initial_audio_frames = (RECORDER_SAMPLE_RATE / fps).max(1) as usize;
             let max_audio_frames_per_tick = RECORDER_SAMPLE_RATE as usize;
-            let frame_byte_len = (width as usize) * (height as usize) * 4;
 
             let mut clock = RecordingClock::new(fps);
             let mut sys_buf = Vec::with_capacity(initial_audio_frames * 2);
             let mut mic_buf = Vec::with_capacity(initial_audio_frames);
             let mut mixed_buf = Vec::with_capacity(initial_audio_frames * 2);
-            let mut has_previous_window_frame = false;
+            let mut cpu_staging_tex: Option<ID3D11Texture2D> = None;
 
             let session_start = Instant::now();
             let mut next_tick = session_start;
@@ -997,7 +1570,10 @@ fn run_recording_session(
             while !shared.stop_requested.load(Ordering::Acquire) {
                 let now = Instant::now();
                 if now < next_tick {
-                    thread::sleep(next_tick - now);
+                    sleep_interruptible(&shared, next_tick - now);
+                    if shared.stop_requested.load(Ordering::Acquire) {
+                        break;
+                    }
                 }
                 let tick_now = Instant::now();
                 next_tick += frame_interval;
@@ -1012,102 +1588,51 @@ fn run_recording_session(
                     continue;
                 }
 
-                // Capture frame (target window or primary screen)
-                let is_window_mode = target_hwnd.0 != 0;
-                let mut origin_x = 0i32;
-                let mut origin_y = 0i32;
-                let mut window_captured = false;
-
-                if is_window_mode && IsWindow(target_hwnd).as_bool() {
-                    let mut rc = RECT::default();
-                    if GetWindowRect(target_hwnd, &mut rc).as_bool() {
-                        origin_x = rc.left;
-                        origin_y = rc.top;
-                        if PrintWindow(
-                            target_hwnd,
-                            gdi_surface.mem_dc,
-                            PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT_FLAG),
-                        )
-                        .as_bool()
-                        {
-                            window_captured = true;
-                        } else {
-                            window_captured = BitBlt(
-                                gdi_surface.mem_dc,
-                                0,
-                                0,
-                                width as i32,
-                                height as i32,
-                                gdi_surface.screen_dc,
-                                rc.left,
-                                rc.top,
-                                SRCCOPY | CAPTUREBLT,
-                            )
-                            .as_bool();
-                        }
-                    }
-                }
-
-                match select_capture_action(
-                    is_window_mode,
-                    window_captured,
-                    has_previous_window_frame,
-                ) {
-                    WindowCaptureAction::CapturePrimaryDesktop => {
-                        let _ = BitBlt(
-                            gdi_surface.mem_dc,
-                            0,
-                            0,
-                            width as i32,
-                            height as i32,
-                            gdi_surface.screen_dc,
-                            0,
-                            0,
-                            SRCCOPY | CAPTUREBLT,
-                        );
-                        draw_cursor_on_dc(HDC(gdi_surface.mem_dc.0), 0, 0);
-                    }
-                    WindowCaptureAction::UseCapturedWindowFrame => {
-                        has_previous_window_frame = true;
-                        draw_cursor_on_dc(HDC(gdi_surface.mem_dc.0), origin_x, origin_y);
-                    }
-                    WindowCaptureAction::ReusePreviousFrame => {
-                        // Reuse the last captured target window frame in mem_dc without
-                        // falling back to desktop or drawing a cursor overlay.
-                    }
-                    WindowCaptureAction::EmitBlankBlackFrame => {
-                        if !gdi_surface.bits_ptr.is_null() {
-                            std::ptr::write_bytes(
-                                gdi_surface.bits_ptr as *mut u8,
-                                0,
-                                frame_byte_len,
-                            );
-                        }
+                // Poll latest WGC GPU frame; recover cleanly on DXGI_ERROR_DEVICE_REMOVED.
+                if let Err(err) = wgc.poll_and_copy_latest_frame() {
+                    if is_device_removed_error(&err) {
+                        set_last_warning("Graphics device reset detected; recovering capture...");
+                        cpu_staging_tex = None;
+                        let mgr_ref = dxgi_manager.as_ref().map(|(m, t)| (m, *t));
+                        wgc.recover_device(mgr_ref)?;
+                        wgc.wait_for_initial_frame(WGC_INITIAL_FRAME_WAIT_MS);
+                        let _ = wgc.poll_and_copy_latest_frame();
                     }
                 }
 
                 let (video_pts, frame_dur_100ns, active_elapsed_ms) =
                     clock.advance_video_frame(tick_now.saturating_duration_since(session_start));
 
-                let Some(pixel_byte_len) = (width as usize)
-                    .checked_mul(height as usize)
-                    .and_then(|n| n.checked_mul(4))
-                else {
-                    return Err("Capture frame byte size overflow.".to_string());
+                let encode_res = if dxgi_manager.is_some() {
+                    write_video_frame_dxgi(
+                        &sink_writer,
+                        video_stream,
+                        wgc.current_texture(),
+                        video_pts,
+                        frame_dur_100ns,
+                    )
+                } else {
+                    write_video_frame_cpu_fallback(
+                        &sink_writer,
+                        video_stream,
+                        &wgc,
+                        &mut cpu_staging_tex,
+                        video_pts,
+                        frame_dur_100ns,
+                    )
                 };
-                let pixel_bytes = slice_from_raw_parts_checked(
-                    gdi_surface.bits_ptr as *const u8,
-                    pixel_byte_len,
-                )
-                .map_err(|e| format!("Invalid capture bitmap buffer: {e}"))?;
-                write_video_frame(
-                    &sink_writer,
-                    video_stream,
-                    pixel_bytes,
-                    video_pts,
-                    frame_dur_100ns,
-                )
-                .map_err(|e| format!("Video encode error: {e}"))?;
+
+                if let Err(err) = encode_res {
+                    if is_device_removed_error(&err) {
+                        set_last_warning("Graphics device reset during encode; recovering...");
+                        cpu_staging_tex = None;
+                        let mgr_ref = dxgi_manager.as_ref().map(|(m, t)| (m, *t));
+                        wgc.recover_device(mgr_ref)?;
+                        continue;
+                    }
+                    return Err(format!("Video encode error: {err}"));
+                }
+
                 shared
                     .elapsed_ms
                     .store(active_elapsed_ms, Ordering::Release);
@@ -1166,7 +1691,8 @@ fn run_recording_session(
             }
 
             audio_workers.stop_and_join();
-            drop(gdi_surface);
+            drop(cpu_staging_tex);
+            drop(wgc);
         }
 
         unsafe {
@@ -1176,6 +1702,7 @@ fn run_recording_session(
         }
         // Drop the sink writer before renaming so Windows releases the file handle on `.mp4.tmp`.
         drop(sink_writer);
+        drop(dxgi_manager);
         staging_guard.commit()?;
         Ok(())
     })();
@@ -1406,7 +1933,12 @@ pub extern "C" fn islandos_recorder_test_mic(
                         }
                     };
                     if packet_len == 0 {
-                        thread::sleep(Duration::from_millis(5));
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        let wait_ms = u32::try_from(remaining.as_millis()).unwrap_or(100);
+                        if wait_ms == 0 {
+                            break;
+                        }
+                        let _ = WaitForSingleObject(mic.sample_ready_event.handle(), wait_ms);
                         continue;
                     }
 

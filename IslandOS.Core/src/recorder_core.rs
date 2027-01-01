@@ -7,6 +7,51 @@ use std::time::Duration;
 use crate::ffi::lock_or_recover;
 use crate::recorder_dsp::RECORDER_SAMPLE_RATE;
 
+/// RAII wrapper around a Win32 Event kernel object (`CreateEventW` / `CloseHandle`).
+/// Used for zero-polling event-driven WASAPI capture and immediate stop signaling.
+#[cfg(target_os = "windows")]
+pub(crate) struct WinEvent(windows::Win32::Foundation::HANDLE);
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for WinEvent {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for WinEvent {}
+
+#[cfg(target_os = "windows")]
+impl WinEvent {
+    pub(crate) fn new(manual_reset: bool) -> windows::core::Result<Self> {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Threading::CreateEventW;
+        let handle = unsafe { CreateEventW(None, manual_reset, false, PCWSTR::null())? };
+        Ok(Self(handle))
+    }
+
+    pub(crate) fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        self.0
+    }
+
+    pub(crate) fn set(&self) {
+        use windows::Win32::System::Threading::SetEvent;
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WinEvent {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 /// Maximum buffered interleaved stereo samples (~1 second at 48 kHz stereo).
 pub const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2;
 
@@ -53,6 +98,8 @@ impl AudioFrameScheduler {
 /// Shared cross-thread recorder session state and audio sample queues.
 pub struct RecorderShared {
     pub stop_requested: AtomicBool,
+    #[cfg(target_os = "windows")]
+    stop_event: Option<WinEvent>,
     pub is_recording: Arc<AtomicBool>,
     pub is_paused: AtomicBool,
     pub mic_enabled: AtomicBool,
@@ -68,6 +115,8 @@ impl RecorderShared {
     pub fn new(mic_enabled: bool, system_audio_enabled: bool, noise_cancellation_enabled: bool) -> Self {
         Self {
             stop_requested: AtomicBool::new(false),
+            #[cfg(target_os = "windows")]
+            stop_event: WinEvent::new(true).ok(),
             is_recording: Arc::new(AtomicBool::new(true)),
             is_paused: AtomicBool::new(false),
             mic_enabled: AtomicBool::new(mic_enabled),
@@ -78,6 +127,20 @@ impl RecorderShared {
             sys_audio_queue: Mutex::new(VecDeque::new()),
             mic_audio_queue: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// Signals stop_requested and wakes any Windows threads waiting on `stop_event`.
+    pub fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::Release);
+        #[cfg(target_os = "windows")]
+        if let Some(ref ev) = self.stop_event {
+            ev.set();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn stop_event_handle(&self) -> Option<windows::Win32::Foundation::HANDLE> {
+        self.stop_event.as_ref().map(|ev| ev.handle())
     }
 }
 
@@ -93,9 +156,9 @@ impl AudioWorkersGuard {
         Self { shared, workers }
     }
 
-    /// Signals `stop_requested` and joins all owned worker handles.
+    /// Signals `stop_requested` (and `stop_event` on Windows) and joins all owned worker handles.
     pub fn stop_and_join(&mut self) {
-        self.shared.stop_requested.store(true, Ordering::Release);
+        self.shared.request_stop();
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
@@ -201,7 +264,7 @@ impl RecorderManager {
         }
 
         if let Some(mut stale) = guard.take() {
-            stale.shared.stop_requested.store(true, Ordering::Release);
+            stale.shared.request_stop();
             if let Some(handle) = stale.worker.take() {
                 let _ = handle.join();
             }
@@ -224,19 +287,19 @@ impl RecorderManager {
                 Ok(())
             }
             Ok(Err(err)) => {
-                shared.stop_requested.store(true, Ordering::Release);
+                shared.request_stop();
                 let _ = worker.join();
                 self.set_last_error(err.clone());
                 Err(StartError::WorkerFailed(err))
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                shared.stop_requested.store(true, Ordering::Release);
+                shared.request_stop();
                 let _ = worker.join();
                 self.set_last_error("Recorder startup timed out.");
                 Err(StartError::Timeout)
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                shared.stop_requested.store(true, Ordering::Release);
+                shared.request_stop();
                 let _ = worker.join();
                 if self.last_error().is_empty() {
                     self.set_last_error("Recorder worker exited unexpectedly during startup.");
@@ -254,7 +317,7 @@ impl RecorderManager {
         };
 
         if let Some(mut rec) = active {
-            rec.shared.stop_requested.store(true, Ordering::Release);
+            rec.shared.request_stop();
             if let Some(handle) = rec.worker.take() {
                 let _ = handle.join();
             }
@@ -588,5 +651,13 @@ mod tests {
 
         reset_live_mic_level();
         assert_eq!(get_live_mic_level(), 0.0);
+    }
+
+    #[test]
+    fn request_stop_sets_stop_requested_flag() {
+        let shared = RecorderShared::new(true, true, false);
+        assert!(!shared.stop_requested.load(Ordering::Acquire));
+        shared.request_stop();
+        assert!(shared.stop_requested.load(Ordering::Acquire));
     }
 }

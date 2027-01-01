@@ -836,20 +836,24 @@ namespace IslandOS.Tests
             Assert.Contains("if (ok && !string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))", mainWindowCs);
             Assert.DoesNotContain("Saved with warning:", mainWindowCs);
 
-            // Rust core uses explicit MPEG-4 container attributes, atomic staging, and RAII guards with GDI allocated before audio threads
+            // Rust core uses explicit MPEG-4 container attributes, atomic staging, and RAII guards with WGC allocated before audio threads
             Assert.Contains("MF_TRANSCODE_CONTAINERTYPE", recorderRs);
             Assert.Contains("MFTranscodeContainerType_MPEG4", recorderRs);
+            Assert.Contains("MF_SINK_WRITER_D3D_MANAGER", recorderRs);
+            Assert.Contains("MFCreateDXGISurfaceBuffer", recorderRs);
+            Assert.Contains("AUDCLNT_STREAMFLAGS_EVENTCALLBACK", recorderRs);
+            Assert.Contains("WaitForMultipleObjects", recorderRs);
             Assert.Contains("RecordingFlagGuard::new(", recorderRs);
-            Assert.Contains("ComGuard::new()", recorderRs);
+            Assert.Contains("WinRtGuard::new()", recorderRs);
             Assert.Contains("MediaFoundationGuard::new()", recorderRs);
             Assert.Contains("StagingFileGuard::new(", recorderRs);
-            Assert.Contains("GdiCaptureSurface::new(", recorderRs);
+            Assert.Contains("WgcCapturer::new(", recorderRs);
             Assert.Contains("AudioWorkersGuard::new(", recorderRs);
             Assert.Contains("staging_guard.commit()?", recorderRs);
 
-            int gdiIdx = recorderRs.IndexOf("let gdi_surface = GdiCaptureSurface::new(", StringComparison.Ordinal);
+            int wgcIdx = recorderRs.IndexOf("let mut wgc = unsafe { WgcCapturer::new(", StringComparison.Ordinal);
             int audioIdx = recorderRs.IndexOf("AudioWorkersGuard::new(", StringComparison.Ordinal);
-            Assert.True(gdiIdx > 0 && audioIdx > gdiIdx, "GDI resources must be allocated before spawning audio threads.");
+            Assert.True(wgcIdx > 0 && audioIdx > wgcIdx, "WGC capture resources must be allocated before spawning audio threads.");
 
             int finalizeIdx = recorderRs.IndexOf(".Finalize()", StringComparison.Ordinal);
             int commitIdx = recorderRs.IndexOf("staging_guard.commit()?", StringComparison.Ordinal);
