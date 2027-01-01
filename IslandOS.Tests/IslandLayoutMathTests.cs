@@ -608,11 +608,17 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void ComputeAdaptiveCornerRadius_MatchesPillNotificationExpandedAndTopLineStates()
+        public void ComputeAdaptiveCornerRadius_MatchesCollapsedSquareNotificationExpandedAndTopLineStates()
         {
-            // 42px collapsed pill -> 21px full capsule radius
-            Assert.Equal(21.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
-                isExpanded: false, isNotificationShowing: false, isCollapsedTopLineActive: false, targetHeightDip: 42));
+            // 42px collapsed shell -> crisp 8px corner radius (NOT a 21px capsule pill)
+            double collapsedRadius = IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: false, isNotificationShowing: false, isCollapsedTopLineActive: false, targetHeightDip: 42);
+            Assert.Equal(8.0, collapsedRadius);
+            Assert.True(collapsedRadius < 42.0 / 2.0, "Collapsed state must use crisp 8px corners, not a full-capsule pill.");
+
+            // Hover-swelled collapsed height (e.g. 44px) stays crisp 8px, never expanding into a pill
+            Assert.Equal(8.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: false, isNotificationShowing: false, isCollapsedTopLineActive: false, targetHeightDip: 44));
 
             // Notification banner -> 14px
             Assert.Equal(14.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
@@ -625,6 +631,43 @@ namespace IslandOS.Tests
             // TopEdgeLine -> 4px
             Assert.Equal(4.0, IslandLayoutMath.ComputeAdaptiveCornerRadius(
                 isExpanded: false, isNotificationShowing: false, isCollapsedTopLineActive: true, targetHeightDip: 9));
+        }
+
+        [Fact]
+        public void CollapsedShape_EnforcesOriginalSquareCorneredGeometryAndAspectRatioNotPill()
+        {
+            // Original pre-PR#79 collapsed geometry: 138x42 initial / 142x42 runtime idle with 8px corner radius
+            Assert.Equal(138.0, IslandLayoutMath.CollapsedInitialWidthDip);
+            Assert.Equal(42.0, IslandLayoutMath.CollapsedDefaultHeightDip);
+            Assert.Equal(142.0, IslandLayoutMath.MinCollapsedDefaultWidthDip);
+            Assert.Equal(8.0, IslandLayoutMath.CollapsedPillCornerRadiusDip);
+            Assert.Equal(8.0, IslandLayoutMath.DefaultPillCornerRadiusDip);
+
+            double defaultWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(CollapsedStatusBadgesState.None);
+            double defaultHeight = IslandLayoutMath.CollapsedDefaultHeightDip;
+            double radius = IslandLayoutMath.ComputeAdaptiveCornerRadius(
+                isExpanded: false,
+                isNotificationShowing: false,
+                isCollapsedTopLineActive: false,
+                targetHeightDip: defaultHeight);
+
+            Assert.Equal(142.0, defaultWidth);
+            Assert.Equal(42.0, defaultHeight);
+            Assert.Equal(8.0, radius);
+
+            // Enforce exact original aspect ratio (142:42 runtime idle, 138:42 initial shell)
+            Assert.Equal(142.0 / 42.0, defaultWidth / defaultHeight, precision: 6);
+            Assert.Equal(138.0 / 42.0, IslandLayoutMath.CollapsedInitialWidthDip / defaultHeight, precision: 6);
+
+            // Corner radius must remain strictly below half-height so the collapsed shape cannot regress into a pill
+            double capsulePillRadius = defaultHeight / 2.0;
+            Assert.True(radius < capsulePillRadius, $"Expected collapsed corner radius ({radius}) to be less than pill radius ({capsulePillRadius}).");
+
+            var clip = IslandLayoutMath.ComputePillClipBounds(defaultWidth, defaultHeight, radius);
+            Assert.Equal(142f, clip.WidthDip, precision: 3);
+            Assert.Equal(42f, clip.HeightDip, precision: 3);
+            Assert.Equal(8f, clip.CornerRadiusDip, precision: 3);
+            Assert.True(clip.CornerRadiusDip < clip.HeightDip / 2f);
         }
 
         [Fact]

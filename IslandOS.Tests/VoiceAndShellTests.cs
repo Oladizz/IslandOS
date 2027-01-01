@@ -387,7 +387,7 @@ namespace IslandOS.Tests
         {
             XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
-            // Collapsed capsule pill (21px radius), separated shadow host + clip container, obsidian gradient + 1px rim
+            // Collapsed square-cornered shell (8px radius, 138x42 original aspect ratio — NOT a 21px capsule pill)
             XElement rootLayout = RepoTestHelper.RequireByXName(doc, "RootLayout", "Grid");
             RepoTestHelper.AssertAttributeEquals(rootLayout, "Background", "Transparent");
 
@@ -400,24 +400,28 @@ namespace IslandOS.Tests
             RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "0");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderBrush", "Transparent");
-            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "21");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "8");
             Assert.Contains(rootBorder.Elements(), e => e.Name.LocalName == "Border.Background");
             Assert.DoesNotContain(rootBorder.Elements(), e => e.Name.LocalName == "Border.BorderBrush");
 
             XElement rootGrid = RepoTestHelper.RequireByXName(doc, "RootGrid", "Grid");
-            RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "21");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "Width", "138");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "Height", "42");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "8");
             RepoTestHelper.AssertAttributeEquals(rootGrid, "HorizontalAlignment", "Center");
             RepoTestHelper.AssertAttributeEquals(rootGrid, "VerticalAlignment", "Top");
 
-            // GPU pill clip math matches the 21px full capsule collapsed pill geometry
-            Assert.Equal(21, IslandLayoutMath.CollapsedPillCornerRadiusDip);
+            // GPU clip math matches the crisp 8px collapsed square-cornered geometry (strictly < half-height, not a pill)
+            Assert.Equal(8, IslandLayoutMath.CollapsedPillCornerRadiusDip);
+            Assert.True(IslandLayoutMath.CollapsedPillCornerRadiusDip < IslandLayoutMath.CollapsedDefaultHeightDip / 2.0);
             Assert.Equal(14, IslandLayoutMath.NotificationCornerRadiusDip);
             Assert.Equal(16, IslandLayoutMath.ExpandedCardCornerRadiusDip);
             Assert.Equal(4, IslandLayoutMath.TopEdgeLineCornerRadiusDip);
             var clip = IslandLayoutMath.ComputePillClipBounds(138, 42, IslandLayoutMath.CollapsedPillCornerRadiusDip);
             Assert.Equal(138f, clip.WidthDip);
             Assert.Equal(42f, clip.HeightDip);
-            Assert.Equal(21f, clip.CornerRadiusDip);
+            Assert.Equal(8f, clip.CornerRadiusDip);
+            Assert.Equal(138f / 42f, clip.WidthDip / clip.HeightDip, precision: 5);
 
             // More modules opens on hover
             XElement moreTabsBtn = RepoTestHelper.RequireByXName(doc, "MoreTabsButton");

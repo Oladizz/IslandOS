@@ -53,7 +53,7 @@
                     Height="42"
                     BorderBrush="Transparent"
                     BorderThickness="0"
-                    CornerRadius="21"
+                    CornerRadius="8"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Top"
                     IsHitTestVisible="False">
@@ -69,7 +69,7 @@
                 </Border.RenderTransform>
             </Border>
 
-            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="21" HorizontalAlignment="Center" VerticalAlignment="Top">
+            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="8" HorizontalAlignment="Center" VerticalAlignment="Top">
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, keyboard, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
