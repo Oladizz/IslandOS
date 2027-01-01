@@ -485,52 +485,59 @@ namespace IslandOS.UI
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            // Fast-path rejection before allocating or calling any Win32 APIs.
-            if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || hwnd == IntPtr.Zero)
+            try
             {
-                return;
-            }
+                // Fast-path rejection before allocating or calling any Win32 APIs.
+                if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || hwnd == IntPtr.Zero)
+                {
+                    return;
+                }
 
-            if (eventType == EVENT_SYSTEM_FOREGROUND)
-            {
+                if (eventType == EVENT_SYSTEM_FOREGROUND)
+                {
+                    lock (_sync)
+                    {
+                        if (_disposed || !_isRunning)
+                        {
+                            return;
+                        }
+                    }
+
+                    TrackWindowIfEligible(hwnd);
+                    return;
+                }
+
+                if (eventType != EVENT_OBJECT_HIDE && eventType != EVENT_OBJECT_DESTROY)
+                {
+                    return;
+                }
+
+                TrackedWindowEntry tracked;
                 lock (_sync)
                 {
-                    if (_disposed || !_isRunning)
+                    if (_disposed || !_isRunning || !_trackedWindows.TryGetValue(hwnd, out tracked))
                     {
                         return;
                     }
                 }
 
-                TrackWindowIfEligible(hwnd);
-                return;
-            }
-
-            if (eventType != EVENT_OBJECT_HIDE && eventType != EVENT_OBJECT_DESTROY)
-            {
-                return;
-            }
-
-            TrackedWindowEntry tracked;
-            lock (_sync)
-            {
-                if (_disposed || !_isRunning || !_trackedWindows.TryGetValue(hwnd, out tracked))
+                // Ignore windows cloaked by virtual-desktop switches or shell transitions.
+                if (eventType == EVENT_OBJECT_HIDE && _platform.IsWindowCloaked(hwnd))
                 {
                     return;
                 }
-            }
 
-            // Ignore windows cloaked by virtual-desktop switches or shell transitions.
-            if (eventType == EVENT_OBJECT_HIDE && _platform.IsWindowCloaked(hwnd))
+                lock (_sync)
+                {
+                    _trackedWindows.Remove(hwnd);
+                }
+
+                ScheduleGracePeriodVerification(tracked);
+            }
+            catch (Exception ex)
             {
-                return;
+                UiExceptionGuard.LogException("BackgroundTrayTransitionMonitor.OnWinEvent failed", ex);
             }
-
-            lock (_sync)
-            {
-                _trackedWindows.Remove(hwnd);
-            }
-
-            ScheduleGracePeriodVerification(tracked);
         }
 
         private void TrackWindowIfEligible(IntPtr hwnd)

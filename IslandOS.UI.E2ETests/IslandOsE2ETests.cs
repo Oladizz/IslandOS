@@ -86,6 +86,16 @@ namespace IslandOS.UI.E2ETests
                 // Pause briefly so the initial collapsed state is clearly visible in the recording
                 Thread.Sleep(500);
 
+                // Exercise hover-enter idle peek and hover-exit in default click-to-expand mode (no click)
+                _output.WriteLine("Hovering collapsed pill to verify idle peek enter/exit...");
+                Point collapsedCenter = HumanInputHelper.GetClickableCenter(collapsedExpandBtn);
+                HumanInputHelper.SmoothMoveTo(collapsedCenter, totalDurationMs: 140);
+                Thread.Sleep(450);
+                HumanInputHelper.AssertProcessResponsive(process, "collapsed hover peek enter");
+                HumanInputHelper.SmoothMoveTo(new Point(100, 320), totalDurationMs: 140);
+                Thread.Sleep(350);
+                HumanInputHelper.AssertProcessResponsive(process, "collapsed hover peek exit");
+
                 _output.WriteLine("Expanding IslandOS via real mouse click...");
                 HumanInputHelper.HumanClick(collapsedExpandBtn, settleAfterMs: 650);
                 HumanInputHelper.AssertProcessResponsive(process, "expand island");
@@ -379,7 +389,125 @@ namespace IslandOS.UI.E2ETests
                 Assert.True(HumanInputHelper.IsVisibleOnScreen(closeButton),
                     "CloseButton should be visible after re-expanding.");
 
+                // -----------------------------------------------------------------
+                // 5b. Full Hover Mode E2E Journey (no clicks to expand/switch/collapse)
+                // -----------------------------------------------------------------
+                _output.WriteLine("Step 5b: Entering Hover Mode E2E Journey...");
+                settingsButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "SettingsButton");
+                HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
+
+                SetSettingsToggle(automation, mainWindow, app.ProcessId, "Click to Expand", desiredOn: false);
+                SetSettingsToggle(automation, mainWindow, app.ProcessId, "Hover to Switch Tabs", desiredOn: true);
+
+                // Collapse via CloseButton and move cursor well away so spring settles cleanly
+                closeButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "CloseButton");
+                HumanInputHelper.HumanClick(closeButton, settleAfterMs: 450);
+                HumanInputHelper.SmoothMoveTo(new Point(100, 420), totalDurationMs: 120);
+                bool hoverModeCollapsed = HumanInputHelper.WaitUntil(() =>
+                    HumanInputHelper.FindByAutomationId(automation, mainWindow, app.ProcessId, "CollapsedExpandButton", requireVisible: true) != null &&
+                    HumanInputHelper.FindByAutomationId(automation, mainWindow, app.ProcessId, "CloseButton", requireVisible: true) == null,
+                    TimeSpan.FromSeconds(8));
+                Assert.True(hoverModeCollapsed, "Expected IslandOS to collapse before hover-mode tests.");
+                Thread.Sleep(450);
+
+                // 5b.1 Hover-to-Expand (Floating Pill, NO CLICK)
+                _output.WriteLine("Step 5b.1: Hover-to-expand (Floating Pill)...");
+                HoverToExpand(automation, mainWindow, app.ProcessId, process, "Floating Pill", requireVisibleCollapsed: true);
+
+                // 5b.2 Hover-to-Switch-Tabs (NO CLICK, with ToolTip dwell)
+                _output.WriteLine("Step 5b.2: Hover-to-switch-tabs with ToolTip dwell...");
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "SystemTab", "SysCpuText", dwellMs: 500);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "DataGuardTab", "DataGuardMasterToggle", dwellMs: 500);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "VoiceTab", "VoiceDictateBtn", dwellMs: 650);
+
+                // 5b.3 MoreTabs Hover-Open & Auto-Close (NO CLICK)
+                _output.WriteLine("Step 5b.3: MoreTabs hover-open and auto-close...");
+                AutomationElement moreTabsBtn = HumanInputHelper.FindByAutomationId(
+                    automation, mainWindow, app.ProcessId, "MoreTabsButton", requireVisible: true);
+                if (moreTabsBtn != null)
+                {
+                    HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(moreTabsBtn), totalDurationMs: 140);
+                    bool flyoutOpened = HumanInputHelper.WaitUntil(
+                        () => HumanInputHelper.FindByAutomationId(automation, mainWindow, app.ProcessId, "MoreTabCalendarItem", requireVisible: true) != null,
+                        TimeSpan.FromSeconds(5));
+                    Assert.True(flyoutOpened, "Expected MoreTabsFlyout to open on hover.");
+                    HumanInputHelper.AssertProcessResponsive(process, "MoreTabs hover open");
+
+                    commandBox = HumanInputHelper.WaitForAutomationId(
+                        automation, mainWindow, app.ProcessId, "VoiceAssistantCommandBox", TimeSpan.FromSeconds(5));
+                    HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(commandBox), totalDurationMs: 140);
+                    bool flyoutClosed = HumanInputHelper.WaitUntil(
+                        () => HumanInputHelper.FindByAutomationId(automation, mainWindow, app.ProcessId, "MoreTabCalendarItem", requireVisible: true) == null,
+                        TimeSpan.FromSeconds(5));
+                    Assert.True(flyoutClosed, "Expected MoreTabsFlyout to auto-close when cursor moved away.");
+                    HumanInputHelper.AssertProcessResponsive(process, "MoreTabs hover auto-close");
+                }
+                else
+                {
+                    _output.WriteLine("MoreTabsButton is unfolded; skipping hover-flyout sub-step.");
+                }
+
+                // 5b.4 Hover Auto-Collapse (after hovering a tab long enough for its ToolTip to appear)
+                _output.WriteLine("Step 5b.4: Hover auto-collapse after tab ToolTip hover...");
+                AutomationElement spotifyTab = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "SpotifyTab", TimeSpan.FromSeconds(5));
+                HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(spotifyTab), totalDurationMs: 140);
+                Thread.Sleep(550);
+                HumanInputHelper.AssertProcessResponsive(process, "SpotifyTab hover with ToolTip");
+
+                MoveAwayAndAssertCollapsed(automation, mainWindow, app.ProcessId, process, "Floating Pill hover auto-collapse");
+
+                // 5b.5 Hover-to-Expand & Auto-Collapse in Notch (TopBezelNotch) style
+                _output.WriteLine("Step 5b.5: Hover-to-expand & auto-collapse (Notch style)...");
+                HoverToExpand(automation, mainWindow, app.ProcessId, process, "Floating Pill -> Notch setup", requireVisibleCollapsed: true);
+                settingsButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "SettingsButton");
+                HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
+                notchBtn = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "ShellStyleNotchBtn");
+                HumanInputHelper.HumanClick(notchBtn, settleAfterMs: 350);
+                closeButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "CloseButton");
+                HumanInputHelper.HumanClick(closeButton, settleAfterMs: 450);
+                MoveAwayAndAssertCollapsed(automation, mainWindow, app.ProcessId, process, "Notch initial collapse");
+
+                HoverToExpand(automation, mainWindow, app.ProcessId, process, "Notch style", requireVisibleCollapsed: true);
+                MoveAwayAndAssertCollapsed(automation, mainWindow, app.ProcessId, process, "Notch hover auto-collapse");
+
+                // 5b.6 Hover-to-Expand & Auto-Collapse in Top Line (TopEdgeLine) style
+                _output.WriteLine("Step 5b.6: Hover-to-expand & auto-collapse (Top Line style)...");
+                HoverToExpand(automation, mainWindow, app.ProcessId, process, "Notch -> Top Line setup", requireVisibleCollapsed: true);
+                settingsButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "SettingsButton");
+                HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
+                AutomationElement lineBtn = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "ShellStyleLineBtn");
+                HumanInputHelper.HumanClick(lineBtn, settleAfterMs: 350);
+                closeButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "CloseButton");
+                HumanInputHelper.HumanClick(closeButton, settleAfterMs: 450);
+                MoveAwayAndAssertCollapsed(automation, mainWindow, app.ProcessId, process, "Top Line initial collapse", requireVisibleCollapsed: false);
+
+                HoverToExpand(automation, mainWindow, app.ProcessId, process, "Top Line style", requireVisibleCollapsed: false);
+                MoveAwayAndAssertCollapsed(automation, mainWindow, app.ProcessId, process, "Top Line hover auto-collapse", requireVisibleCollapsed: false);
+
+                // 5b.7 Restore default settings (Pill style, Hover Switch OFF, Click to Expand ON)
+                _output.WriteLine("Step 5b.7: Restoring default settings...");
+                HoverToExpand(automation, mainWindow, app.ProcessId, process, "Top Line -> restore setup", requireVisibleCollapsed: false);
+                settingsButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "SettingsButton");
+                HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
+                pillBtn = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "ShellStylePillBtn");
+                HumanInputHelper.HumanClick(pillBtn, settleAfterMs: 350);
+                SetSettingsToggle(automation, mainWindow, app.ProcessId, "Hover to Switch Tabs", desiredOn: false);
+                SetSettingsToggle(automation, mainWindow, app.ProcessId, "Click to Expand", desiredOn: true);
+
                 // Final clean collapse
+                closeButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "CloseButton");
                 HumanInputHelper.HumanClick(closeButton, settleAfterMs: 500);
                 HumanInputHelper.AssertProcessResponsive(process, "final collapse");
                 _output.WriteLine("All UIA E2E interactions completed cleanly!");
@@ -582,6 +710,113 @@ namespace IslandOS.UI.E2ETests
 
             Assert.True(labelVisible,
                 $"Expected active tab label '{expectedLabel}' to be visible for panel '{panelId}'.");
+        }
+
+        private void SetSettingsToggle(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            string toggleName,
+            bool desiredOn)
+        {
+            AutomationElement toggle = HumanInputHelper.WaitForName(
+                automation, mainWindow, processId, toggleName, ControlType.Button, TimeSpan.FromSeconds(5), requireVisible: false);
+            HumanInputHelper.EnsureElementInView(toggle);
+            Thread.Sleep(150);
+
+            ToggleState targetState = desiredOn ? ToggleState.On : ToggleState.Off;
+            Assert.True(toggle.Patterns.Toggle.IsSupported,
+                $"Expected Settings toggle '{toggleName}' to support TogglePattern.");
+
+            if (toggle.Patterns.Toggle.Pattern.ToggleState.Value != targetState)
+            {
+                HumanInputHelper.HumanClick(toggle, settleAfterMs: 300);
+                bool toggled = HumanInputHelper.WaitUntil(
+                    () => toggle.Patterns.Toggle.Pattern.ToggleState.Value == targetState,
+                    TimeSpan.FromSeconds(2));
+                if (!toggled && HumanInputHelper.TryActivateElementViaUia(toggle))
+                {
+                    toggled = HumanInputHelper.WaitUntil(
+                        () => toggle.Patterns.Toggle.Pattern.ToggleState.Value == targetState,
+                        TimeSpan.FromSeconds(2));
+                }
+
+                Assert.True(toggled,
+                    $"Expected Settings toggle '{toggleName}' to become {targetState}, actual: {toggle.Patterns.Toggle.Pattern.ToggleState.Value}.");
+            }
+        }
+
+        private void HoverToExpand(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            Process process,
+            string label,
+            bool requireVisibleCollapsed)
+        {
+            AutomationElement collapsedBtn = HumanInputHelper.WaitForAutomationId(
+                automation, mainWindow, processId, "CollapsedExpandButton", TimeSpan.FromSeconds(8), requireVisible: requireVisibleCollapsed);
+
+            Point hoverTarget;
+            if (requireVisibleCollapsed)
+            {
+                hoverTarget = HumanInputHelper.GetClickableCenter(collapsedBtn);
+            }
+            else
+            {
+                Rectangle rect = collapsedBtn.BoundingRectangle;
+                hoverTarget = rect.Width > 0 && rect.Height > 0
+                    ? new Point(rect.Left + rect.Width / 2, rect.Top + Math.Max(2, rect.Height / 2))
+                    : HumanInputHelper.GetClickableCenter(collapsedBtn);
+            }
+
+            _output.WriteLine($"Hovering CollapsedExpandButton ({label}) at {hoverTarget}...");
+            HumanInputHelper.SmoothMoveTo(hoverTarget, totalDurationMs: 140);
+
+            bool expanded = HumanInputHelper.WaitUntil(
+                () => HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, "CloseButton", requireVisible: true) != null,
+                TimeSpan.FromSeconds(5));
+            Assert.True(expanded, $"Expected IslandOS to expand on hover ({label}) at {hoverTarget}.");
+            HumanInputHelper.AssertProcessResponsive(process, $"hover expand ({label})");
+        }
+
+        private void HoverTabAndVerify(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            Process process,
+            string tabId,
+            string probeControlId,
+            int dwellMs)
+        {
+            AutomationElement tab = HumanInputHelper.WaitForAutomationId(
+                automation, mainWindow, processId, tabId, TimeSpan.FromSeconds(5));
+            HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(tab), totalDurationMs: 130);
+            Thread.Sleep(dwellMs);
+
+            AutomationElement probe = HumanInputHelper.WaitForAutomationId(
+                automation, mainWindow, processId, probeControlId, TimeSpan.FromSeconds(5));
+            Assert.True(HumanInputHelper.IsVisibleOnScreen(probe),
+                $"Expected probe control '{probeControlId}' to become visible after hovering '{tabId}'.");
+            HumanInputHelper.AssertProcessResponsive(process, $"hover switch to {tabId}");
+        }
+
+        private void MoveAwayAndAssertCollapsed(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            Process process,
+            string label,
+            bool requireVisibleCollapsed = true)
+        {
+            HumanInputHelper.SmoothMoveTo(new Point(100, 420), totalDurationMs: 140);
+            bool collapsed = HumanInputHelper.WaitUntil(() =>
+                HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, "CloseButton", requireVisible: true) == null &&
+                HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, "CollapsedExpandButton", requireVisible: requireVisibleCollapsed) != null,
+                TimeSpan.FromSeconds(6));
+            Assert.True(collapsed, $"Expected IslandOS to auto-collapse after cursor left ({label}).");
+            HumanInputHelper.AssertProcessResponsive(process, label);
+            Thread.Sleep(450);
         }
 
         private static Window WaitForMainWindow(Application app, UIA3Automation automation, TimeSpan timeout)

@@ -320,5 +320,104 @@ namespace IslandOS.UI.Tests
             Assert.Contains("private bool _expandOnClick = true;", source);
             Assert.Contains("bool deferGridShrink = !forceCollapsedSync && ExpandedContent.Visibility == Visibility.Visible;", source);
         }
+
+        private static string ExtractMethodBody(string source, string signature)
+        {
+            int start = source.IndexOf(signature, StringComparison.Ordinal);
+            Assert.True(start >= 0, $"Method signature not found: {signature}");
+
+            int braceStart = source.IndexOf('{', start);
+            Assert.True(braceStart >= 0, $"Opening brace not found for: {signature}");
+
+            int depth = 0;
+            for (int i = braceStart; i < source.Length; i++)
+            {
+                if (source[i] == '{')
+                {
+                    depth++;
+                }
+                else if (source[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return source.Substring(braceStart, i - braceStart + 1);
+                    }
+                }
+            }
+
+            throw new InvalidOperationException($"Closing brace not found for: {signature}");
+        }
+
+        [Fact]
+        public void Popups_FilterPassiveToolTipsAndResumeHoverCollapseOnClose()
+        {
+            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
+            string source = File.ReadAllText(csPath);
+
+            string isInteractivePopup = ExtractMethodBody(source, "private static bool IsInteractivePopup(");
+            Assert.Contains("popup.Child is ToolTip", isInteractivePopup);
+
+            string hasOpenPopups = ExtractMethodBody(source, "private bool HasOpenPopups()");
+            Assert.Contains("IsInteractivePopup(popups[i])", hasOpenPopups);
+
+            string moreTabsHitTest = ExtractMethodBody(source, "private bool IsCursorOverMoreTabsOrFlyout(");
+            Assert.Contains("IsInteractivePopup(popups[i])", moreTabsHitTest);
+
+            string popupClosed = ExtractMethodBody(source, "private void WindowPopup_Closed(");
+            Assert.Contains("ScheduleHoverCollapseIfCursorOutside();", popupClosed);
+
+            string scheduleCollapse = ExtractMethodBody(source, "private void ScheduleHoverCollapseIfCursorOutside()");
+            Assert.Contains("_hoverCollapseDelayTimer.Start();", scheduleCollapse);
+            Assert.Contains("UiExceptionGuard.LogException(\"MainWindow.ScheduleHoverCollapseIfCursorOutside failed\"", scheduleCollapse);
+        }
+
+        [Fact]
+        public void WinEventCallbacksRenderLoopAndHoverHandlers_HaveExceptionBoundariesAndAsyncForegroundCollapse()
+        {
+            string mainWindowPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
+            string mainWindowSource = File.ReadAllText(mainWindowPath);
+
+            string expandedFgHook = ExtractMethodBody(mainWindowSource, "private void OnExpandedForegroundWinEvent(");
+            Assert.Contains("try", expandedFgHook);
+            Assert.Contains("catch (Exception ex)", expandedFgHook);
+            Assert.Contains("DispatcherQueue?.TryEnqueue(", expandedFgHook);
+            Assert.Contains("UiExceptionGuard.LogException(\"MainWindow.OnExpandedForegroundWinEvent failed\"", expandedFgHook);
+
+            string[] mainWindowGuardedMethods =
+            {
+                "private void OnTopMostForegroundWinEvent(",
+                "private void OnTopLineWinEvent(",
+                "private void OnCompositionRendering(",
+                "private void ApplyPillRegionAndVisuals(",
+                "private void AnimateLayer(",
+                "private void Island_PointerEntered(",
+                "private void Island_PointerMoved(",
+                "private void HoverExpandDwellTimer_Tick(",
+                "private void Island_PointerExited(",
+                "private void HoverCollapseDelayTimer_Tick(",
+                "private void HoverTabSwitchTimer_Tick(",
+                "private void MoreTabsHoverOpenTimer_Tick(",
+                "private void MoreTabsHoverCloseTimer_Tick(",
+                "private void DragExpandDwellTimer_Tick("
+            };
+
+            foreach (string signature in mainWindowGuardedMethods)
+            {
+                string body = ExtractMethodBody(mainWindowSource, signature);
+                Assert.True(body.Contains("try", StringComparison.Ordinal) && body.Contains("catch (Exception ex)", StringComparison.Ordinal),
+                    $"Expected try/catch (Exception ex) boundary in {signature}");
+            }
+
+            string onRendering = ExtractMethodBody(mainWindowSource, "private void OnCompositionRendering(");
+            Assert.Contains("StopSpringAnimation();", onRendering);
+
+            string trayMonitorPath = FindRepoFile("IslandOS.UI", "BackgroundTrayTransitionMonitor.cs");
+            string trayMonitorSource = File.ReadAllText(trayMonitorPath);
+            string trayOnWinEvent = ExtractMethodBody(trayMonitorSource, "private void OnWinEvent(");
+            Assert.Contains("try", trayOnWinEvent);
+            Assert.Contains("catch (Exception ex)", trayOnWinEvent);
+            Assert.Contains("UiExceptionGuard.LogException(\"BackgroundTrayTransitionMonitor.OnWinEvent failed\"", trayOnWinEvent);
+        }
     }
 }

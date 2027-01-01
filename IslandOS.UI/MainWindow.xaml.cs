@@ -1691,46 +1691,55 @@ namespace IslandOS.UI
             if (currentlyShown == show) return;
             _layerShown[el] = show;
 
-            if (!IsSystemAnimationsEnabled())
+            try
             {
-                if (_layerAnimations.TryGetValue(el, out CachedLayerAnimation existing))
+                if (!IsSystemAnimationsEnabled())
                 {
-                    existing.Storyboard.Stop();
+                    if (_layerAnimations.TryGetValue(el, out CachedLayerAnimation existing))
+                    {
+                        existing.Storyboard.Stop();
+                    }
+                    if (el.RenderTransform is TranslateTransform transform)
+                    {
+                        transform.Y = 0;
+                    }
+                    el.Opacity = show ? 1 : 0;
+                    el.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                    return;
                 }
-                if (el.RenderTransform is TranslateTransform transform)
+
+                if (!_layerAnimations.TryGetValue(el, out CachedLayerAnimation cached))
                 {
-                    transform.Y = 0;
+                    cached = new CachedLayerAnimation(el, _layerShown);
+                    _layerAnimations[el] = cached;
                 }
+
+                double currentOpacity = el.Opacity;
+                cached.Storyboard.Stop();
+
+                var duration = new Duration(TimeSpan.FromMilliseconds(show ? 240 : 160));
+                cached.FadeAnimation.From = show ? 0 : currentOpacity;
+                cached.FadeAnimation.To = show ? 1 : 0;
+                cached.FadeAnimation.Duration = duration;
+
+                cached.SlideAnimation.From = show ? offsetY : 0;
+                cached.SlideAnimation.To = show ? 0 : -offsetY;
+                cached.SlideAnimation.Duration = duration;
+                cached.SlideAnimation.EasingFunction = show ? cached.ShowSlideEase : cached.EaseOut;
+
+                if (show)
+                {
+                    el.Visibility = Visibility.Visible;
+                }
+
+                cached.Storyboard.Begin();
+            }
+            catch (Exception ex)
+            {
+                ReportUiCompositionFailure("MainWindow.AnimateLayer failed", ex);
                 el.Opacity = show ? 1 : 0;
                 el.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                return;
             }
-
-            if (!_layerAnimations.TryGetValue(el, out CachedLayerAnimation cached))
-            {
-                cached = new CachedLayerAnimation(el, _layerShown);
-                _layerAnimations[el] = cached;
-            }
-
-            double currentOpacity = el.Opacity;
-            cached.Storyboard.Stop();
-
-            var duration = new Duration(TimeSpan.FromMilliseconds(show ? 240 : 160));
-            cached.FadeAnimation.From = show ? 0 : currentOpacity;
-            cached.FadeAnimation.To = show ? 1 : 0;
-            cached.FadeAnimation.Duration = duration;
-
-            cached.SlideAnimation.From = show ? offsetY : 0;
-            cached.SlideAnimation.To = show ? 0 : -offsetY;
-            cached.SlideAnimation.Duration = duration;
-            cached.SlideAnimation.EasingFunction = show ? cached.ShowSlideEase : cached.EaseOut;
-
-            if (show)
-            {
-                el.Visibility = Visibility.Visible;
-            }
-
-            cached.Storyboard.Begin();
         }
 
         private bool CanPeekIdleMetrics()
@@ -2952,9 +2961,16 @@ namespace IslandOS.UI
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (_hardwareMonitorsDisposed || _isHidden || _hwnd == IntPtr.Zero || hwnd == _hwnd) return;
-            if (eventType != EVENT_SYSTEM_FOREGROUND) return;
-            DispatcherQueue?.TryEnqueue(EnsureAlwaysOnTop);
+            try
+            {
+                if (_hardwareMonitorsDisposed || _isHidden || _hwnd == IntPtr.Zero || hwnd == _hwnd) return;
+                if (eventType != EVENT_SYSTEM_FOREGROUND) return;
+                DispatcherQueue?.TryEnqueue(EnsureAlwaysOnTop);
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.OnTopMostForegroundWinEvent failed", ex);
+            }
         }
 
         private void ConfigureWindowLayout()
@@ -3170,11 +3186,13 @@ namespace IslandOS.UI
                 {
                     UpdateCompositorPassthroughRegions();
                     EnsureAlwaysOnTop();
+                    ScheduleHoverCollapseIfCursorOutside();
                 });
             }
             else
             {
                 EnsureAlwaysOnTop();
+                ScheduleHoverCollapseIfCursorOutside();
             }
         }
 
@@ -3814,13 +3832,29 @@ namespace IslandOS.UI
             }
         }
 
+        private static bool IsInteractivePopup(Microsoft.UI.Xaml.Controls.Primitives.Popup popup)
+        {
+            if (popup == null || !popup.IsOpen) return false;
+            if (popup.Child is ToolTip) return false;
+            return true;
+        }
+
         private bool HasOpenPopups()
         {
             if (_hardwareMonitorsDisposed) return false;
             try
             {
                 var root = this.Content?.XamlRoot;
-                return root != null && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count > 0;
+                if (root == null) return false;
+                var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(root);
+                for (int i = 0; i < popups.Count; i++)
+                {
+                    if (IsInteractivePopup(popups[i]))
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
             catch (Exception ex)
             {
@@ -4144,53 +4178,61 @@ namespace IslandOS.UI
 
         private void OnCompositionRendering(object sender, object e)
         {
-            double nowMs = _animClock.Elapsed.TotalMilliseconds;
-            double dt = (nowMs - _lastFrameMs) / 1000.0;
-            _lastFrameMs = nowMs;
-
-            // Clamp dt for tab switches / first frame so spring never explodes
-            if (dt <= 0.0 || dt > 0.05) dt = 1.0 / 120.0;
-
-            // Sub-step integration for unconditional stability at any refresh rate (30Hz..240Hz)
-            int steps = dt > 0.010 ? 2 : 1;
-            double subDt = dt / steps;
-            double k = _activeStiffness;
-            double c = _activeDamping;
-
-            for (int i = 0; i < steps; i++)
+            try
             {
-                double accW = k * (_targetWidth - _currentWidth) - c * _velW;
-                _velW += accW * subDt;
-                _currentWidth += _velW * subDt;
+                double nowMs = _animClock.Elapsed.TotalMilliseconds;
+                double dt = (nowMs - _lastFrameMs) / 1000.0;
+                _lastFrameMs = nowMs;
 
-                double accH = k * (_targetHeight - _currentHeight) - c * _velH;
-                _velH += accH * subDt;
-                _currentHeight += _velH * subDt;
+                // Clamp dt for tab switches / first frame so spring never explodes
+                if (dt <= 0.0 || dt > 0.05) dt = 1.0 / 120.0;
 
-                double accR = k * (_targetRadius - _currentRadius) - c * _velR;
-                _velR += accR * subDt;
-                _currentRadius += _velR * subDt;
+                // Sub-step integration for unconditional stability at any refresh rate (30Hz..240Hz)
+                int steps = dt > 0.010 ? 2 : 1;
+                double subDt = dt / steps;
+                double k = _activeStiffness;
+                double c = _activeDamping;
+
+                for (int i = 0; i < steps; i++)
+                {
+                    double accW = k * (_targetWidth - _currentWidth) - c * _velW;
+                    _velW += accW * subDt;
+                    _currentWidth += _velW * subDt;
+
+                    double accH = k * (_targetHeight - _currentHeight) - c * _velH;
+                    _velH += accH * subDt;
+                    _currentHeight += _velH * subDt;
+
+                    double accR = k * (_targetRadius - _currentRadius) - c * _velR;
+                    _velR += accR * subDt;
+                    _currentRadius += _velR * subDt;
+                }
+
+                bool settled = IslandLayoutMath.IsSpringSettled(
+                    _currentWidth, _targetWidth, _velW,
+                    _currentHeight, _targetHeight, _velH,
+                    _currentRadius, _targetRadius, _velR);
+
+                if (settled)
+                {
+                    _currentWidth = _targetWidth;
+                    _currentHeight = _targetHeight;
+                    _currentRadius = _targetRadius;
+                    _velW = _velH = _velR = 0;
+                    StopSpringAnimation();
+                    ApplyTargetContainerLayout();
+                }
+
+                ApplyPillRegionAndVisuals();
+                if (settled)
+                {
+                    UpdateCompositorPassthroughRegions();
+                }
             }
-
-            bool settled = IslandLayoutMath.IsSpringSettled(
-                _currentWidth, _targetWidth, _velW,
-                _currentHeight, _targetHeight, _velH,
-                _currentRadius, _targetRadius, _velR);
-
-            if (settled)
+            catch (Exception ex)
             {
-                _currentWidth = _targetWidth;
-                _currentHeight = _targetHeight;
-                _currentRadius = _targetRadius;
-                _velW = _velH = _velR = 0;
                 StopSpringAnimation();
-                ApplyTargetContainerLayout();
-            }
-
-            ApplyPillRegionAndVisuals();
-            if (settled)
-            {
-                UpdateCompositorPassthroughRegions();
+                ReportUiCompositionFailure("MainWindow.OnCompositionRendering failed", ex);
             }
         }
 
@@ -4218,67 +4260,74 @@ namespace IslandOS.UI
             _windowW = region.Width;
             _windowH = region.Height;
 
-            EnsureShellVisualClip();
-            if (_shellClip == null || _shellClipGeometry == null) return;
-
-            bool flatTopCorners = IsTopBezelNotchActive();
-            PillClipBounds clipBounds = IslandLayoutMath.ComputePillClipBounds(
-                _currentWidth,
-                _currentHeight,
-                _currentRadius,
-                CanvasLogicalW,
-                CanvasLogicalH,
-                _shellTopInsetDip,
-                flatTopCorners);
-
-            if (_hasAppliedPillClip && !IslandLayoutMath.ShouldUpdatePillClip(clipBounds, _lastClipBounds))
+            try
             {
-                return;
-            }
+                EnsureShellVisualClip();
+                if (_shellClip == null || _shellClipGeometry == null) return;
 
-            CompositionGeometry activeGeometry = _shellClipGeometry;
-            if (clipBounds.FlatTopCorners && _shellPathClipGeometry != null)
-            {
-                _bezelNotchPathBuilder ??= new BezelNotchPathBuilder();
-                CompositionPath notchPath = _bezelNotchPathBuilder.TryCreateNotchPath(
-                    clipBounds.WidthDip,
-                    clipBounds.HeightDip,
-                    clipBounds.CornerRadiusDip);
-                if (notchPath != null)
+                bool flatTopCorners = IsTopBezelNotchActive();
+                PillClipBounds clipBounds = IslandLayoutMath.ComputePillClipBounds(
+                    _currentWidth,
+                    _currentHeight,
+                    _currentRadius,
+                    CanvasLogicalW,
+                    CanvasLogicalH,
+                    _shellTopInsetDip,
+                    flatTopCorners);
+
+                if (_hasAppliedPillClip && !IslandLayoutMath.ShouldUpdatePillClip(clipBounds, _lastClipBounds))
                 {
-                    _shellPathClipGeometry.Path = notchPath;
-                    activeGeometry = _shellPathClipGeometry;
+                    return;
                 }
-            }
 
-            if (ReferenceEquals(activeGeometry, _shellClipGeometry))
-            {
-                _shellClipGeometry.Offset = Vector2.Zero;
-                _shellClipGeometry.Size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
-                _shellClipGeometry.CornerRadius = new Vector2(clipBounds.CornerRadiusDip, clipBounds.CornerRadiusDip);
-            }
-
-            if (!ReferenceEquals(_shellClip.Geometry, activeGeometry))
-            {
-                _shellClip.Geometry = activeGeometry;
-            }
-            _shellClip.Offset = new Vector2(clipBounds.LeftDip, clipBounds.TopDip);
-
-            if (_shellShadowVisual != null && _shellShadowMaskVisual != null && _shellShadowMaskSurface != null && _shellShadowMaskShape != null)
-            {
-                var size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
-                if (!ReferenceEquals(_shellShadowMaskShape.Geometry, activeGeometry))
+                CompositionGeometry activeGeometry = _shellClipGeometry;
+                if (clipBounds.FlatTopCorners && _shellPathClipGeometry != null)
                 {
-                    _shellShadowMaskShape.Geometry = activeGeometry;
+                    _bezelNotchPathBuilder ??= new BezelNotchPathBuilder();
+                    CompositionPath notchPath = _bezelNotchPathBuilder.TryCreateNotchPath(
+                        clipBounds.WidthDip,
+                        clipBounds.HeightDip,
+                        clipBounds.CornerRadiusDip);
+                    if (notchPath != null)
+                    {
+                        _shellPathClipGeometry.Path = notchPath;
+                        activeGeometry = _shellPathClipGeometry;
+                    }
                 }
-                _shellShadowMaskVisual.Size = size;
-                _shellShadowMaskSurface.SourceSize = size;
-                _shellShadowVisual.Size = size;
-                _shellShadowVisual.Offset = new Vector3(clipBounds.LeftDip, clipBounds.TopDip, 0f);
-            }
 
-            _lastClipBounds = clipBounds;
-            _hasAppliedPillClip = true;
+                if (ReferenceEquals(activeGeometry, _shellClipGeometry))
+                {
+                    _shellClipGeometry.Offset = Vector2.Zero;
+                    _shellClipGeometry.Size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
+                    _shellClipGeometry.CornerRadius = new Vector2(clipBounds.CornerRadiusDip, clipBounds.CornerRadiusDip);
+                }
+
+                if (!ReferenceEquals(_shellClip.Geometry, activeGeometry))
+                {
+                    _shellClip.Geometry = activeGeometry;
+                }
+                _shellClip.Offset = new Vector2(clipBounds.LeftDip, clipBounds.TopDip);
+
+                if (_shellShadowVisual != null && _shellShadowMaskVisual != null && _shellShadowMaskSurface != null && _shellShadowMaskShape != null)
+                {
+                    var size = new Vector2(clipBounds.WidthDip, clipBounds.HeightDip);
+                    if (!ReferenceEquals(_shellShadowMaskShape.Geometry, activeGeometry))
+                    {
+                        _shellShadowMaskShape.Geometry = activeGeometry;
+                    }
+                    _shellShadowMaskVisual.Size = size;
+                    _shellShadowMaskSurface.SourceSize = size;
+                    _shellShadowVisual.Size = size;
+                    _shellShadowVisual.Offset = new Vector3(clipBounds.LeftDip, clipBounds.TopDip, 0f);
+                }
+
+                _lastClipBounds = clipBounds;
+                _hasAppliedPillClip = true;
+            }
+            catch (Exception ex)
+            {
+                ReportUiCompositionFailure("MainWindow.ApplyPillRegionAndVisuals failed", ex);
+            }
         }
 
         private bool HasFocusInsideRoot()
@@ -4774,7 +4823,8 @@ namespace IslandOS.UI
                     var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
                     for (int i = 0; i < popups.Count; i++)
                     {
-                        if (popups[i]?.Child is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
+                        if (!IsInteractivePopup(popups[i])) continue;
+                        if (popups[i].Child is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
                         {
                             var popOrigin = fe.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
                             int pLeft = originX + (int)Math.Round(popOrigin.X * scale);
@@ -4865,24 +4915,57 @@ namespace IslandOS.UI
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (_hardwareMonitorsDisposed || eventType != EVENT_SYSTEM_FOREGROUND) return;
-            if (hwnd == IntPtr.Zero || hwnd == _hwnd) return;
-
-            bool hasOpenPopups = _isPopupInputOverrideActive || HasOpenPopups();
-            bool isSameProcessForeground = IsWindowInCurrentProcess(hwnd);
-            if (!_focusCoordinator.ShouldCollapseOnForegroundLoss(
-                    isExpanded: _isExpanded,
-                    isDragging: _isDraggingFromShelf || _isDraggingWindow,
-                    hasOpenPopups: hasOpenPopups,
-                    lastExpandTick: _lastExpandTick,
-                    nowTick: Environment.TickCount64,
-                    newForegroundHwnd: hwnd,
-                    isNewForegroundSameProcess: isSameProcessForeground))
+            try
             {
-                return;
-            }
+                if (_hardwareMonitorsDisposed || eventType != EVENT_SYSTEM_FOREGROUND) return;
+                if (hwnd == IntPtr.Zero || hwnd == _hwnd) return;
 
-            CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
+                bool hasOpenPopups = _isPopupInputOverrideActive || HasOpenPopups();
+                bool isSameProcessForeground = IsWindowInCurrentProcess(hwnd);
+                if (!_focusCoordinator.ShouldCollapseOnForegroundLoss(
+                        isExpanded: _isExpanded,
+                        isDragging: _isDraggingFromShelf || _isDraggingWindow,
+                        hasOpenPopups: hasOpenPopups,
+                        lastExpandTick: _lastExpandTick,
+                        nowTick: Environment.TickCount64,
+                        newForegroundHwnd: hwnd,
+                        isNewForegroundSameProcess: isSameProcessForeground))
+                {
+                    return;
+                }
+
+                IntPtr targetHwnd = hwnd;
+                DispatcherQueue?.TryEnqueue(() =>
+                {
+                    try
+                    {
+                        if (_hardwareMonitorsDisposed) return;
+                        bool popupsNow = _isPopupInputOverrideActive || HasOpenPopups();
+                        bool sameProcNow = IsWindowInCurrentProcess(targetHwnd);
+                        if (!_focusCoordinator.ShouldCollapseOnForegroundLoss(
+                                isExpanded: _isExpanded,
+                                isDragging: _isDraggingFromShelf || _isDraggingWindow,
+                                hasOpenPopups: popupsNow,
+                                lastExpandTick: _lastExpandTick,
+                                nowTick: Environment.TickCount64,
+                                newForegroundHwnd: targetHwnd,
+                                isNewForegroundSameProcess: sameProcNow))
+                        {
+                            return;
+                        }
+
+                        CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        UiExceptionGuard.LogException("MainWindow.OnExpandedForegroundWinEvent collapse failed", ex);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.OnExpandedForegroundWinEvent failed", ex);
+            }
         }
 
         private void RegisterExpandedEscapeRawInput()
@@ -4952,55 +5035,103 @@ namespace IslandOS.UI
             }
         }
 
+        private void ScheduleHoverCollapseIfCursorOutside()
+        {
+            try
+            {
+                if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || _hwnd == IntPtr.Zero || HasOpenPopups())
+                {
+                    return;
+                }
+                if (Environment.TickCount64 - _lastExpandTick <= 300) return;
+
+                bool isIslandForeground = GetForegroundWindow() == _hwnd;
+                bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
+                if (_focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(_expandOnClick, isIslandForeground, textFocused))
+                {
+                    return;
+                }
+
+                if (!GetCursorPos(out POINT pt) ||
+                    IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH))
+                {
+                    return;
+                }
+
+                if (_hoverCollapseDelayTimer != null && !_hoverCollapseDelayTimer.IsEnabled)
+                {
+                    _hoverCollapseDelayTimer.Start();
+                }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.ScheduleHoverCollapseIfCursorOutside failed", ex);
+            }
+        }
+
         private void HoverCollapseDelayTimer_Tick(object sender, object e)
         {
-            _hoverCollapseDelayTimer?.Stop();
-            if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || _hwnd == IntPtr.Zero || HasOpenPopups())
+            try
             {
-                return;
-            }
-
-            if (!GetCursorPos(out POINT pt)) return;
-            int margin = IslandLayoutMath.GetScaledHoverMarginPx(_dpiScale);
-            bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
-                            pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
-            if (isInside)
-            {
-                // If cursor is in the outer hover grace margin (outside the active pill), re-arm so moving further away still collapses.
-                if (!IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH))
+                _hoverCollapseDelayTimer?.Stop();
+                if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || _hwnd == IntPtr.Zero || HasOpenPopups())
                 {
-                    _hoverCollapseDelayTimer?.Start();
+                    return;
                 }
-                return;
-            }
 
-            bool isIslandForeground = GetForegroundWindow() == _hwnd;
-            bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
-            if (!_focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(_expandOnClick, isIslandForeground, textFocused))
+                if (!GetCursorPos(out POINT pt)) return;
+                int margin = IslandLayoutMath.GetScaledHoverMarginPx(_dpiScale);
+                bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
+                                pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
+                if (isInside)
+                {
+                    // If cursor is in the outer hover grace margin (outside the active pill), re-arm so moving further away still collapses.
+                    if (!IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH))
+                    {
+                        _hoverCollapseDelayTimer?.Start();
+                    }
+                    return;
+                }
+
+                bool isIslandForeground = GetForegroundWindow() == _hwnd;
+                bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
+                if (!_focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(_expandOnClick, isIslandForeground, textFocused))
+                {
+                    CollapseIsland(restorePreviousFocus: false);
+                }
+            }
+            catch (Exception ex)
             {
-                CollapseIsland(restorePreviousFocus: false);
+                UiExceptionGuard.LogException("MainWindow.HoverCollapseDelayTimer_Tick failed", ex);
             }
         }
 
         private void MoreTabsHoverCloseTimer_Tick(object sender, object e)
         {
-            _moreTabsHoverCloseTimer?.Stop();
-            if (MoreTabsFlyout == null || !MoreTabsFlyout.IsOpen || !_moreTabsOpenedByHover)
+            try
             {
-                return;
-            }
+                _moreTabsHoverCloseTimer?.Stop();
+                if (MoreTabsFlyout == null || !MoreTabsFlyout.IsOpen || !_moreTabsOpenedByHover)
+                {
+                    return;
+                }
 
-            if (GetCursorPos(out POINT pt))
+                if (GetCursorPos(out POINT pt))
+                {
+                    if (!IsCursorOverMoreTabsOrFlyout(pt))
+                    {
+                        _moreTabsOpenedByHover = false;
+                        try { MoreTabsFlyout.Hide(); } catch { }
+                    }
+                    else
+                    {
+                        _moreTabsHoverCloseTimer?.Start();
+                    }
+                }
+            }
+            catch (Exception ex)
             {
-                if (!IsCursorOverMoreTabsOrFlyout(pt))
-                {
-                    _moreTabsOpenedByHover = false;
-                    try { MoreTabsFlyout.Hide(); } catch { }
-                }
-                else
-                {
-                    _moreTabsHoverCloseTimer?.Start();
-                }
+                UiExceptionGuard.LogException("MainWindow.MoreTabsHoverCloseTimer_Tick failed", ex);
             }
         }
 
@@ -5540,127 +5671,155 @@ namespace IslandOS.UI
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            _hoverCollapseDelayTimer?.Stop();
-            if (!_isExpanded && _cueCoordinator != null)
+            try
             {
-                _cueCoordinator.SetPointerHovered(true);
-            }
-
-            if (RecordingInteractionPolicy.CanExpandOnHover(
-                    _expandOnClick,
-                    _isExpanded,
-                    _isDraggingWindow,
-                    _isOsdHudActive,
-                    _isRecordingActive,
-                    isNotificationShowing: _isNotificationShowing,
-                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
-                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
-            {
-                TryGetCursorDipPosition(e, out double xDip, out double yDip);
-                bool swellChanged = _hoverIntentCoordinator.OnPointerEntered(
-                    xDip,
-                    yDip,
-                    Environment.TickCount64,
-                    IsSystemAnimationsEnabled());
-
-                if (_hoverExpandDwellTimer != null)
+                _hoverCollapseDelayTimer?.Stop();
+                if (!_isExpanded && _cueCoordinator != null)
                 {
-                    _hoverExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
-                    _hoverExpandDwellTimer.Stop();
-                    _hoverExpandDwellTimer.Start();
+                    _cueCoordinator.SetPointerHovered(true);
                 }
 
-                if (swellChanged && !_isNotificationShowing)
+                if (RecordingInteractionPolicy.CanExpandOnHover(
+                        _expandOnClick,
+                        _isExpanded,
+                        _isDraggingWindow,
+                        _isOsdHudActive,
+                        _isRecordingActive,
+                        isNotificationShowing: _isNotificationShowing,
+                        isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                        hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
                 {
-                    _activeStiffness = OpenSpringStiffness;
-                    _activeDamping = OpenSpringDamping;
-                    RecalculateTargetSize();
+                    TryGetCursorDipPosition(e, out double xDip, out double yDip);
+                    bool swellChanged = _hoverIntentCoordinator.OnPointerEntered(
+                        xDip,
+                        yDip,
+                        Environment.TickCount64,
+                        IsSystemAnimationsEnabled());
+
+                    if (_hoverExpandDwellTimer != null)
+                    {
+                        _hoverExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
+                        _hoverExpandDwellTimer.Stop();
+                        _hoverExpandDwellTimer.Start();
+                    }
+
+                    if (swellChanged && !_isNotificationShowing)
+                    {
+                        _activeStiffness = OpenSpringStiffness;
+                        _activeDamping = OpenSpringDamping;
+                        RecalculateTargetSize();
+                    }
+                }
+                else if (CanPeekIdleMetrics())
+                {
+                    EnterIdlePeek(MetricsSlide);
                 }
             }
-            else if (CanPeekIdleMetrics())
+            catch (Exception ex)
             {
-                EnterIdlePeek(MetricsSlide);
+                UiExceptionGuard.LogException("MainWindow.Island_PointerEntered failed", ex);
             }
         }
 
         private void Island_PointerMoved(object sender, PointerRoutedEventArgs e)
         {
-            if (!_hoverIntentCoordinator.IsDwellActive) return;
-            if (TryGetCursorDipPosition(e, out double xDip, out double yDip))
+            try
             {
-                _hoverIntentCoordinator.OnPointerMoved(xDip, yDip, Environment.TickCount64);
+                if (!_hoverIntentCoordinator.IsDwellActive) return;
+                if (TryGetCursorDipPosition(e, out double xDip, out double yDip))
+                {
+                    _hoverIntentCoordinator.OnPointerMoved(xDip, yDip, Environment.TickCount64);
+                }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.Island_PointerMoved failed", ex);
             }
         }
 
         private void HoverExpandDwellTimer_Tick(object sender, object e)
         {
-            _hoverExpandDwellTimer?.Stop();
-
-            if (!RecordingInteractionPolicy.CanExpandOnHover(
-                    _expandOnClick,
-                    _isExpanded,
-                    _isDraggingWindow,
-                    _isOsdHudActive,
-                    _isRecordingActive,
-                    isNotificationShowing: _isNotificationShowing,
-                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
-                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
+            try
             {
-                CancelPendingHoverExpand(recalculateSize: !_isExpanded);
-                return;
-            }
+                _hoverExpandDwellTimer?.Stop();
 
-            double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale);
-            bool hasCursor = GetCursorPos(out POINT pt);
-            bool isInside = hasCursor &&
-                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
-
-            double xDip = hasCursor ? pt.X / scale : 0.0;
-            double yDip = hasCursor ? pt.Y / scale : 0.0;
-
-            HoverDwellDecision decision = _hoverIntentCoordinator.EvaluateDwellElapsed(
-                xDip,
-                yDip,
-                Environment.TickCount64,
-                isPointerStillInside: isInside);
-
-            if (decision == HoverDwellDecision.Expand)
-            {
-                ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
-            }
-            else if (decision == HoverDwellDecision.RetryDwell)
-            {
-                if (_hoverExpandDwellTimer != null)
+                if (!RecordingInteractionPolicy.CanExpandOnHover(
+                        _expandOnClick,
+                        _isExpanded,
+                        _isDraggingWindow,
+                        _isOsdHudActive,
+                        _isRecordingActive,
+                        isNotificationShowing: _isNotificationShowing,
+                        isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                        hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
                 {
-                    _hoverExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
-                    _hoverExpandDwellTimer.Start();
+                    CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+                    return;
+                }
+
+                double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale);
+                bool hasCursor = GetCursorPos(out POINT pt);
+                bool isInside = hasCursor &&
+                    IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
+
+                double xDip = hasCursor ? pt.X / scale : 0.0;
+                double yDip = hasCursor ? pt.Y / scale : 0.0;
+
+                HoverDwellDecision decision = _hoverIntentCoordinator.EvaluateDwellElapsed(
+                    xDip,
+                    yDip,
+                    Environment.TickCount64,
+                    isPointerStillInside: isInside);
+
+                if (decision == HoverDwellDecision.Expand)
+                {
+                    ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
+                }
+                else if (decision == HoverDwellDecision.RetryDwell)
+                {
+                    if (_hoverExpandDwellTimer != null)
+                    {
+                        _hoverExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
+                        _hoverExpandDwellTimer.Start();
+                    }
+                }
+                else if (!_isExpanded && !_isNotificationShowing)
+                {
+                    _activeStiffness = CloseSpringStiffness;
+                    _activeDamping = CloseSpringDamping;
+                    RecalculateTargetSize();
                 }
             }
-            else if (!_isExpanded && !_isNotificationShowing)
+            catch (Exception ex)
             {
-                _activeStiffness = CloseSpringStiffness;
-                _activeDamping = CloseSpringDamping;
-                RecalculateTargetSize();
+                UiExceptionGuard.LogException("MainWindow.HoverExpandDwellTimer_Tick failed", ex);
             }
         }
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            _cueCoordinator?.SetPointerHovered(false);
-            CancelPendingHoverExpand(recalculateSize: !_isExpanded);
-            ExitIdlePeek();
-
-            if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || HasOpenPopups()) return;
-            if (Environment.TickCount64 - _lastExpandTick <= 300) return;
-
-            bool isIslandForeground = GetForegroundWindow() == _hwnd;
-            bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
-            if (!_focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(_expandOnClick, isIslandForeground, textFocused))
+            try
             {
-                if (_hoverCollapseDelayTimer != null && !_hoverCollapseDelayTimer.IsEnabled)
+                _cueCoordinator?.SetPointerHovered(false);
+                CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+                ExitIdlePeek();
+
+                if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || HasOpenPopups()) return;
+                if (Environment.TickCount64 - _lastExpandTick <= 300) return;
+
+                bool isIslandForeground = GetForegroundWindow() == _hwnd;
+                bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
+                if (!_focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(_expandOnClick, isIslandForeground, textFocused))
                 {
-                    _hoverCollapseDelayTimer.Start();
+                    if (_hoverCollapseDelayTimer != null && !_hoverCollapseDelayTimer.IsEnabled)
+                    {
+                        _hoverCollapseDelayTimer.Start();
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.Island_PointerExited failed", ex);
             }
         }
 
@@ -5730,37 +5889,44 @@ namespace IslandOS.UI
 
         private void DragExpandDwellTimer_Tick(object sender, object e)
         {
-            _dragExpandDwellTimer?.Stop();
-
-            if (_hardwareMonitorsDisposed)
+            try
             {
-                _shelfDragDwellCoordinator.Cancel();
-                return;
+                _dragExpandDwellTimer?.Stop();
+
+                if (_hardwareMonitorsDisposed)
+                {
+                    _shelfDragDwellCoordinator.Cancel();
+                    return;
+                }
+
+                bool isInside = GetCursorPos(out POINT pt) &&
+                    IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
+
+                if (!_shelfDragDwellCoordinator.CompleteDwell(
+                        _isDraggingFromShelf,
+                        isPointerStillInside: isInside,
+                        _isExpanded,
+                        _activeTab))
+                {
+                    return;
+                }
+
+                CancelPendingHoverExpand(recalculateSize: false);
+                _activeTab = "Shelf";
+                EnsureShelfHydrated();
+                if (!_isExpanded)
+                {
+                    ExpandIsland("Shelf", IslandActivationSource.PointerHover);
+                }
+                else
+                {
+                    SelectTabUI("Shelf");
+                    RecalculateTargetSize();
+                }
             }
-
-            bool isInside = GetCursorPos(out POINT pt) &&
-                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
-
-            if (!_shelfDragDwellCoordinator.CompleteDwell(
-                    _isDraggingFromShelf,
-                    isPointerStillInside: isInside,
-                    _isExpanded,
-                    _activeTab))
+            catch (Exception ex)
             {
-                return;
-            }
-
-            CancelPendingHoverExpand(recalculateSize: false);
-            _activeTab = "Shelf";
-            EnsureShelfHydrated();
-            if (!_isExpanded)
-            {
-                ExpandIsland("Shelf", IslandActivationSource.PointerHover);
-            }
-            else
-            {
-                SelectTabUI("Shelf");
-                RecalculateTargetSize();
+                UiExceptionGuard.LogException("MainWindow.DragExpandDwellTimer_Tick failed", ex);
             }
         }
 
@@ -6616,26 +6782,33 @@ namespace IslandOS.UI
 
         private void HoverTabSwitchTimer_Tick(object sender, object e)
         {
-            _hoverTabSwitchTimer?.Stop();
-            _pendingHoverTabTag = null;
-
-            if (!_tabHoverCoordinator.TryConsumeElapsedSwitch(
-                _activeTab,
-                _switchTabsOnHover,
-                _isExpanded,
-                _isKeyboardNavigatingTopNav,
-                Environment.TickCount64,
-                out string targetTag))
+            try
             {
-                return;
-            }
+                _hoverTabSwitchTimer?.Stop();
+                _pendingHoverTabTag = null;
 
-            if (_focusCoordinator.ShouldIgnoreHoverTabSwitch(_switchTabsOnHover, _isExpanded, _isKeyboardNavigatingTopNav))
+                if (!_tabHoverCoordinator.TryConsumeElapsedSwitch(
+                    _activeTab,
+                    _switchTabsOnHover,
+                    _isExpanded,
+                    _isKeyboardNavigatingTopNav,
+                    Environment.TickCount64,
+                    out string targetTag))
+                {
+                    return;
+                }
+
+                if (_focusCoordinator.ShouldIgnoreHoverTabSwitch(_switchTabsOnHover, _isExpanded, _isKeyboardNavigatingTopNav))
+                {
+                    return;
+                }
+
+                SwitchExpandedTab(targetTag);
+            }
+            catch (Exception ex)
             {
-                return;
+                UiExceptionGuard.LogException("MainWindow.HoverTabSwitchTimer_Tick failed", ex);
             }
-
-            SwitchExpandedTab(targetTag);
         }
 
         private void Tab_Click(object sender, RoutedEventArgs e)
@@ -19232,10 +19405,17 @@ namespace IslandOS.UI
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (_hardwareMonitorsDisposed || _isHidden || !IsCollapsedTopLineActive()) return;
-            if (eventType != EVENT_SYSTEM_FOREGROUND && eventType != EVENT_SYSTEM_MOVESIZEEND) return;
-            if (hwnd == _hwnd) return;
-            ScheduleTopLineContrastRefresh();
+            try
+            {
+                if (_hardwareMonitorsDisposed || _isHidden || !IsCollapsedTopLineActive()) return;
+                if (eventType != EVENT_SYSTEM_FOREGROUND && eventType != EVENT_SYSTEM_MOVESIZEEND) return;
+                if (hwnd == _hwnd) return;
+                ScheduleTopLineContrastRefresh();
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.OnTopLineWinEvent failed", ex);
+            }
         }
 
         private void RegisterTopLineWinEventHooks()
@@ -19485,15 +19665,15 @@ namespace IslandOS.UI
 
         private void MoreTabsHoverOpenTimer_Tick(object sender, object e)
         {
-            _moreTabsHoverOpenTimer?.Stop();
-            if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsButton.Visibility != Visibility.Visible || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen)
-            {
-                return;
-            }
-            if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
-
             try
             {
+                _moreTabsHoverOpenTimer?.Stop();
+                if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsButton.Visibility != Visibility.Visible || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen)
+                {
+                    return;
+                }
+                if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
+
                 _moreTabsOpenedByHover = true;
                 _moreTabsHoverCloseTimer?.Stop();
                 MoreTabsFlyout.ShowAt(MoreTabsButton, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
@@ -19501,7 +19681,10 @@ namespace IslandOS.UI
                     Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight
                 });
             }
-            catch { }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.MoreTabsHoverOpenTimer_Tick failed", ex);
+            }
         }
 
         private void MoreTabsFlyout_Opening(object sender, object e)
