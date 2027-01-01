@@ -273,7 +273,7 @@ namespace IslandOS.Tests
         {
             string root = RepoTestHelper.GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string systemMonitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "SystemMonitors.cs"));
+            string systemMonitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "SystemMetricsCollector.cs"));
 
             // 1. SystemMetricsCollector uses a private lock and dedicated ReadRamMetricsSnapshot helper.
             Assert.Contains("private readonly object _sampleLock = new object();", systemMonitorsCs);

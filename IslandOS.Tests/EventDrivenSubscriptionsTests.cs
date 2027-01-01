@@ -234,7 +234,7 @@ namespace IslandOS.Tests
         {
             string root = GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardController.cs"));
 
             // 1. No 450 ms text-focus polling timer
             Assert.DoesNotContain("_textFocusTimer", mainWindowCs);
@@ -260,10 +260,10 @@ namespace IslandOS.Tests
         {
             string root = GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
-            string tinyAsrCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "TinyAsrService.cs"));
+            string tinyAsrCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "TinyAsrService.cs"));
             string sysMonitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "SystemMonitors.cs"));
-            string helperHostCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardHelperHost.cs"));
-            string wfpEngineCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardWfpEngine.cs"));
+            string helperHostCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardHelperHost.cs"));
+            string wfpEngineCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardWfpEngine.cs"));
 
             // UI Automation focus-change subscription on MTA worker thread
             Assert.Contains("IUIAutomationFocusChangedEventHandler", tinyAsrCs);

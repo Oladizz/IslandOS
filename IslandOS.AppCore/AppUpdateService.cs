@@ -36,6 +36,8 @@ namespace IslandOS.UI
         private static readonly Lazy<HttpClient> SharedHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: true));
         private static readonly Lazy<HttpClient> DirectHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
         private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
+        private readonly HttpClient _proxyClient;
+        private readonly HttpClient _directClient;
         private CancellationTokenSource _cts = new CancellationTokenSource();
         private PendingUpdateState _pending;
         private bool _autoUpdateEnabled = true;
@@ -66,10 +68,28 @@ namespace IslandOS.UI
         {
         }
 
-        internal AppUpdateService(Version currentVersion, bool isInstalledCopy)
+        internal AppUpdateService(
+            Version currentVersion,
+            bool isInstalledCopy,
+            HttpMessageHandler proxyHandler = null,
+            HttpMessageHandler directHandler = null)
         {
             CurrentVersion = AppUpdatePolicy.Normalize(currentVersion ?? new Version(1, 0, 0, 0));
             IsInstalledCopy = isInstalledCopy;
+            if (proxyHandler != null)
+            {
+                _proxyClient = new HttpClient(proxyHandler, disposeHandler: false)
+                {
+                    Timeout = TimeSpan.FromMinutes(3)
+                };
+            }
+            if (directHandler != null)
+            {
+                _directClient = new HttpClient(directHandler, disposeHandler: false)
+                {
+                    Timeout = TimeSpan.FromMinutes(3)
+                };
+            }
             CurrentStatus = new UpdateStatusSnapshot
             {
                 Stage = UpdateStage.Idle,
@@ -120,16 +140,18 @@ namespace IslandOS.UI
             return SendWithFallbackAsync(url, ct);
         }
 
-        private static async Task<HttpResponseMessage> SendWithFallbackAsync(string url, CancellationToken ct)
+        private async Task<HttpResponseMessage> SendWithFallbackAsync(string url, CancellationToken ct)
         {
+            HttpClient proxyClient = _proxyClient ?? SharedHttpClient.Value;
+            HttpClient directClient = _directClient ?? DirectHttpClient.Value;
             try
             {
-                return await SharedHttpClient.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                return await proxyClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException)
             {
                 // Retry once bypassing any stale Windows system proxy / WPAD configuration.
-                return await DirectHttpClient.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                return await directClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
         }
 
@@ -187,13 +209,30 @@ namespace IslandOS.UI
         /// </summary>
         public static bool TryApplyPendingUpdateOnLaunch()
         {
+            return TryApplyPendingUpdateOnLaunch(
+                DetectInstalledCopy,
+                ReadAutoUpdateSettingFromDisk,
+                GetCurrentAppVersion,
+                GetUpdatesDirectory(),
+                (installerPath, relaunch) => LaunchInstallerProcess(installerPath, relaunch));
+        }
+
+        internal static bool TryApplyPendingUpdateOnLaunch(
+            Func<bool> detectInstalledCopy,
+            Func<bool> readAutoUpdateSetting,
+            Func<Version> getCurrentVersion,
+            string updatesDirectory,
+            Func<string, bool, bool> launchInstaller)
+        {
             try
             {
-                if (!DetectInstalledCopy()) return false;
-                if (!ReadAutoUpdateSettingFromDisk()) return false;
+                if (detectInstalledCopy == null || !detectInstalledCopy()) return false;
+                if (readAutoUpdateSetting == null || !readAutoUpdateSetting()) return false;
 
-                var pending = ReadPendingStateFromDisk();
-                var currentVersion = GetCurrentAppVersion();
+                var pending = ReadPendingStateFromDisk(updatesDirectory);
+                var currentVersion = getCurrentVersion != null
+                    ? AppUpdatePolicy.Normalize(getCurrentVersion())
+                    : new Version(1, 0, 0, 0);
 
                 if (pending == null) return false;
 
@@ -201,7 +240,7 @@ namespace IslandOS.UI
                 if (AppUpdatePolicy.TryParseVersion(pending.Version, out var pv) &&
                     !AppUpdatePolicy.IsNewer(currentVersion, pv))
                 {
-                    CleanupStaleUpdates(pending.InstallerPath);
+                    CleanupStaleUpdates(pending.InstallerPath, updatesDirectory);
                     return false;
                 }
 
@@ -216,21 +255,21 @@ namespace IslandOS.UI
 
                 if (!File.Exists(pending.InstallerPath))
                 {
-                    CleanupStaleUpdates(null);
+                    CleanupStaleUpdates(null, updatesDirectory);
                     return false;
                 }
 
                 if (!VerifyFileSha256(pending.InstallerPath, pending.Sha256))
                 {
-                    CleanupStaleUpdates(pending.InstallerPath);
+                    CleanupStaleUpdates(pending.InstallerPath, updatesDirectory);
                     return false;
                 }
 
                 // Persist attempt count BEFORE launching so a failed installer can never cause a restart loop.
                 pending.LaunchInstallAttempts++;
-                WritePendingStateToDisk(pending);
+                WritePendingStateToDisk(pending, updatesDirectory);
 
-                return LaunchInstallerProcess(pending.InstallerPath, relaunchAfterInstall: true);
+                return launchInstaller != null && launchInstaller(pending.InstallerPath, true);
             }
             catch
             {
@@ -882,6 +921,8 @@ namespace IslandOS.UI
             try { _cts.Cancel(); } catch { }
             try { _cts.Dispose(); } catch { }
             try { _checkGate.Dispose(); } catch { }
+            try { _proxyClient?.Dispose(); } catch { }
+            try { _directClient?.Dispose(); } catch { }
         }
     }
 }

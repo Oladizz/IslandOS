@@ -83,20 +83,39 @@ namespace IslandOS.UI.Tests
             Assert.False(ProcessLauncher.TryStartShell("   "));
         }
 
+        private static string LocateSourceFile(string fileName)
+        {
+            string uiDir = LocateUiDirectory();
+            string uiCandidate = Path.Combine(uiDir, fileName);
+            if (File.Exists(uiCandidate))
+            {
+                return uiCandidate;
+            }
+
+            string repoRoot = Path.GetDirectoryName(uiDir);
+            string appCoreCandidate = Path.Combine(repoRoot, "IslandOS.AppCore", fileName);
+            if (File.Exists(appCoreCandidate))
+            {
+                return appCoreCandidate;
+            }
+
+            throw new FileNotFoundException($"Could not locate {fileName} in IslandOS.UI or IslandOS.AppCore.");
+        }
+
         [Theory]
         [InlineData("MainWindow.xaml.cs")]
         [InlineData("TinyAsrService.cs")]
         [InlineData("AppUpdateService.cs")]
         public void FireAndForgetLaunchers_DoNotCallProcessStartDirectly(string fileName)
         {
-            string source = File.ReadAllText(Path.Combine(LocateUiDirectory(), fileName));
+            string source = File.ReadAllText(LocateSourceFile(fileName));
             Assert.DoesNotMatch(@"Process\.Start\s*\(", source);
         }
 
         [Fact]
         public void ScreenRecorderController_DisposesWindowsIdentity()
         {
-            string source = File.ReadAllText(Path.Combine(LocateUiDirectory(), "ScreenRecorderController.cs"));
+            string source = File.ReadAllText(LocateSourceFile("ScreenRecorderController.cs"));
             var matches = Regex.Matches(source, @"WindowsIdentity\.GetCurrent\s*\(");
             Assert.NotEmpty(matches);
 
