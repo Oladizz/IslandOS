@@ -172,6 +172,8 @@ namespace IslandOS.UI
         }
 
         private readonly SemaphoreSlim _concurrencyGate;
+        private readonly object _gateLifecycleLock = new object();
+        private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly BoundedLruCache<string, TBitmap> _cache;
         private readonly Dictionary<object, ActiveRequest> _activeRequests = new Dictionary<object, ActiveRequest>();
         private readonly object _requestLock = new object();
@@ -182,6 +184,10 @@ namespace IslandOS.UI
         private int _cacheMisses;
         private int _fetchCount;
         private int _canceledCount;
+        private int _activeGateOps;
+        private bool _gateDisposeRequested;
+        private bool _gateResourcesDisposed;
+        private int _disposed;
 
         public ShelfThumbnailLoader(int maxConcurrency = 4, int cacheCapacity = 64)
         {
@@ -248,7 +254,6 @@ namespace IslandOS.UI
             {
                 Interlocked.Increment(ref _canceledCount);
                 try { toCancel.Cancel(); } catch { }
-                toCancel.Dispose();
             }
         }
 
@@ -265,7 +270,6 @@ namespace IslandOS.UI
             {
                 Interlocked.Increment(ref _canceledCount);
                 try { cts.Cancel(); } catch { }
-                cts.Dispose();
             }
         }
 
@@ -287,49 +291,66 @@ namespace IslandOS.UI
                 return false;
             }
 
-            string normalized = ShelfPathNormalizer.Normalize(path);
-            if (string.IsNullOrEmpty(normalized))
+            if (!TryBeginGateOp())
             {
                 return false;
             }
 
-            // Cancel any previous in-flight load for this slot.
-            CancelSlot(slotKey);
-
-            if (_cache.TryGet(normalized, out var cached) && cached != null)
-            {
-                Interlocked.Increment(ref _cacheHits);
-                if (isStillBound == null || isStillBound(path))
-                {
-                    onThumbnailReady(cached);
-                    return true;
-                }
-                return false;
-            }
-
-            Interlocked.Increment(ref _cacheMisses);
-
-            var cts = new CancellationTokenSource();
-            var ct = cts.Token;
-            long generation = Interlocked.Increment(ref _nextGeneration);
-
-            lock (_requestLock)
-            {
-                _activeRequests[slotKey] = new ActiveRequest
-                {
-                    Generation = generation,
-                    NormalizedPath = normalized,
-                    Cts = cts
-                };
-            }
-
+            CancellationTokenSource cts = null;
+            long generation = 0;
             bool acquired = false;
             try
             {
+                string normalized = ShelfPathNormalizer.Normalize(path);
+                if (string.IsNullOrEmpty(normalized))
+                {
+                    return false;
+                }
+
+                // Cancel any previous in-flight load for this slot.
+                CancelSlot(slotKey);
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
+                if (_cache.TryGet(normalized, out var cached) && cached != null)
+                {
+                    Interlocked.Increment(ref _cacheHits);
+                    if (isStillBound == null || isStillBound(path))
+                    {
+                        onThumbnailReady(cached);
+                        return true;
+                    }
+                    return false;
+                }
+
+                Interlocked.Increment(ref _cacheMisses);
+
+                cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+                var ct = cts.Token;
+                generation = Interlocked.Increment(ref _nextGeneration);
+
+                lock (_requestLock)
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        return false;
+                    }
+
+                    _activeRequests[slotKey] = new ActiveRequest
+                    {
+                        Generation = generation,
+                        NormalizedPath = normalized,
+                        Cts = cts
+                    };
+                }
+
                 await _concurrencyGate.WaitAsync(ct);
                 acquired = true;
 
-                if (ct.IsCancellationRequested || !IsRequestCurrent(slotKey, generation, normalized))
+                if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested || !IsRequestCurrent(slotKey, generation, normalized))
                 {
                     return false;
                 }
@@ -338,7 +359,8 @@ namespace IslandOS.UI
                 if (_cache.TryGet(normalized, out cached) && cached != null)
                 {
                     Interlocked.Increment(ref _cacheHits);
-                    if (!ct.IsCancellationRequested &&
+                    if (Volatile.Read(ref _disposed) == 0 &&
+                        !ct.IsCancellationRequested &&
                         IsRequestCurrent(slotKey, generation, normalized) &&
                         (isStillBound == null || isStillBound(path)))
                     {
@@ -363,6 +385,7 @@ namespace IslandOS.UI
                 }
 
                 if (bitmap != null &&
+                    Volatile.Read(ref _disposed) == 0 &&
                     !ct.IsCancellationRequested &&
                     IsRequestCurrent(slotKey, generation, normalized))
                 {
@@ -370,6 +393,7 @@ namespace IslandOS.UI
                 }
 
                 if (bitmap != null &&
+                    Volatile.Read(ref _disposed) == 0 &&
                     !ct.IsCancellationRequested &&
                     IsRequestCurrent(slotKey, generation, normalized) &&
                     (isStillBound == null || isStillBound(path)))
@@ -386,7 +410,7 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested)
+                if (Volatile.Read(ref _disposed) == 0 && (cts == null || !cts.IsCancellationRequested))
                 {
                     onFetchFailed?.Invoke(path, ex);
                 }
@@ -399,7 +423,12 @@ namespace IslandOS.UI
                     _concurrencyGate.Release();
                 }
 
-                CompleteRequest(slotKey, generation, cts);
+                if (cts != null)
+                {
+                    CompleteRequest(slotKey, generation, cts);
+                }
+
+                EndGateOp();
             }
         }
 
@@ -415,20 +444,15 @@ namespace IslandOS.UI
 
         private void CompleteRequest(object slotKey, long generation, CancellationTokenSource cts)
         {
-            bool shouldDispose = false;
             lock (_requestLock)
             {
                 if (_activeRequests.TryGetValue(slotKey, out var active) && active.Generation == generation)
                 {
                     _activeRequests.Remove(slotKey);
-                    shouldDispose = true;
                 }
             }
 
-            if (shouldDispose)
-            {
-                cts.Dispose();
-            }
+            try { cts.Dispose(); } catch { }
         }
 
         private void UpdatePeakConcurrency(int candidate)
@@ -443,10 +467,74 @@ namespace IslandOS.UI
             }
         }
 
+        private bool TryBeginGateOp()
+        {
+            lock (_gateLifecycleLock)
+            {
+                if (_gateDisposeRequested || Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
+                _activeGateOps++;
+                return true;
+            }
+        }
+
+        private void EndGateOp()
+        {
+            bool shouldDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                _activeGateOps--;
+                if (_gateDisposeRequested && _activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    _gateResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeGateManagedResources();
+            }
+        }
+
+        private void RequestGateDispose()
+        {
+            bool shouldDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                _gateDisposeRequested = true;
+                if (_activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    _gateResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeGateManagedResources();
+            }
+        }
+
+        private void DisposeGateManagedResources()
+        {
+            try { _disposeCts.Dispose(); } catch { }
+            try { _concurrencyGate.Dispose(); } catch { }
+        }
+
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            try { _disposeCts.Cancel(); } catch { }
             CancelAll();
-            _concurrencyGate.Dispose();
+            RequestGateDispose();
         }
     }
 

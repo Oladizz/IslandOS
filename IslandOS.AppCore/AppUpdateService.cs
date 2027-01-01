@@ -37,15 +37,19 @@ namespace IslandOS.UI
         private static readonly Lazy<HttpClient> DirectHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
         private static int _cachedInstalledCopy = -1;
         private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
+        private readonly object _lifecycleLock = new object();
         private readonly HttpClient _proxyClient;
         private readonly HttpClient _directClient;
         private readonly Func<bool> _detectInstalledCopy;
-        private CancellationTokenSource _cts = new CancellationTokenSource();
+        private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private PendingUpdateState _pending;
         private volatile bool _isInstalledCopy;
         private volatile bool _installCopyResolved;
         private bool _autoUpdateEnabled = true;
-        private bool _disposed;
+        private int _activeOps;
+        private bool _disposeRequested;
+        private bool _resourcesDisposed;
+        private int _disposed;
 
         internal string UpdatesDirectoryOverride { get; set; }
         internal Func<string, CancellationToken, Task<HttpResponseMessage>> HttpGetOverride { get; set; }
@@ -422,6 +426,11 @@ namespace IslandOS.UI
 
         public void StartBackgroundChecks()
         {
+            if (!TryBeginOperation())
+            {
+                return;
+            }
+
             var token = _cts.Token;
             _ = Task.Run(async () =>
             {
@@ -441,31 +450,45 @@ namespace IslandOS.UI
                 }
                 catch (OperationCanceledException) { }
                 catch { }
-            }, token);
+                finally
+                {
+                    EndOperation();
+                }
+            });
         }
 
         public async Task<UpdateStatusSnapshot> CheckAndDownloadAsync(bool manual, CancellationToken cancellationToken = default)
         {
-            if (_disposed) return CurrentStatus;
+            if (!TryBeginOperation()) return CurrentStatus;
 
-            if (!manual && !_autoUpdateEnabled)
-            {
-                return CurrentStatus;
-            }
-
-            if (!await _checkGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-            {
-                return CurrentStatus;
-            }
-
+            bool gateAcquired = false;
             string tempPath = null;
             bool movedToFinal = false;
 
             try
             {
+                if (!manual && !_autoUpdateEnabled)
+                {
+                    return CurrentStatus;
+                }
+
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
+                CancellationToken effectiveToken = linkedCts.Token;
+
+                if (!await _checkGate.WaitAsync(0, effectiveToken).ConfigureAwait(false))
+                {
+                    return CurrentStatus;
+                }
+                gateAcquired = true;
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return CurrentStatus;
+                }
+
                 if (!_installCopyResolved)
                 {
-                    await Task.Run(EnsureInstalledCopyResolved, cancellationToken).ConfigureAwait(false);
+                    await Task.Run(EnsureInstalledCopyResolved, effectiveToken).ConfigureAwait(false);
                 }
 
                 string currentVerText = AppUpdatePolicy.FormatVersion(CurrentVersion);
@@ -484,7 +507,7 @@ namespace IslandOS.UI
                 string manifestJson = await DownloadStringBoundedAsync(
                     AppUpdatePolicy.ManifestUrl,
                     AppUpdatePolicy.MaxManifestBytes,
-                    cancellationToken).ConfigureAwait(false);
+                    effectiveToken).ConfigureAwait(false);
 
                 var manifest = AppUpdatePolicy.ParseManifest(manifestJson, out var remoteVersion, out string parseErr);
                 if (manifest == null)
@@ -568,7 +591,7 @@ namespace IslandOS.UI
                     tempPath,
                     remoteVerText,
                     currentVerText,
-                    cancellationToken).ConfigureAwait(false);
+                    effectiveToken).ConfigureAwait(false);
 
                 if (!string.Equals(actualSha256, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
@@ -610,6 +633,10 @@ namespace IslandOS.UI
 
                 return CurrentStatus;
             }
+            catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0)
+            {
+                return CurrentStatus;
+            }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 ResetStageToRestingState();
@@ -617,6 +644,11 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return CurrentStatus;
+                }
+
                 if (manual)
                 {
                     string reason = FormatUpdateError(ex);
@@ -640,7 +672,11 @@ namespace IslandOS.UI
                 {
                     TryDeleteFile(tempPath);
                 }
-                _checkGate.Release();
+                if (gateAcquired)
+                {
+                    _checkGate.Release();
+                }
+                EndOperation();
             }
         }
 
@@ -736,6 +772,12 @@ namespace IslandOS.UI
         public bool TryLaunchPendingUpdateNow(out string errorMessage)
         {
             errorMessage = "";
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                errorMessage = "Update service is disposed.";
+                return false;
+            }
+
             try
             {
                 if (_pending == null || string.IsNullOrWhiteSpace(_pending.InstallerPath) || !File.Exists(_pending.InstallerPath))
@@ -1005,15 +1047,71 @@ namespace IslandOS.UI
             catch { }
         }
 
-        public void Dispose()
+        private bool TryBeginOperation()
         {
-            if (_disposed) return;
-            _disposed = true;
-            try { _cts.Cancel(); } catch { }
+            lock (_lifecycleLock)
+            {
+                if (_disposeRequested || Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
+                _activeOps++;
+                return true;
+            }
+        }
+
+        private void EndOperation()
+        {
+            bool shouldDispose = false;
+            lock (_lifecycleLock)
+            {
+                _activeOps--;
+                if (_disposeRequested && _activeOps == 0 && !_resourcesDisposed)
+                {
+                    _resourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeManagedResources();
+            }
+        }
+
+        private void RequestDispose()
+        {
+            bool shouldDispose = false;
+            lock (_lifecycleLock)
+            {
+                _disposeRequested = true;
+                if (_activeOps == 0 && !_resourcesDisposed)
+                {
+                    _resourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeManagedResources();
+            }
+        }
+
+        private void DisposeManagedResources()
+        {
             try { _cts.Dispose(); } catch { }
             try { _checkGate.Dispose(); } catch { }
             try { _proxyClient?.Dispose(); } catch { }
             try { _directClient?.Dispose(); } catch { }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { _cts.Cancel(); } catch { }
+            RequestDispose();
         }
     }
 }

@@ -24,19 +24,79 @@ namespace IslandOS.UI
             public Func<Stream, CancellationToken, Task> PendingSerializer;
             public CancellationTokenSource DebounceCts;
             public long Version;
+            private int _activeIoOps;
+            private bool _ioDisposeRequested;
+            private bool _ioDisposed;
 
             public FileWriteState(string fullPath)
             {
                 FullPath = fullPath;
+            }
+
+            public bool TryBeginIo()
+            {
+                lock (SyncRoot)
+                {
+                    if (_ioDisposeRequested)
+                    {
+                        return false;
+                    }
+
+                    _activeIoOps++;
+                    return true;
+                }
+            }
+
+            public void EndIo()
+            {
+                bool shouldDispose = false;
+                lock (SyncRoot)
+                {
+                    _activeIoOps--;
+                    if (_ioDisposeRequested && _activeIoOps == 0 && !_ioDisposed)
+                    {
+                        _ioDisposed = true;
+                        shouldDispose = true;
+                    }
+                }
+
+                if (shouldDispose)
+                {
+                    try { IoLock.Dispose(); } catch { }
+                }
+            }
+
+            public void RequestIoDispose()
+            {
+                bool shouldDispose = false;
+                lock (SyncRoot)
+                {
+                    _ioDisposeRequested = true;
+                    if (_activeIoOps == 0 && !_ioDisposed)
+                    {
+                        _ioDisposed = true;
+                        shouldDispose = true;
+                    }
+                }
+
+                if (shouldDispose)
+                {
+                    try { IoLock.Dispose(); } catch { }
+                }
             }
         }
 
         private readonly ConcurrentDictionary<string, FileWriteState> _states =
             new ConcurrentDictionary<string, FileWriteState>(StringComparer.OrdinalIgnoreCase);
 
+        private readonly object _lifecycleLock = new object();
+        private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly TimeSpan _defaultDebounceDelay;
         private readonly JsonSerializerContext _serializerContext;
         private long _completedWriteCount;
+        private int _activeStoreOps;
+        private bool _disposeRequested;
+        private bool _storeResourcesDisposed;
         private int _disposed;
 
         public AsyncJsonStore(TimeSpan? defaultDebounceDelay = null, JsonSerializerContext serializerContext = null)
@@ -81,15 +141,38 @@ namespace IslandOS.UI
                 return Task.FromResult(default(T));
             }
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled<T>(cancellationToken);
+            }
+
+            if (!TryBeginStoreOp())
+            {
+                return Task.FromResult(default(T));
+            }
+
             string fullPath = Path.GetFullPath(filePath);
             var state = GetOrCreateState(fullPath);
 
             return Task.Run(async () =>
             {
-                await state.IoLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                bool ioEntered = false;
+                bool lockAcquired = false;
                 try
                 {
-                    if (!File.Exists(fullPath))
+                    if (!state.TryBeginIo())
+                    {
+                        return default(T);
+                    }
+                    ioEntered = true;
+
+                    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, cancellationToken);
+                    CancellationToken effectiveToken = linkedCts.Token;
+
+                    await state.IoLock.WaitAsync(effectiveToken).ConfigureAwait(false);
+                    lockAcquired = true;
+
+                    if (Volatile.Read(ref _disposed) != 0 || !File.Exists(fullPath))
                     {
                         return default(T);
                     }
@@ -107,12 +190,16 @@ namespace IslandOS.UI
                         return default(T);
                     }
 
-                    return await JsonSerializer.DeserializeAsync(fs, jsonTypeInfo, cancellationToken)
+                    return await JsonSerializer.DeserializeAsync(fs, jsonTypeInfo, effectiveToken)
                         .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (OperationCanceledException)
                 {
-                    throw;
+                    return default(T);
                 }
                 catch
                 {
@@ -120,9 +207,17 @@ namespace IslandOS.UI
                 }
                 finally
                 {
-                    state.IoLock.Release();
+                    if (lockAcquired)
+                    {
+                        state.IoLock.Release();
+                    }
+                    if (ioEntered)
+                    {
+                        state.EndIo();
+                    }
+                    EndStoreOp();
                 }
-            }, cancellationToken);
+            });
         }
 
         /// <summary>
@@ -209,33 +304,50 @@ namespace IslandOS.UI
         {
             ArgumentNullException.ThrowIfNull(writer);
 
-            if (string.IsNullOrWhiteSpace(filePath) || Volatile.Read(ref _disposed) != 0)
+            if (string.IsNullOrWhiteSpace(filePath) || !TryBeginStoreOp())
             {
                 return;
             }
 
-            string fullPath = Path.GetFullPath(filePath);
-            var state = GetOrCreateState(fullPath);
-            TimeSpan delay = debounceDelay ?? _defaultDebounceDelay;
-
-            CancellationTokenSource newCts;
-            CancellationTokenSource oldCts;
-            long version;
-
-            lock (state.SyncRoot)
+            bool scheduledBackgroundOp = false;
+            try
             {
-                state.PendingSerializer = writer;
-                state.Version++;
-                version = state.Version;
+                string fullPath = Path.GetFullPath(filePath);
+                var state = GetOrCreateState(fullPath);
+                TimeSpan delay = debounceDelay ?? _defaultDebounceDelay;
 
-                oldCts = state.DebounceCts;
-                newCts = new CancellationTokenSource();
-                state.DebounceCts = newCts;
+                CancellationTokenSource newCts = null;
+                CancellationTokenSource oldCts = null;
+                long version = 0;
+
+                lock (state.SyncRoot)
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        return;
+                    }
+
+                    state.PendingSerializer = writer;
+                    state.Version++;
+                    version = state.Version;
+
+                    oldCts = state.DebounceCts;
+                    newCts = new CancellationTokenSource();
+                    state.DebounceCts = newCts;
+                }
+
+                CancelAndDisposeQuietly(oldCts);
+
+                scheduledBackgroundOp = true;
+                _ = Task.Run(() => DebouncedWriteAsync(state, version, delay, newCts));
             }
-
-            CancelAndDisposeQuietly(oldCts);
-
-            _ = Task.Run(() => DebouncedWriteAsync(state, version, delay, newCts));
+            finally
+            {
+                if (!scheduledBackgroundOp)
+                {
+                    EndStoreOp();
+                }
+            }
         }
 
         /// <summary>
@@ -244,40 +356,48 @@ namespace IslandOS.UI
         /// </summary>
         public async Task FlushAllAsync(TimeSpan timeout)
         {
-            if (_states.IsEmpty)
+            if (_states.IsEmpty || !TryBeginStoreOp())
             {
                 return;
             }
 
-            using var timeoutCts = timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan
-                ? new CancellationTokenSource(timeout)
-                : new CancellationTokenSource();
-
-            var states = _states.Values;
-            var flushTasks = new Task[states.Count];
-            int idx = 0;
-
-            foreach (var state in states)
+            try
             {
-                CancellationTokenSource ctsToCancel;
-                lock (state.SyncRoot)
+                using var timeoutCts = timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan
+                    ? new CancellationTokenSource(timeout)
+                    : new CancellationTokenSource();
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, timeoutCts.Token);
+
+                var states = _states.Values;
+                var flushTasks = new Task[states.Count];
+                int idx = 0;
+
+                foreach (var state in states)
                 {
-                    ctsToCancel = state.DebounceCts;
-                    state.DebounceCts = null;
+                    CancellationTokenSource ctsToCancel;
+                    lock (state.SyncRoot)
+                    {
+                        ctsToCancel = state.DebounceCts;
+                        state.DebounceCts = null;
+                    }
+                    CancelAndDisposeQuietly(ctsToCancel);
+
+                    flushTasks[idx++] = FlushStateAsync(state, linkedCts.Token);
                 }
-                CancelAndDisposeQuietly(ctsToCancel);
 
-                flushTasks[idx++] = FlushStateAsync(state, timeoutCts.Token);
+                var allTask = Task.WhenAll(flushTasks);
+                if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+                {
+                    await Task.WhenAny(allTask, Task.Delay(timeout)).ConfigureAwait(false);
+                }
+                else
+                {
+                    await allTask.ConfigureAwait(false);
+                }
             }
-
-            var allTask = Task.WhenAll(flushTasks);
-            if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+            finally
             {
-                await Task.WhenAny(allTask, Task.Delay(timeout)).ConfigureAwait(false);
-            }
-            else
-            {
-                await allTask.ConfigureAwait(false);
+                EndStoreOp();
             }
         }
 
@@ -306,21 +426,22 @@ namespace IslandOS.UI
         {
             try
             {
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, ownCts.Token);
                 if (delay > TimeSpan.Zero)
                 {
-                    await Task.Delay(delay, ownCts.Token).ConfigureAwait(false);
+                    await Task.Delay(delay, linkedCts.Token).ConfigureAwait(false);
                 }
 
-                if (ownCts.IsCancellationRequested)
+                if (linkedCts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
                 {
                     return;
                 }
 
-                await FlushStateAsync(state, CancellationToken.None).ConfigureAwait(false);
+                await FlushStateAsync(state, _disposeCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                // Coalesced by a newer ScheduleSave or superseded by FlushAllAsync.
+                // Coalesced by a newer ScheduleSave or superseded by FlushAllAsync / Dispose.
             }
             catch
             {
@@ -342,14 +463,24 @@ namespace IslandOS.UI
                 {
                     try { ownCts.Dispose(); } catch { }
                 }
+
+                EndStoreOp();
             }
         }
 
         private async Task FlushStateAsync(FileWriteState state, CancellationToken cancellationToken)
         {
-            await state.IoLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!state.TryBeginIo())
+            {
+                return;
+            }
+
+            bool lockAcquired = false;
             try
             {
+                await state.IoLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lockAcquired = true;
+
                 while (true)
                 {
                     Func<Stream, CancellationToken, Task> serializer;
@@ -370,7 +501,7 @@ namespace IslandOS.UI
             }
             catch (OperationCanceledException)
             {
-                // Timed out during shutdown flush.
+                // Timed out during shutdown flush or canceled by Dispose.
             }
             catch
             {
@@ -378,7 +509,11 @@ namespace IslandOS.UI
             }
             finally
             {
-                state.IoLock.Release();
+                if (lockAcquired)
+                {
+                    state.IoLock.Release();
+                }
+                state.EndIo();
             }
         }
 
@@ -450,12 +585,75 @@ namespace IslandOS.UI
             try { cts.Dispose(); } catch { }
         }
 
+        private bool TryBeginStoreOp()
+        {
+            lock (_lifecycleLock)
+            {
+                if (_disposeRequested || Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
+                _activeStoreOps++;
+                return true;
+            }
+        }
+
+        private void EndStoreOp()
+        {
+            bool shouldDispose = false;
+            lock (_lifecycleLock)
+            {
+                _activeStoreOps--;
+                if (_disposeRequested && _activeStoreOps == 0 && !_storeResourcesDisposed)
+                {
+                    _storeResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeStoreManagedResources();
+            }
+        }
+
+        private void RequestStoreDispose()
+        {
+            bool shouldDispose = false;
+            lock (_lifecycleLock)
+            {
+                _disposeRequested = true;
+                if (_activeStoreOps == 0 && !_storeResourcesDisposed)
+                {
+                    _storeResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeStoreManagedResources();
+            }
+        }
+
+        private void DisposeStoreManagedResources()
+        {
+            foreach (var state in _states.Values)
+            {
+                state.RequestIoDispose();
+            }
+            try { _disposeCts.Dispose(); } catch { }
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
+
+            try { _disposeCts.Cancel(); } catch { }
 
             foreach (var state in _states.Values)
             {
@@ -466,8 +664,10 @@ namespace IslandOS.UI
                     state.DebounceCts = null;
                 }
                 CancelAndDisposeQuietly(cts);
-                state.IoLock.Dispose();
+                state.RequestIoDispose();
             }
+
+            RequestStoreDispose();
         }
     }
 }

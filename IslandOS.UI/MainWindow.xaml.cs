@@ -17837,8 +17837,17 @@ namespace IslandOS.UI
         {
             RunUiAction(nameof(CheckUpdate_Click), async () =>
             {
-                if (_appUpdateService == null) return;
-                await _appUpdateService.CheckAndDownloadAsync(manual: true);
+                if (_isExiting || _appUpdateService == null) return;
+                try
+                {
+                    await _appUpdateService.CheckAndDownloadAsync(manual: true);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             });
         }
 
