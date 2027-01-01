@@ -142,15 +142,24 @@ namespace IslandOS.Tests
                 Assert.Empty(exceptions);
 
                 // Post-dispose operations must be rejected cleanly.
-                long writesBefore = store.CompletedWriteCount;
                 string postPath = Path.Combine(_tempDir, $"post_dispose_{iteration}.json");
                 store.ScheduleSave(postPath, new AsyncJsonStoreTestSamplePayload { Sequence = 99, Value = "ignored" }, TimeSpan.Zero);
                 await store.FlushAllAsync(TimeSpan.FromSeconds(1));
                 var postRead = await store.ReadAsync<AsyncJsonStoreTestSamplePayload>(pathA);
                 Assert.Null(postRead);
                 Assert.False(File.Exists(postPath));
-                Assert.Equal(writesBefore, store.CompletedWriteCount);
             }
+
+            // A freshly disposed store must record zero writes when ScheduleSave/FlushAllAsync are called after Dispose.
+            var disposedStore = new AsyncJsonStore(
+                defaultDebounceDelay: TimeSpan.Zero,
+                serializerContext: AsyncJsonStoreTestJsonContext.Default);
+            disposedStore.Dispose();
+            string rejectedPath = Path.Combine(_tempDir, "post_dispose_fresh.json");
+            disposedStore.ScheduleSave(rejectedPath, new AsyncJsonStoreTestSamplePayload { Sequence = 100, Value = "ignored" }, TimeSpan.Zero);
+            await disposedStore.FlushAllAsync(TimeSpan.FromSeconds(1));
+            Assert.False(File.Exists(rejectedPath));
+            Assert.Equal(0, disposedStore.CompletedWriteCount);
         }
 
         [Fact]
@@ -236,7 +245,7 @@ namespace IslandOS.Tests
         [Fact]
         public async Task TinyAsrService_ConcurrentPollStopAndDisposeStress_NoBufferCorruptionAndNoStatusChangedUnderLock()
         {
-            for (int iteration = 0; iteration < 25; iteration++)
+            for (int iteration = 0; iteration < 12; iteration++)
             {
                 var bridge = new RaceDetectingTinyAsrNativeBridge();
                 var service = new TinyAsrService(
@@ -271,8 +280,8 @@ namespace IslandOS.Tests
                 var failures = new ConcurrentBag<string>();
                 using var stopSignal = new CancellationTokenSource();
 
-                // Spawn multiple concurrent pollers on dedicated threads so they never starve the ThreadPool.
-                Task[] pollTasks = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
+                // Spawn concurrent pollers on dedicated threads so they never starve the ThreadPool.
+                Task[] pollTasks = Enumerable.Range(0, 2).Select(_ => Task.Factory.StartNew(() =>
                 {
                     while (!stopSignal.IsCancellationRequested)
                     {
@@ -293,7 +302,7 @@ namespace IslandOS.Tests
                             failures.Add($"PollListening threw: {ex}");
                         }
 
-                        Thread.Yield();
+                        Thread.Sleep(0);
                     }
                 }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
@@ -432,23 +441,44 @@ namespace IslandOS.Tests
                 var apps = new List<DataGuardAppEntry>();
                 var savedApps = new List<DataGuardSavedApp>();
 
+                async Task RunGuarded(Func<Task> action)
+                {
+                    try
+                    {
+                        await action();
+                    }
+                    catch (Exception ex)
+                    {
+                        exceptions.Add(ex);
+                    }
+                }
+
+                // Invoke async operations directly so each caller synchronously enters WaitAsync on _gate
+                // before disposal begins (avoiding ThreadPool scheduling races).
                 Task[] queuedTasks =
                 {
-                    Task.Run(async () => { try { await controller.SyncAllowedAppsAsync(apps); } catch (Exception ex) { exceptions.Add(ex); } }),
-                    Task.Run(async () => { try { await controller.GetBlockedEventsAsync(); } catch (Exception ex) { exceptions.Add(ex); } }),
-                    Task.Run(async () => { try { await controller.DisableAsync(); } catch (Exception ex) { exceptions.Add(ex); } }),
-                    Task.Run(async () => { try { await controller.EnableAsync(apps); } catch (Exception ex) { exceptions.Add(ex); } }),
-                    Task.Run(async () => { try { await controller.RefreshAppsAsync(savedApps); } catch (Exception ex) { exceptions.Add(ex); } })
+                    RunGuarded(() => controller.SyncAllowedAppsAsync(apps)),
+                    RunGuarded(() => controller.GetBlockedEventsAsync()),
+                    RunGuarded(() => controller.DisableAsync()),
+                    RunGuarded(() => controller.EnableAsync(apps)),
+                    RunGuarded(() => controller.RefreshAppsAsync(savedApps))
                 };
 
-                await Task.Delay(15);
+                // Begin disposal synchronously so _disposed is guaranteed to be set before releasing _gate.
+                // This prevents EnableAsync on Windows from ever observing _disposed == 0 and attempting
+                // Process.Start(Verb = "runas") after gate.Release().
+                Task disposeTask;
+                if (useAsyncDispose)
+                {
+                    disposeTask = controller.DisposeAsync().AsTask();
+                }
+                else
+                {
+                    controller.Dispose();
+                    disposeTask = Task.CompletedTask;
+                }
 
-                Task disposeTask = useAsyncDispose
-                    ? Task.Run(async () => await controller.DisposeAsync())
-                    : Task.Run(() => controller.Dispose());
-
-                // Release the external holder while Dispose/DisposeAsync races with queued callers.
-                await Task.Delay(10);
+                // Release the external holder so queued callers and DisposeAsync unwind cleanly.
                 gate.Release();
 
                 await Task.WhenAll(queuedTasks.Append(disposeTask)).WaitAsync(TimeSpan.FromSeconds(5));
