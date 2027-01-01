@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
@@ -474,12 +476,26 @@ namespace IslandOS.Tests
             public int LoadCalls;
             public int UnloadCalls;
             public int DictationStartCalls;
+            public int DictationStopCalls;
             public int TranscribeCalls;
             public int DictationStartResult;
             public int UnloadResult = 1;
             public bool ThrowOnUnload;
             public string LastError = "";
+            public Func<string, int, int> OnDictationStart;
+            public Func<byte[], UIntPtr, int> OnDictationStop;
             public Func<string, string, int> OnTranscribe;
+
+            public static void WriteUtf8(byte[] buf, string text)
+            {
+                if (buf == null || buf.Length == 0) return;
+                Array.Clear(buf, 0, buf.Length);
+                if (string.IsNullOrEmpty(text)) return;
+                byte[] bytes = Encoding.UTF8.GetBytes(text);
+                int count = Math.Min(bytes.Length, buf.Length - 1);
+                Array.Copy(bytes, 0, buf, 0, count);
+                buf[count] = 0;
+            }
 
             public int LoadModels(string asrPath, string vadPath, uint threads)
             {
@@ -502,7 +518,7 @@ namespace IslandOS.Tests
             public int DictationStart(string lang, int autoStopOnSilence)
             {
                 Interlocked.Increment(ref DictationStartCalls);
-                return DictationStartResult;
+                return OnDictationStart != null ? OnDictationStart(lang, autoStopOnSilence) : DictationStartResult;
             }
 
             public int DictationPoll(byte[] committedBuf, UIntPtr committedMax, byte[] partialBuf, UIntPtr partialMax, out int isActive, out int eouTriggered)
@@ -512,7 +528,11 @@ namespace IslandOS.Tests
                 return 0;
             }
 
-            public int DictationStop(byte[] finalBuf, UIntPtr finalMax) => 0;
+            public int DictationStop(byte[] finalBuf, UIntPtr finalMax)
+            {
+                Interlocked.Increment(ref DictationStopCalls);
+                return OnDictationStop != null ? OnDictationStop(finalBuf, finalMax) : 0;
+            }
 
             public int TranscribeRecordingToSrt(string srtPath, string lang)
             {
@@ -716,6 +736,336 @@ namespace IslandOS.Tests
             Assert.Contains("private void TouchVoiceModelActivity()", codeBehind);
             Assert.Contains("_tinyAsrService?.TouchActivity();", codeBehind);
             Assert.DoesNotContain("_lastVoiceActiveTick > 0 && (nowTick - _lastVoiceActiveTick) >= 180_000", codeBehind);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_StopListeningAsync_ReturnsImmediatelyClearsStateAndDeliversFinalTranscript()
+        {
+            long clock = 10_000;
+            var stopEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (buf, _) =>
+                {
+                    stopEntered.TrySetResult(true);
+                    releaseStop.Task.GetAwaiter().GetResult();
+                    FakeTinyAsrNativeBridge.WriteUtf8(buf, "hello island");
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_StopAsyncTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            Assert.True((await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+            Assert.True(service.IsListening);
+
+            Task<string> stopTask = service.StopListeningAsync();
+
+            Assert.False(stopTask.IsCompleted);
+            Assert.False(service.IsListening);
+            Assert.True(service.IsStopping);
+            Assert.Equal("", service.GetSnapshot().LivePartialText);
+
+            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Interlocked.Exchange(ref clock, 22_000);
+            releaseStop.TrySetResult(true);
+
+            string finalText = await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("hello island", finalText);
+            Assert.False(service.IsStopping);
+            Assert.False(service.IsListening);
+            Assert.Equal(22_000, service.LastActivityTick);
+            Assert.Equal(1, bridge.DictationStopCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_StopListeningAsync_DoubleCallReusesInFlightTaskAndInvokesNativeOnce()
+        {
+            long clock = 15_000;
+            var stopEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (buf, _) =>
+                {
+                    stopEntered.TrySetResult(true);
+                    releaseStop.Task.GetAwaiter().GetResult();
+                    FakeTinyAsrNativeBridge.WriteUtf8(buf, "deduped tail");
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_DoubleStopTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            Assert.True((await service.StartListeningAsync(assistantMode: true, autoStopOnSilence: true)).Ok);
+
+            Task<string> firstStop = service.StopListeningAsync();
+            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Task<string> secondStop = service.StopListeningAsync();
+
+            Assert.Same(firstStop, secondStop);
+
+            releaseStop.TrySetResult(true);
+            string[] results = await Task.WhenAll(firstStop, secondStop).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal("deduped tail", results[0]);
+            Assert.Equal("deduped tail", results[1]);
+            Assert.Equal(1, bridge.DictationStopCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_StopListeningAsync_BlocksIdleUnloadWhileStopping()
+        {
+            long clock = 20_000;
+            var stopEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (_, _) =>
+                {
+                    stopEntered.TrySetResult(true);
+                    releaseStop.Task.GetAwaiter().GetResult();
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_StopUnloadTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            Assert.True((await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+
+            Task<string> stopTask = service.StopListeningAsync();
+            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(service.IsStopping);
+            Assert.False(service.IsIdlePastThreshold(clock + TinyAsrService.DefaultIdleUnloadMs));
+            Assert.False(service.TryUnloadModelsIfIdle());
+            Assert.Equal(0, bridge.UnloadCalls);
+
+            Interlocked.Exchange(ref clock, 35_000);
+            releaseStop.TrySetResult(true);
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(service.IsStopping);
+            Assert.False(service.IsIdlePastThreshold(35_000 + TinyAsrService.DefaultIdleUnloadMs - 1));
+            Assert.True(service.IsIdlePastThreshold(35_000 + TinyAsrService.DefaultIdleUnloadMs));
+            Assert.True(service.TryUnloadModelsIfIdle());
+            Assert.False(service.IsLoaded);
+            Assert.Equal(1, bridge.UnloadCalls);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_StartListeningAsync_SerializesBehindInFlightStop()
+        {
+            long clock = 30_000;
+            int stopCompleted = 0;
+            int startObservedStopCompleted = -1;
+            var stopEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (_, _) =>
+                {
+                    stopEntered.TrySetResult(true);
+                    releaseStop.Task.GetAwaiter().GetResult();
+                    Volatile.Write(ref stopCompleted, 1);
+                    return 0;
+                },
+                OnDictationStart = (_, _) =>
+                {
+                    if (Volatile.Read(ref stopCompleted) == 1)
+                    {
+                        startObservedStopCompleted = 1;
+                    }
+                    else if (startObservedStopCompleted < 0)
+                    {
+                        startObservedStopCompleted = 0;
+                    }
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_SerializeRestartTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            Assert.True((await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+            Assert.Equal(1, bridge.DictationStartCalls);
+
+            Task<string> stopTask = service.StopListeningAsync();
+            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var restartTask = service.StartListeningAsync(assistantMode: true, autoStopOnSilence: true);
+            await Task.Delay(40);
+            Assert.False(restartTask.IsCompleted);
+            Assert.Equal(1, bridge.DictationStartCalls);
+
+            releaseStop.TrySetResult(true);
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var restartResult = await restartTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(restartResult.Ok);
+            Assert.Equal(2, bridge.DictationStartCalls);
+            Assert.Equal(1, startObservedStopCompleted);
+            Assert.True(service.IsListening);
+            Assert.True(service.IsAssistantMode);
+        }
+
+        [Fact]
+        public async Task TinyAsrService_Dispose_WaitsForActiveStopBeforeUnloadingAndBoundsStuckStop()
+        {
+            long clock = 40_000;
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_DisposeActiveStopTest_" + Guid.NewGuid().ToString("N"));
+
+            // 1. Dispose waits for in-flight stop to finish before unloading models
+            var stopEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int stopFinished = 0;
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (_, _) =>
+                {
+                    stopEntered.TrySetResult(true);
+                    releaseStop.Task.GetAwaiter().GetResult();
+                    Volatile.Write(ref stopFinished, 1);
+                    return 0;
+                }
+            };
+
+            var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir,
+                disposeStopTimeoutMs: 2000);
+
+            Assert.True((await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+            Task<string> stopTask = service.StopListeningAsync();
+            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Task disposeTask = Task.Run(() => service.Dispose());
+            await Task.Delay(40);
+            Assert.Equal(0, bridge.UnloadCalls);
+
+            releaseStop.TrySetResult(true);
+            await Task.WhenAll(stopTask, disposeTask).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, Volatile.Read(ref stopFinished));
+            Assert.Equal(1, bridge.DictationStopCalls);
+            Assert.Equal(1, bridge.UnloadCalls);
+            Assert.False(service.IsLoaded);
+            Assert.Equal(0, service.LastActivityTick);
+
+            // 2. Dispose bounds wait if native stop hangs so window close cannot deadlock
+            var hungStopEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseHungStop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hungBridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (_, _) =>
+                {
+                    hungStopEntered.TrySetResult(true);
+                    releaseHungStop.Task.GetAwaiter().GetResult();
+                    return 0;
+                }
+            };
+
+            var hungService = new TinyAsrService(
+                hungBridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir,
+                disposeStopTimeoutMs: 80);
+
+            Assert.True((await hungService.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+            Task<string> hungStopTask = hungService.StopListeningAsync();
+            await hungStopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var sw = Stopwatch.StartNew();
+            hungService.Dispose();
+            sw.Stop();
+
+            Assert.True(sw.ElapsedMilliseconds < 1500, $"Dispose should stay bounded; took {sw.ElapsedMilliseconds}ms.");
+            Assert.Equal(1, hungBridge.UnloadCalls);
+            Assert.False(hungService.IsLoaded);
+
+            releaseHungStop.TrySetResult(true);
+            await hungStopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        [Fact]
+        public async Task TinyAsrService_StopListeningAsync_CallerReturnLatencyIsUnblockedFor200msNativeStop()
+        {
+            long clock = 50_000;
+            const int mockStopDelayMs = 200;
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                OnDictationStop = (buf, _) =>
+                {
+                    Thread.Sleep(mockStopDelayMs);
+                    FakeTinyAsrNativeBridge.WriteUtf8(buf, "final transcript");
+                    return 0;
+                }
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_LatencyTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            // Baseline: synchronous StopListening blocks caller thread for ~200 ms
+            Assert.True((await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+            var syncSw = Stopwatch.StartNew();
+            string syncText = service.StopListening();
+            syncSw.Stop();
+
+            Assert.Equal("final transcript", syncText);
+            Assert.True(syncSw.ElapsedMilliseconds >= 150, $"Expected sync stop to block caller >= 150ms, got {syncSw.ElapsedMilliseconds}ms.");
+
+            // After: async StopListeningAsync returns to caller immediately while native stop runs off-thread
+            Assert.True((await service.StartListeningAsync(assistantMode: false, autoStopOnSilence: false)).Ok);
+            var asyncCallSw = Stopwatch.StartNew();
+            Task<string> asyncStopTask = service.StopListeningAsync();
+            asyncCallSw.Stop();
+
+            Assert.True(asyncCallSw.ElapsedMilliseconds < 100, $"Expected StopListeningAsync caller return < 100ms, got {asyncCallSw.ElapsedMilliseconds}ms.");
+            Assert.True(asyncCallSw.ElapsedMilliseconds < syncSw.ElapsedMilliseconds);
+
+            string asyncText = await asyncStopTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("final transcript", asyncText);
+        }
+
+        [Fact]
+        public void MainWindowCodeBehind_UsesStopListeningAsyncInsteadOfSynchronousStopListening()
+        {
+            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.Contains("_tinyAsrService.StopListeningAsync()", codeBehind);
+            Assert.DoesNotContain("_tinyAsrService.StopListening()", codeBehind);
+            Assert.Contains("private Task StopVoiceListeningAndFinalizeAsync()", codeBehind);
+            Assert.DoesNotContain("StopVoiceListeningAndFinalize();", codeBehind);
+            Assert.Contains("RunUiAction(nameof(VoicePillStop_Click), StopVoiceListeningAndFinalizeAsync);", codeBehind);
+            Assert.Contains("RunUiAction(nameof(VoicePollTimer_Tick), async () =>", codeBehind);
         }
     }
 }
