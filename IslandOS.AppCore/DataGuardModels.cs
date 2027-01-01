@@ -307,7 +307,7 @@ namespace IslandOS.UI
         public List<DataGuardBlockedEvent> BlockedEvents { get; set; } = new List<DataGuardBlockedEvent>();
     }
 
-    public sealed class DataGuardBlockedEvent
+    public sealed partial class DataGuardBlockedEvent
     {
         public string ExecutablePath { get; set; } = "";
         public string DisplayName { get; set; } = "";

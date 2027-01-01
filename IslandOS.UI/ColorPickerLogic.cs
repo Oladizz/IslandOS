@@ -201,7 +201,7 @@ namespace IslandOS.UI
     /// Owns a frozen virtual-desktop BGRA8 snapshot buffer and supports O(1) pixel sampling,
     /// per-monitor slice extraction, magnified loupe rendering, and immediate buffer disposal.
     /// </summary>
-    public sealed class ColorPickerSnapshot : IDisposable
+    public sealed partial class ColorPickerSnapshot : IDisposable
     {
         private byte[] _bgraPixels;
         private bool _disposed;

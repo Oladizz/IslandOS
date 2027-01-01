@@ -18,7 +18,7 @@ namespace IslandOS.UI
     /// <c>CreateMemoryResourceNotification(LowMemoryResourceNotification)</c>.
     /// Blocks on a kernel notification handle with zero periodic polling while memory is healthy.
     /// </summary>
-    public sealed class MemoryPressureMonitor : IDisposable
+    public sealed partial class MemoryPressureMonitor : IDisposable
     {
         private const int LowMemoryResourceNotification = 0;
         private const uint WAIT_OBJECT_0 = 0x00000000;
@@ -3397,7 +3397,7 @@ namespace IslandOS.UI
         long LastUsedTimeStart,
         long LastUsedTimeStop);
 
-    public sealed class PrivacyIndicatorMonitor : IDisposable
+    public sealed partial class PrivacyIndicatorMonitor : IDisposable
     {
         private const string MicConsentStoreSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
         private const string CameraConsentStoreSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";

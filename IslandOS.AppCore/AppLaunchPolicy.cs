@@ -42,6 +42,28 @@ namespace IslandOS.UI
 
         public static readonly TimeSpan SingleInstanceRetryInterval = TimeSpan.FromMilliseconds(100);
         public static readonly TimeSpan SmokeTestExitDelay = TimeSpan.FromSeconds(2);
+        public static readonly TimeSpan SmokeTestInitialSettleDelay = TimeSpan.FromMilliseconds(400);
+        public static readonly TimeSpan SmokeTestStepDelay = TimeSpan.FromMilliseconds(100);
+        public static readonly TimeSpan SmokeTestCollapseSettleDelay = TimeSpan.FromMilliseconds(350);
+        public const string SmokeTestCompletedMarker = "Smoke test completed cleanly.";
+
+        /// <summary>
+        /// Ordered list of all 11 tabs exercised during --smoke-test expansion and tab switching.
+        /// </summary>
+        public static readonly string[] SmokeTestTabSequence =
+        {
+            "Media",
+            "System",
+            "DataGuard",
+            "Record",
+            "Voice",
+            "Calendar",
+            "Tasks",
+            "Clipboard",
+            "Shelf",
+            "Pomodoro",
+            "Settings"
+        };
 
         public static bool ShouldScheduleSmokeTestExit(bool isSmokeTest)
         {

@@ -16,12 +16,23 @@ namespace IslandOS.UI
         private static readonly SingleInstanceLock _singleInstanceLock = new SingleInstanceLock(SingleInstanceMutexName);
         internal static bool IsAutoStartupLaunch { get; private set; }
         internal static bool IsSmokeTest { get; private set; }
-        internal static bool SmokeTestFailed { get; private set; }
+        private static volatile bool _smokeTestFailed;
+        internal static bool SmokeTestFailed => _smokeTestFailed;
 
-        internal static void MarkSmokeTestFailed()
+        internal static void MarkSmokeTestFailed(string reason = null, Exception ex = null)
         {
-            SmokeTestFailed = true;
+            _smokeTestFailed = true;
             Environment.ExitCode = 1;
+
+            if (!string.IsNullOrWhiteSpace(reason) || ex != null)
+            {
+                string detail = ex != null
+                    ? $"{reason ?? "Smoke test failure"}: {ex}"
+                    : reason;
+                string line = $"FATAL ERROR (smoke-test): {detail}";
+                try { Console.Error.WriteLine(line); } catch { }
+                WriteAppLog(line);
+            }
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
