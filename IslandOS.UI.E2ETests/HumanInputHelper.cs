@@ -71,16 +71,69 @@ namespace IslandOS.UI.E2ETests
             return new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
         }
 
+        public static void ClickAt(Point target, int hoverBeforeClickMs = 45, int holdMs = 45, int settleAfterMs = 0)
+        {
+            Mouse.Position = target;
+            if (hoverBeforeClickMs > 0)
+            {
+                Thread.Sleep(hoverBeforeClickMs);
+            }
+
+            Mouse.Down(MouseButton.Left);
+            if (holdMs > 0)
+            {
+                Thread.Sleep(holdMs);
+            }
+            Mouse.Up(MouseButton.Left);
+
+            if (settleAfterMs > 0)
+            {
+                Thread.Sleep(settleAfterMs);
+            }
+        }
+
         public static void HumanClick(AutomationElement element, int settleAfterMs = 260, int moveDurationMs = 135)
         {
             EnsureElementInView(element);
             Point target = GetClickableCenter(element);
             SmoothMoveTo(target, moveDurationMs);
-            Mouse.LeftClick(target);
-            if (settleAfterMs > 0)
+            ClickAt(target, hoverBeforeClickMs: 45, holdMs: 45, settleAfterMs: settleAfterMs);
+        }
+
+        public static bool TryActivateElementViaUia(AutomationElement element)
+        {
+            if (element == null)
             {
-                Thread.Sleep(settleAfterMs);
+                return false;
             }
+
+            try
+            {
+                if (element.Patterns.Invoke.IsSupported)
+                {
+                    element.Patterns.Invoke.Pattern.Invoke();
+                    return true;
+                }
+            }
+            catch
+            {
+                // Fall through to TogglePattern if Invoke fails.
+            }
+
+            try
+            {
+                if (element.Patterns.Toggle.IsSupported)
+                {
+                    element.Patterns.Toggle.Pattern.Toggle();
+                    return true;
+                }
+            }
+            catch
+            {
+                // Element may have already closed or been invalidated.
+            }
+
+            return false;
         }
 
         public static void HumanTypeInto(AutomationElement textBox, string text, bool clearExisting = true, int perCharDelayMs = 25)

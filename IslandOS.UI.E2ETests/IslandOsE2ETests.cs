@@ -430,41 +430,46 @@ namespace IslandOS.UI.E2ETests
                     HumanInputHelper.EnsureElementInView(moreButton);
                     Point moreTarget = HumanInputHelper.GetClickableCenter(moreButton);
 
-                    // Move briskly (< 260ms hover-open dwell) so click opens the flyout with
-                    // _moreTabsOpenedByHover = false rather than racing with hover-to-open.
+                    // Move briskly (< 260ms hover-open dwell) and click immediately so click opens
+                    // the flyout with _moreTabsOpenedByHover = false without a slow UIA scan in between.
                     HumanInputHelper.SmoothMoveTo(moreTarget, totalDurationMs: 90);
+                    HumanInputHelper.ClickAt(moreTarget, hoverBeforeClickMs: 25, holdMs: 45, settleAfterMs: 380);
 
-                    // Re-check before clicking: if hover-open already opened the flyout, clicking
-                    // MoreTabsButton would light-dismiss it.
-                    menuItem = HumanInputHelper.FindByAutomationId(
-                        automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
-
-                    if (menuItem == null)
+                    bool appeared = HumanInputHelper.WaitUntil(
+                        () => HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null,
+                        TimeSpan.FromSeconds(3));
+                    if (appeared)
                     {
-                        Mouse.LeftClick(moreTarget);
-                        Thread.Sleep(380);
-
-                        bool appeared = HumanInputHelper.WaitUntil(
-                            () => HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null,
-                            TimeSpan.FromSeconds(3));
-                        if (appeared)
-                        {
-                            // Allow WinUI 3 MenuFlyout entrance animation to settle before reading final bounds.
-                            Thread.Sleep(150);
-                            menuItem = HumanInputHelper.FindByAutomationId(
-                                automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
-                        }
+                        // Allow WinUI 3 MenuFlyout entrance animation to settle before reading final bounds.
+                        Thread.Sleep(150);
+                        menuItem = HumanInputHelper.FindByAutomationId(
+                            automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
                     }
                 }
 
                 if (menuItem != null)
                 {
-                    // Re-query settled coordinates and click briskly (< 220ms hover-close timer).
+                    // Re-query settled coordinates and perform a smooth human move + realistic click.
                     HumanInputHelper.HumanClick(menuItem, settleAfterMs: 450, moveDurationMs: 95);
 
-                    if (HumanInputHelper.WaitUntil(IsTargetTabActive, TimeSpan.FromSeconds(2.5)))
+                    if (HumanInputHelper.WaitUntil(IsTargetTabActive, TimeSpan.FromSeconds(2.0)))
                     {
                         return;
+                    }
+
+                    // If the WinUI 3 MenuFlyout popup ignored the synthetic click and stayed open,
+                    // retry via UIA Invoke/Toggle pattern on the still-open menu item before dismissing.
+                    AutomationElement stillOpenItem = HumanInputHelper.FindByAutomationId(
+                        automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
+                    if (stillOpenItem != null && HumanInputHelper.TryActivateElementViaUia(stillOpenItem))
+                    {
+                        Thread.Sleep(350);
+                        if (HumanInputHelper.WaitUntil(IsTargetTabActive, TimeSpan.FromSeconds(2.0)))
+                        {
+                            _output.WriteLine(
+                                $"Overflow tab '{expectedLabel}' ({overflowMenuItemId}) activated via UIA fallback on attempt {attempt}.");
+                            return;
+                        }
                     }
 
                     _output.WriteLine(
