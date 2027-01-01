@@ -298,9 +298,11 @@ namespace IslandOS.Tests
 
             using (var controller = new ScreenRecorderController())
             {
-                controller.StartCommandPipeServer(
-                    cmd => Task.FromResult($"ACK:{cmd}"),
-                    testPipeName);
+                Assert.True(
+                    controller.StartCommandPipeServer(
+                        cmd => Task.FromResult($"ACK:{cmd}"),
+                        testPipeName),
+                    "Expected primary command pipe server to bind.");
 
                 // First command succeeds over the hardened same-user pipe
                 var first = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
@@ -314,9 +316,11 @@ namespace IslandOS.Tests
 
                 // A second controller instance fails cleanly on FirstPipeInstance without disrupting the owner
                 using var duplicate = new ScreenRecorderController();
-                duplicate.StartCommandPipeServer(
-                    cmd => Task.FromResult($"DUP:{cmd}"),
-                    testPipeName);
+                Assert.False(
+                    duplicate.StartCommandPipeServer(
+                        cmd => Task.FromResult($"DUP:{cmd}"),
+                        testPipeName),
+                    "Expected duplicate server to fail cleanly on FirstPipeInstance.");
 
                 var third = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
                 Assert.True(third.Ok, $"Expected original server to remain active, got: {third.Response}");
@@ -325,13 +329,49 @@ namespace IslandOS.Tests
 
             // After Dispose(), the pipe handle is released immediately so a new instance can bind cleanly
             using var replacement = new ScreenRecorderController();
-            replacement.StartCommandPipeServer(
-                cmd => Task.FromResult($"NEW:{cmd}"),
-                testPipeName);
+            Assert.True(
+                replacement.StartCommandPipeServer(
+                    cmd => Task.FromResult($"NEW:{cmd}"),
+                    testPipeName),
+                "Expected replacement server to bind immediately after Dispose.");
 
             var afterDispose = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
             Assert.True(afterDispose.Ok, $"Expected replacement server to bind after Dispose, got: {afterDispose.Response}");
             Assert.Equal("NEW:status", afterDispose.Response);
+        }
+
+        [Fact]
+        public async Task CommandPipe_RapidDisposeAndRebind_RepeatedlySucceedsWithSyncAndAsyncDispose()
+        {
+            string testPipeName = "IslandOS.RecorderCmd.Rebind." + Guid.NewGuid().ToString("N");
+
+            for (int i = 0; i < 6; i++)
+            {
+                var controller = new ScreenRecorderController();
+                try
+                {
+                    Assert.True(
+                        controller.StartCommandPipeServer(
+                            cmd => Task.FromResult($"GEN{i}:{cmd}"),
+                            testPipeName),
+                        $"Expected generation {i} server to bind immediately after previous dispose.");
+
+                    var response = await ScreenRecorderController.SendCliCommandAsync("status", testPipeName, timeoutMs: 2500);
+                    Assert.True(response.Ok, $"Expected generation {i} command to succeed, got: {response.Response}");
+                    Assert.Equal($"GEN{i}:status", response.Response);
+                }
+                finally
+                {
+                    if (i % 2 == 0)
+                    {
+                        controller.Dispose();
+                    }
+                    else
+                    {
+                        await controller.DisposeAsync();
+                    }
+                }
+            }
         }
 
         [Theory]
