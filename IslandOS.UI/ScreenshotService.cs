@@ -171,6 +171,75 @@ namespace IslandOS.UI
             }
         }
 
+        private const int SM_XVIRTUALSCREEN = 76;
+        private const int SM_YVIRTUALSCREEN = 77;
+        private const int SM_CXVIRTUALSCREEN = 78;
+        private const int SM_CYVIRTUALSCREEN = 79;
+
+        public static async Task<(bool Ok, ColorPickerSnapshot Snapshot, string Error)> CaptureVirtualDesktopSnapshotAsync(
+            int x,
+            int y,
+            int width,
+            int height,
+            IntPtr excludeHwnd,
+            bool alreadyExcluded)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return (false, null, "Color picker is only supported on Windows.");
+            }
+
+            bool temporarilyExcluded = false;
+            try
+            {
+                if (width <= 0 || height <= 0)
+                {
+                    x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                    height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                    if (width <= 0 || height <= 0)
+                    {
+                        x = 0;
+                        y = 0;
+                        width = GetSystemMetrics(0);  // SM_CXSCREEN
+                        height = GetSystemMetrics(1); // SM_CYSCREEN
+                    }
+                }
+
+                if (width <= 0 || height <= 0)
+                {
+                    return (false, null, "Could not determine desktop dimensions.");
+                }
+
+                if (!alreadyExcluded && excludeHwnd != IntPtr.Zero)
+                {
+                    ScreenRecorderController.SetExcludeFromCapture(excludeHwnd, true);
+                    temporarilyExcluded = true;
+                    await Task.Delay(35).ConfigureAwait(false);
+                }
+
+                byte[] pixels = await Task.Run(() => CaptureBgraPixels(x, y, width, height)).ConfigureAwait(false);
+                if (pixels == null)
+                {
+                    return (false, null, "Screen capture failed.");
+                }
+
+                return (true, new ColorPickerSnapshot(x, y, width, height, pixels), "");
+            }
+            catch (Exception ex)
+            {
+                return (false, null, ex.Message);
+            }
+            finally
+            {
+                if (temporarilyExcluded && excludeHwnd != IntPtr.Zero)
+                {
+                    try { ScreenRecorderController.SetExcludeFromCapture(excludeHwnd, false); } catch { }
+                }
+            }
+        }
+
         internal static byte[] CaptureBgraPixels(int x, int y, int width, int height)
         {
             if (!OperatingSystem.IsWindows() || width <= 0 || height <= 0) return null;

@@ -52,7 +52,8 @@ namespace IslandOS.UI
         OptimizeMemory,
         Help,
         ActiveWindowAction,
-        KeepAwakeControl
+        KeepAwakeControl,
+        PickColor
     }
 
     public sealed class VoiceIntent
@@ -339,6 +340,19 @@ namespace IslandOS.UI
                 lower == "snap screen" || lower == "grab screen" || lower == "take a screen shot")
             {
                 return VoiceIntent.Match(VoiceIntentKind.TakeScreenshot, raw);
+            }
+
+            // 3b. Screen color picker / eyedropper
+            if (lower == "pick color" || lower == "pick a color" || lower == "pick screen color" ||
+                lower == "color picker" || lower == "colour picker" ||
+                lower == "open color picker" || lower == "launch color picker" || lower == "start color picker" ||
+                lower == "eyedropper" || lower == "eye dropper" ||
+                lower == "open eyedropper" || lower == "open eye dropper" ||
+                lower == "sample color" || lower == "sample pixel" || lower == "sample screen color" ||
+                lower == "grab color" || lower == "grab a color" || lower == "get color" ||
+                lower == "what color is this" || lower == "what colour is this")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.PickColor, raw);
             }
 
             // 4. Optimize RAM / Memory
