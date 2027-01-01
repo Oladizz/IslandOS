@@ -21,6 +21,7 @@ namespace IslandOS.UI
         public bool ShowSystemHuds { get; set; } = true;
         public bool ShowIdleMetrics { get; set; } = true;
         public bool AutoUpdateEnabled { get; set; } = true;
+        public bool WatchDownloadsFolder { get; set; } = true;
         public string PreferredMusicApp { get; set; } = "Spotify";
         public string CollapsedShellStyle { get; set; } = "FloatingPill";
         public bool FocusUiMode { get; set; } = true;

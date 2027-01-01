@@ -533,6 +533,12 @@ namespace IslandOS.UI
         private bool _updateReadyToInstall = false;
         private bool _updateBannerShown = false;
 
+        // Unified Downloads Watcher & Collapsed Progress Ring State
+        private DownloadsWatcherService _downloadsWatcherService;
+        private UnifiedDownloadFeed _unifiedDownloadFeed;
+        private UnifiedDownloadSnapshot _latestDownloadSnapshot = UnifiedDownloadSnapshot.Idle;
+        private bool _watchDownloadsFolder = true;
+
         // Telegram TinyASR Voice Typing, Captions & Siri-like Assistant State
         private TinyAsrService _tinyAsrService;
         private ExternalTextFocusMonitor _externalTextFocusMonitor;
@@ -1142,6 +1148,7 @@ namespace IslandOS.UI
                 InitializeVoiceAndShellTimers();
                 InitializeScreenRecorder();
                 InitializeAppUpdater();
+                InitializeDownloadsWatcher();
                 SetupMediaSync();
                 SetupClipboardManager();
                 InitializeDataGuard();
@@ -1266,6 +1273,10 @@ namespace IslandOS.UI
             bool showMicPrivacy = _privacyUsageState.IsMicInUse && !_isRecordingActive && !_isVoiceListeningActive;
             bool showCameraPrivacy = _privacyUsageState.IsCameraInUse && !_isRecordingActive && !_isVoiceListeningActive;
             bool showLowBattery = _isLowBatteryBadgeVisible;
+            bool showDownload = _latestDownloadSnapshot != null
+                && _latestDownloadSnapshot.ShouldShowBadge
+                && !_isRecordingActive
+                && !_isVoiceListeningActive;
 
             return new CollapsedStatusBadgesState(
                 ShowRamBadge: showRam,
@@ -1279,7 +1290,8 @@ namespace IslandOS.UI
                 ShowMicMutedBadge: showMicMuted,
                 ShowMicPrivacyBadge: showMicPrivacy,
                 ShowCameraPrivacyBadge: showCameraPrivacy,
-                ShowLowBatteryBadge: showLowBattery);
+                ShowLowBatteryBadge: showLowBattery,
+                ShowDownloadBadge: showDownload);
         }
 
         private void UpdateCollapsedState(bool recalculateSize = true)
@@ -1398,6 +1410,8 @@ namespace IslandOS.UI
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
+
+            ApplyCollapsedDownloadVisuals(badges.ShowDownloadBadge);
 
             if (CollapsedKeepAwakeIndicator != null)
             {
@@ -5246,6 +5260,122 @@ namespace IslandOS.UI
             ExpandIsland("Settings");
         }
 
+        private void CollapsedDownloadIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isRecordingActive) return;
+            var snap = _latestDownloadSnapshot;
+            var item = snap?.PrimaryDownload;
+            if (item == null)
+            {
+                return;
+            }
+
+            if (item.Source == DownloadSource.Browser)
+            {
+                if (snap.State == DownloadVisualState.Completed && !string.IsNullOrWhiteSpace(item.FinalFilePath))
+                {
+                    SyncDownloadActionFlyoutItems(item);
+                    CollapsedDownloadActionFlyout?.ShowAt(CollapsedDownloadIndicator);
+                    return;
+                }
+
+                string downloadsDir = _downloadsWatcherService?.WatchedDirectory
+                    ?? KnownFolderResolver.TryGetDownloadsFolderPath();
+                if (!string.IsNullOrWhiteSpace(downloadsDir) && Directory.Exists(downloadsDir))
+                {
+                    ProcessLauncher.TryStartShell(downloadsDir);
+                }
+                return;
+            }
+
+            if (snap.State == DownloadVisualState.Completed || snap.State == DownloadVisualState.Failed)
+            {
+                _unifiedDownloadFeed?.DismissCompletionCue();
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.TargetTab))
+            {
+                ExpandIsland(item.TargetTab);
+            }
+        }
+
+        private void SyncDownloadActionFlyoutItems(UnifiedDownloadItem item)
+        {
+            bool hasFile = item != null
+                && item.Source == DownloadSource.Browser
+                && !string.IsNullOrWhiteSpace(item.FinalFilePath)
+                && File.Exists(item.FinalFilePath);
+
+            if (CollapsedDownloadOpenFileMenuItem != null)
+            {
+                CollapsedDownloadOpenFileMenuItem.IsEnabled = hasFile;
+            }
+            if (CollapsedDownloadAddToShelfMenuItem != null)
+            {
+                CollapsedDownloadAddToShelfMenuItem.IsEnabled = hasFile;
+            }
+            if (CollapsedDownloadRevealMenuItem != null)
+            {
+                CollapsedDownloadRevealMenuItem.IsEnabled = hasFile;
+            }
+        }
+
+        private void CollapsedDownloadOpenFile_Click(object sender, RoutedEventArgs e)
+        {
+            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
+            {
+                return;
+            }
+
+            ProcessLauncher.TryStartShell(item.FinalFilePath);
+            _unifiedDownloadFeed?.DismissCompletionCue();
+        }
+
+        private void CollapsedDownloadAddToShelf_Click(object sender, RoutedEventArgs e)
+        {
+            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
+            {
+                return;
+            }
+
+            EnsureShelfHydrated();
+            var added = _shelfController.AddFiles(new[] { item.FinalFilePath });
+            if (added.Count > 0)
+            {
+                SaveShelf();
+                UpdateShelfHeaderAndSize();
+                _accessibilityAnnouncer?.AnnounceStatus(
+                    $"Added {item.Title} to Shelf",
+                    UnifiedDownloadFeed.DownloadAnnouncementActivityId,
+                    actionCompleted: true);
+            }
+
+            _unifiedDownloadFeed?.DismissCompletionCue();
+        }
+
+        private void CollapsedDownloadReveal_Click(object sender, RoutedEventArgs e)
+        {
+            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
+            {
+                return;
+            }
+
+            string args = ShelfFileActionService.BuildExplorerSelectArguments(item.FinalFilePath);
+            if (!string.IsNullOrWhiteSpace(args))
+            {
+                ProcessLauncher.TryStartShell("explorer.exe", args);
+            }
+            _unifiedDownloadFeed?.DismissCompletionCue();
+        }
+
+        private void CollapsedDownloadDismiss_Click(object sender, RoutedEventArgs e)
+        {
+            _unifiedDownloadFeed?.DismissCompletionCue();
+        }
+
         private void CollapsedKeepAwakeIndicator_Click(object sender, RoutedEventArgs e)
         {
             ExpandIsland("System");
@@ -6117,6 +6247,7 @@ namespace IslandOS.UI
                         if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
                         if (IdleMetricsToggle != null) IdleMetricsToggle.IsOn = _showIdleMetrics;
                         if (FocusUiModeToggle != null) FocusUiModeToggle.IsOn = _focusUiMode;
+                        if (WatchDownloadsToggle != null) WatchDownloadsToggle.IsOn = _watchDownloadsFolder;
                         if (AutoUpdateToggle != null) AutoUpdateToggle.IsOn = _autoUpdateEnabled;
                     }
                     finally
@@ -6754,6 +6885,21 @@ namespace IslandOS.UI
             SyncActiveTimers();
         }
 
+        private void WatchDownloadsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (!_isUiInitialized || _isLoadingSettings || WatchDownloadsToggle == null) return;
+            _watchDownloadsFolder = WatchDownloadsToggle.IsOn;
+            if (_downloadsWatcherService != null)
+            {
+                _downloadsWatcherService.SetEnabled(_watchDownloadsFolder);
+            }
+            if (!_watchDownloadsFolder)
+            {
+                _unifiedDownloadFeed?.ClearBrowserDownloads();
+            }
+            SaveSettings();
+        }
+
         private void AutoUpdateToggle_Toggled(object sender, RoutedEventArgs e)
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
@@ -7240,6 +7386,7 @@ namespace IslandOS.UI
                         _showSystemHuds = doc.ShowSystemHuds;
                         _showIdleMetrics = doc.ShowIdleMetrics;
                         _autoUpdateEnabled = doc.AutoUpdateEnabled;
+                        _watchDownloadsFolder = doc.WatchDownloadsFolder;
                         _focusUiMode = doc.FocusUiMode;
                         if (Enum.TryParse<CollapsedShellStyle>(doc.CollapsedShellStyle, ignoreCase: true, out var parsedShell))
                         {
@@ -7281,6 +7428,15 @@ namespace IslandOS.UI
                     if (VoiceTriggerModeCombo != null) VoiceTriggerModeCombo.SelectedIndex = (int)_voiceTriggerMode;
                     if (_tinyAsrService != null) _tinyAsrService.NoiseCancellationEnabled = _voiceNoiseCancellationEnabled;
                     SyncVoiceNoiseCancelUi();
+                    if (WatchDownloadsToggle != null) WatchDownloadsToggle.IsOn = _watchDownloadsFolder;
+                    if (_downloadsWatcherService != null)
+                    {
+                        _downloadsWatcherService.SetEnabled(_watchDownloadsFolder);
+                        if (!_watchDownloadsFolder)
+                        {
+                            _unifiedDownloadFeed?.ClearBrowserDownloads();
+                        }
+                    }
                     if (AutoUpdateToggle != null) AutoUpdateToggle.IsOn = _autoUpdateEnabled;
                     if (_appUpdateService != null) _appUpdateService.AutoUpdateEnabled = _autoUpdateEnabled;
                     if (PreferredMusicAppText != null) PreferredMusicAppText.Text = _preferredMusicApp;
@@ -7343,6 +7499,7 @@ namespace IslandOS.UI
                     ShowSystemHuds = _showSystemHuds,
                     ShowIdleMetrics = _showIdleMetrics,
                     AutoUpdateEnabled = _autoUpdateEnabled,
+                    WatchDownloadsFolder = _watchDownloadsFolder,
                     CollapsedShellStyle = _collapsedShellStyle.ToString(),
                     FocusUiMode = _focusUiMode,
                     VoiceTriggerMode = _voiceTriggerMode.ToString(),
@@ -8836,6 +8993,26 @@ namespace IslandOS.UI
             try { _moreTabsHoverCloseTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
             try { _appUpdateService?.Dispose(); } catch { }
+            try
+            {
+                if (_downloadsWatcherService != null)
+                {
+                    _downloadsWatcherService.SnapshotChanged -= OnBrowserDownloadsSnapshotChanged;
+                    _downloadsWatcherService.Dispose();
+                    _downloadsWatcherService = null;
+                }
+            }
+            catch { }
+            try
+            {
+                if (_unifiedDownloadFeed != null)
+                {
+                    _unifiedDownloadFeed.StateChanged -= OnUnifiedDownloadStateChanged;
+                    _unifiedDownloadFeed.Dispose();
+                    _unifiedDownloadFeed = null;
+                }
+            }
+            catch { }
             try { _micMeterTimer?.Stop(); } catch { }
             try { _voicePollTimer?.Stop(); } catch { }
             try { _topLineContrastTimer?.Stop(); } catch { }
@@ -16612,6 +16789,8 @@ namespace IslandOS.UI
         {
             if (snapshot == null) return;
 
+            _unifiedDownloadFeed?.ReportAppUpdateStatus(snapshot);
+
             bool ready = snapshot.Stage == UpdateStage.ReadyToInstall;
             bool portableNotice = snapshot.Stage == UpdateStage.PortableNotifyOnly;
             bool failed = snapshot.Stage == UpdateStage.Failed;
@@ -16684,6 +16863,158 @@ namespace IslandOS.UI
                         _accessibilityAnnouncer?.AnnounceStatus(updateStatusMessage, "islandos-update-status");
                     }
                 }
+            }
+        }
+
+        private void InitializeDownloadsWatcher()
+        {
+            try
+            {
+                if (_unifiedDownloadFeed == null)
+                {
+                    _unifiedDownloadFeed = new UnifiedDownloadFeed();
+                    _unifiedDownloadFeed.StateChanged += OnUnifiedDownloadStateChanged;
+                }
+
+                if (_downloadsWatcherService == null)
+                {
+                    _downloadsWatcherService = new DownloadsWatcherService();
+                    _downloadsWatcherService.SnapshotChanged += OnBrowserDownloadsSnapshotChanged;
+                }
+
+                if (_watchDownloadsFolder)
+                {
+                    _downloadsWatcherService.Start();
+                }
+
+                if (_appUpdateService != null)
+                {
+                    _unifiedDownloadFeed.ReportAppUpdateStatus(_appUpdateService.CurrentStatus);
+                }
+
+                if (_tinyAsrService != null)
+                {
+                    _unifiedDownloadFeed.ReportTinyAsrStatus(_tinyAsrService.GetSnapshot());
+                }
+            }
+            catch { }
+        }
+
+        private void OnBrowserDownloadsSnapshotChanged(DownloadsWatcherSnapshot snapshot)
+        {
+            _unifiedDownloadFeed?.ReportBrowserSnapshot(snapshot);
+        }
+
+        private void OnUnifiedDownloadStateChanged(UnifiedDownloadSnapshot snapshot)
+        {
+            if (snapshot == null || _hardwareMonitorsDisposed) return;
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+
+                _latestDownloadSnapshot = snapshot;
+                UpdateCollapsedState();
+
+                if (snapshot.Announcement != null)
+                {
+                    if (snapshot.Announcement.IsAlert)
+                    {
+                        _accessibilityAnnouncer?.AnnounceAlert(
+                            snapshot.Announcement.Message,
+                            snapshot.Announcement.ActivityId);
+                    }
+                    else
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus(
+                            snapshot.Announcement.Message,
+                            snapshot.Announcement.ActivityId,
+                            actionCompleted: true);
+                    }
+                }
+            });
+        }
+
+        private void ApplyCollapsedDownloadVisuals(bool showBadge)
+        {
+            if (CollapsedDownloadIndicator == null) return;
+
+            var snap = _latestDownloadSnapshot;
+            var item = snap?.PrimaryDownload;
+            if (!showBadge || snap == null || item == null)
+            {
+                CollapsedDownloadIndicator.Visibility = Visibility.Collapsed;
+                if (CollapsedDownloadProgressRing != null)
+                {
+                    CollapsedDownloadProgressRing.IsActive = false;
+                }
+                return;
+            }
+
+            CollapsedDownloadIndicator.Visibility = Visibility.Visible;
+
+            bool isActive = snap.State == DownloadVisualState.Active;
+            bool isCompleted = snap.State == DownloadVisualState.Completed;
+            bool isFailed = snap.State == DownloadVisualState.Failed;
+
+            if (CollapsedDownloadProgressRing != null)
+            {
+                CollapsedDownloadProgressRing.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+                CollapsedDownloadProgressRing.IsIndeterminate = item.IsIndeterminate;
+                CollapsedDownloadProgressRing.IsActive = isActive;
+                if (!item.IsIndeterminate)
+                {
+                    CollapsedDownloadProgressRing.Value = Math.Clamp(item.Percent, 0, 100);
+                }
+                CollapsedDownloadProgressRing.Foreground = item.Source == DownloadSource.AppUpdate
+                    ? GetCachedBrush(0xFF, 0x34, 0xD3, 0x99)
+                    : GetCachedBrush(0xFF, 0x38, 0xBD, 0xF8);
+            }
+
+            if (CollapsedDownloadCompleteIcon != null)
+            {
+                CollapsedDownloadCompleteIcon.Visibility = (isCompleted || isFailed) ? Visibility.Visible : Visibility.Collapsed;
+                CollapsedDownloadCompleteIcon.Glyph = isFailed ? "\uE783" : "\uE73E";
+                CollapsedDownloadCompleteIcon.Foreground = isFailed
+                    ? GetCachedBrush(0xFF, 0xF8, 0x71, 0x71)
+                    : GetCachedBrush(0xFF, 0x34, 0xD3, 0x99);
+            }
+
+            if (CollapsedDownloadText != null)
+            {
+                CollapsedDownloadText.Text = item.CompactLabel ?? string.Empty;
+                CollapsedDownloadText.Foreground = isFailed
+                    ? GetCachedBrush(0xFF, 0xFC, 0xA5, 0xA5)
+                    : isCompleted
+                        ? GetCachedBrush(0xFF, 0xA7, 0xF3, 0xD0)
+                        : GetCachedBrush(0xFF, 0xE0, 0xF2, 0xFE);
+            }
+
+            if (isFailed)
+            {
+                CollapsedDownloadIndicator.Background = GetCachedBrush(0x33, 0xEF, 0x44, 0x44);
+                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0xFF, 0xF8, 0x71, 0x71);
+            }
+            else if (isCompleted)
+            {
+                CollapsedDownloadIndicator.Background = GetCachedBrush(0x33, 0x10, 0xB9, 0x81);
+                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0xFF, 0x2D, 0xD4, 0x82);
+            }
+            else
+            {
+                CollapsedDownloadIndicator.Background = GetCachedBrush(0x33, 0x38, 0xBD, 0xF8);
+                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0xFF, 0x38, 0xBD, 0xF8);
+            }
+
+            SyncDownloadActionFlyoutItems(item);
+
+            if (!string.IsNullOrWhiteSpace(item.TooltipText))
+            {
+                ToolTipService.SetToolTip(CollapsedDownloadIndicator, item.TooltipText);
+            }
+            if (!string.IsNullOrWhiteSpace(item.AccessibleName))
+            {
+                AutomationProperties.SetName(CollapsedDownloadIndicator, item.AccessibleName);
             }
         }
 
@@ -18223,6 +18554,8 @@ namespace IslandOS.UI
         private void UpdateVoiceUi(TinyAsrStatusSnapshot snap)
         {
             if (snap == null) return;
+
+            _unifiedDownloadFeed?.ReportTinyAsrStatus(snap);
 
             if (VoiceStatusText != null)
             {

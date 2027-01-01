@@ -38,7 +38,8 @@ namespace IslandOS.UI
         bool ShowMicMutedBadge = false,
         bool ShowMicPrivacyBadge = false,
         bool ShowCameraPrivacyBadge = false,
-        bool ShowLowBatteryBadge = false)
+        bool ShowLowBatteryBadge = false,
+        bool ShowDownloadBadge = false)
     {
         public static CollapsedStatusBadgesState None => default;
 
@@ -54,7 +55,8 @@ namespace IslandOS.UI
             + (ShowMicMutedBadge ? 1 : 0)
             + (ShowMicPrivacyBadge ? 1 : 0)
             + (ShowCameraPrivacyBadge ? 1 : 0)
-            + (ShowLowBatteryBadge ? 1 : 0);
+            + (ShowLowBatteryBadge ? 1 : 0)
+            + (ShowDownloadBadge ? 1 : 0);
 
         public bool HasAnyVisible => VisibleCount > 0;
     }
@@ -216,6 +218,7 @@ namespace IslandOS.UI
         public const double MicMutedBadgeWidthDip = 22;
         public const double PrivacyDotBadgeWidthDip = 12;
         public const double LowBatteryBadgeWidthDip = 54;
+        public const double DownloadBadgeWidthDip = 64;
 
         public const double ExpandedCompactTabLogicalWidthDip = 392;
         public const double ExpandedMediumTabLogicalWidthDip = 456;
@@ -839,6 +842,7 @@ namespace IslandOS.UI
             if (badges.ShowMicPrivacyBadge) width += PrivacyDotBadgeWidthDip;
             if (badges.ShowCameraPrivacyBadge) width += PrivacyDotBadgeWidthDip;
             if (badges.ShowLowBatteryBadge) width += LowBatteryBadgeWidthDip;
+            if (badges.ShowDownloadBadge) width += DownloadBadgeWidthDip;
 
             width += (count - 1) * BadgeRailItemSpacingDip;
             return width;
