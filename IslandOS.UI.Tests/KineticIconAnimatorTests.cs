@@ -210,6 +210,14 @@ namespace IslandOS.UI.Tests
             Assert.Contains("AccessibilityView.Raw", toggleSource);
             Assert.Contains("AutomationProperties.SetName", toggleSource);
 
+            string cueSource = File.ReadAllText(FindRepoFile("IslandOS.UI", "Controls", "SemanticCueView.cs"));
+            Assert.Contains("KineticIconAnimator.AttachCenteredPivot", cueSource);
+            Assert.Contains("KineticIconAnimator.AnimateActiveIndicator", cueSource);
+            Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap", cueSource);
+            Assert.Contains("KineticIconAnimator.PlayScaleSpringPop", cueSource);
+            Assert.Contains("AccessibilityView.Raw", cueSource);
+            Assert.Contains("AutomationProperties.SetName", cueSource);
+
             string mainSource = File.ReadAllText(FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs"));
             Assert.Contains("KineticIconAnimator.PlayScaleSpringPop(icon)", mainSource);
             Assert.Contains("KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon", mainSource);
@@ -219,7 +227,7 @@ namespace IslandOS.UI.Tests
             Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap(DeviceAlertIcon", mainSource);
             Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap(SysMicMuteIcon", mainSource);
             Assert.Contains("KineticIconAnimator.PlayScaleSpringPop(ClipboardChipIcon)", mainSource);
-            Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap(BatteryIcon", mainSource);
+            Assert.Contains("CollapsedBatteryCue.Glyph =", mainSource);
             Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap(BatterySlideIcon", mainSource);
             Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap(RecordOptMicIcon", mainSource);
             Assert.Contains("KineticIconAnimator.PlayGlyphCrossfadeSwap(RecordOptSysAudioIcon", mainSource);

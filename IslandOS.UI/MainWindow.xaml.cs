@@ -630,6 +630,8 @@ namespace IslandOS.UI
         private int _latestBatteryPercent = 100;
         private bool _batteryVisualsInitialized = false;
         private int _lastRenderedBatteryPercent = -1;
+        private string _lastBatteryStateLabel = "Battery";
+        private string _lastBatteryPercentText = "100%";
         private Windows.System.Power.BatteryStatus _lastRenderedBatteryStatus;
         private Windows.System.Power.PowerSupplyStatus _lastRenderedPowerSupplyStatus;
         private Windows.System.Power.EnergySaverStatus _lastRenderedEnergySaverStatus;
@@ -1291,13 +1293,24 @@ namespace IslandOS.UI
                 CollapsedPomodoroIndicator.Visibility = Visibility.Visible;
                 int m = _timeRemaining / 60;
                 int s = _timeRemaining % 60;
-                CollapsedPomodoroText.Text = $"{m:D2}:{s:D2}";
+                string timerDisplay = $"{m:D2}:{s:D2}";
+                var (pomoGlyph, pomoState) = SemanticCuePolicy.ResolvePomodoroCue(_isBreakPhase);
+                var pomoForeground = _isBreakPhase
+                    ? GetCachedBrush(0xFF, 0x6E, 0xE7, 0xB7)
+                    : GetCachedBrush(0xFF, 0xFB, 0xBF, 0x24);
                 CollapsedPomodoroIndicator.Background = _isBreakPhase
                     ? GetCachedBrush(0x33, 0x10, 0xB9, 0x81)
                     : GetCachedBrush(0x33, 0xF5, 0x9E, 0x0B);
-                CollapsedPomodoroText.Foreground = _isBreakPhase
-                    ? GetCachedBrush(0xFF, 0x6E, 0xE7, 0xB7)
-                    : GetCachedBrush(0xFF, 0xFB, 0xBF, 0x24);
+                if (CollapsedPomodoroCue != null)
+                {
+                    CollapsedPomodoroCue.Glyph = pomoGlyph;
+                    CollapsedPomodoroCue.ValueText = timerDisplay;
+                    CollapsedPomodoroCue.StateIndicator = pomoState;
+                    CollapsedPomodoroCue.GlyphForeground = pomoForeground;
+                    CollapsedPomodoroCue.ValueForeground = pomoForeground;
+                }
+                string phaseLabel = _isBreakPhase ? "Break timer" : "Focus timer";
+                AutomationProperties.SetName(CollapsedPomodoroIndicator, $"{phaseLabel}: {timerDisplay} remaining. Open Pomodoro module");
             }
             else
             {
@@ -1307,13 +1320,19 @@ namespace IslandOS.UI
             if (badges.ShowRamBadge)
             {
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
-                CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
                 string snoozeSuffix = _ramAlertHysteresisPolicy.IsSnoozedForSession ? " (popups snoozed)" : "";
                 AutomationProperties.SetName(CollapsedRamIndicator, $"High RAM warning: {_latestRamPercent}% used{snoozeSuffix}. Open System module");
                 bool critical = _latestRamPercent >= 90;
+                var (ramGlyph, ramState) = SemanticCuePolicy.ResolveRamCue(_latestRamPercent);
                 CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
-                CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
-                CollapsedRamText.Foreground = critical ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
+                if (CollapsedRamCue != null)
+                {
+                    CollapsedRamCue.Glyph = ramGlyph;
+                    CollapsedRamCue.ValueText = SemanticCuePolicy.FormatRamBadgeValue(_latestRamPercent);
+                    CollapsedRamCue.StateIndicator = ramState;
+                    CollapsedRamCue.GlyphForeground = critical ? _brushRamCritical : _brushRamWarning;
+                    CollapsedRamCue.ValueForeground = critical ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
+                }
             }
             else
             {
@@ -2026,7 +2045,6 @@ namespace IslandOS.UI
             {
                 if (payload.Mode == "Volume")
                 {
-                    OsdHudLabel.Text = payload.IsMuted ? "Muted" : "Vol";
                     string nextOsdGlyph = payload.IsMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
                     if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
                     {
@@ -2049,7 +2067,6 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    OsdHudLabel.Text = "Bright";
                     string nextOsdGlyph = "\uE706";
                     if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
                     {
@@ -2088,14 +2105,26 @@ namespace IslandOS.UI
         {
             _deviceAlertTargetTab = payload.TargetTab;
 
+            DeviceAlertCueVisual visual = SemanticCuePolicy.ResolveDeviceAlertVisual(payload.Title, payload.Subtitle, payload.Glyph);
             DeviceAlertIconBg.Fill = GetCachedBrush(48, payload.Accent.R, payload.Accent.G, payload.Accent.B);
-            KineticIconAnimator.PlayGlyphCrossfadeSwap(DeviceAlertIcon, payload.Glyph);
+            KineticIconAnimator.PlayGlyphCrossfadeSwap(DeviceAlertIcon, visual.Glyph);
             KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, 10.0f);
             var accentBrush = GetCachedBrush(payload.Accent.A, payload.Accent.R, payload.Accent.G, payload.Accent.B);
             DeviceAlertIcon.Foreground = accentBrush;
-            DeviceAlertTitle.Text = payload.Title;
-            DeviceAlertSubtitle.Text = payload.Subtitle ?? "";
+            if (DeviceAlertStateIndicator != null)
+            {
+                bool showIndicator = visual.State == SemanticCueState.Active
+                    || visual.State == SemanticCueState.Warning
+                    || visual.State == SemanticCueState.Critical;
+                DeviceAlertStateIndicator.Background = accentBrush;
+                DeviceAlertStateIndicator.Width = visual.State == SemanticCueState.Critical ? 12 : 10;
+                DeviceAlertStateIndicator.Visibility = showIndicator ? Visibility.Visible : Visibility.Collapsed;
+            }
+            DeviceAlertSubtitle.Text = visual.ValueText;
             DeviceAlertSubtitle.Foreground = accentBrush;
+            DeviceAlertSubtitle.Visibility = string.IsNullOrWhiteSpace(visual.ValueText)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
 
             UpdateCollapsedState();
 
@@ -2110,8 +2139,8 @@ namespace IslandOS.UI
 
             _accessibilityAnnouncer?.AnnounceAlert(
                 AccessibilityAnnouncementPolicy.FormatBatteryAlert(
-                    payload.StateLabel ?? BatteryStateLabel?.Text,
-                    payload.BatteryText ?? BatteryText?.Text),
+                    payload.StateLabel ?? _lastBatteryStateLabel,
+                    payload.BatteryText ?? _lastBatteryPercentText),
                 AccessibilityAnnouncementPolicy.BatteryAlertActivityId);
         }
 
@@ -2119,16 +2148,20 @@ namespace IslandOS.UI
         {
             if (ClipboardChipIcon != null)
             {
-                ClipboardChipIcon.Glyph = payload.IsImage ? "\uEB9F" : "\uE8C8";
+                ClipboardChipIcon.Glyph = payload.IsImage ? SemanticCuePolicy.ImageCopyGlyph : SemanticCuePolicy.CopyGlyph;
                 KineticIconAnimator.PlayScaleSpringPop(ClipboardChipIcon);
                 KineticIconAnimator.PlayRotationNudge(ClipboardChipIcon, 10.0f);
             }
-            if (ClipboardChipText != null)
+            if (ClipboardChipCheckIcon != null)
             {
-                ClipboardChipText.Text = payload.IsImage ? "Image copied" : "Copied";
+                KineticIconAnimator.PlayScaleSpringPop(ClipboardChipCheckIcon);
             }
 
             UpdateCollapsedState();
+
+            _accessibilityAnnouncer?.AnnounceStatus(
+                payload.IsImage ? "Image copied to clipboard" : "Copied to clipboard",
+                actionCompleted: true);
         }
 
         private void HideNotificationBanner(bool restorePreviousFocus = false)
@@ -3243,27 +3276,27 @@ namespace IslandOS.UI
                         break;
                     }
                     case CollapsedLayerKind.Recording:
-                        _targetWidth = 382;
+                        _targetWidth = 368;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.VoiceListening:
-                        _targetWidth = 268;
+                        _targetWidth = VoicePillLiveText != null && VoicePillLiveText.Visibility == Visibility.Visible ? 268 : 128;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.OsdHud:
-                        _targetWidth = 252;
+                        _targetWidth = 208;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.DeviceAlert:
-                        _targetWidth = string.IsNullOrWhiteSpace(DeviceAlertSubtitle.Text) ? 185 : 246;
+                        _targetWidth = DeviceAlertSubtitle != null && DeviceAlertSubtitle.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(DeviceAlertSubtitle.Text) ? 186 : 104;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.BatteryAlert:
-                        _targetWidth = 195;
+                        _targetWidth = 116;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.ClipboardChip:
-                        _targetWidth = 152;
+                        _targetWidth = 96;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.TopLine:
@@ -9008,7 +9041,7 @@ namespace IslandOS.UI
 
                         MediaSourceStatusText.Text = appName;
                         MediaSourceDot.Visibility = _isMediaPlaying ? Visibility.Visible : Visibility.Collapsed;
-                        MediaSourceDot.Fill = GetCachedBrush(255, 29, 185, 84);
+                        MediaSourceDot.Foreground = GetCachedBrush(255, 29, 185, 84);
 
                         bool shuffle = playbackInfo.IsShuffleActive ?? false;
                         MediaShuffleBtn.IsChecked = shuffle;
@@ -9617,7 +9650,7 @@ namespace IslandOS.UI
                 if (MediaSourceDot != null)
                 {
                     MediaSourceDot.Visibility = Visibility.Visible;
-                    MediaSourceDot.Fill = GetCachedBrush(255, 56, 189, 248);
+                    MediaSourceDot.Foreground = GetCachedBrush(255, 56, 189, 248);
                 }
 
                 bool launched = false;
@@ -10083,9 +10116,9 @@ namespace IslandOS.UI
                 _lastRenderedPowerSupplyStatus = powerSupply;
                 _lastRenderedEnergySaverStatus = energySaver;
 
-                BatteryText.Text = $"{visual.ChargePercent}%";
-                BatterySlideText.Text = $"{visual.ChargePercent}%";
-                BatteryStateLabel.Text = visual.Label;
+                _lastBatteryStateLabel = visual.Label;
+                _lastBatteryPercentText = $"{visual.ChargePercent}%";
+                BatterySlideText.Text = _lastBatteryPercentText;
 
                 string nextGlyph = visual.Glyph;
                 SolidColorBrush nextBrush = visual.Tone switch
@@ -10096,19 +10129,33 @@ namespace IslandOS.UI
                     BatteryVisualTone.EnergySaver => _brushStatusConnectedGreen,
                     _ => _brushSkyBlue
                 };
+                SemanticCueState batteryCueState = visual.Tone switch
+                {
+                    BatteryVisualTone.Charging => SemanticCueState.Active,
+                    BatteryVisualTone.EnergySaver => SemanticCueState.Active,
+                    BatteryVisualTone.Low => SemanticCueState.Warning,
+                    BatteryVisualTone.Critical => SemanticCueState.Critical,
+                    _ => SemanticCueState.None
+                };
+
+                if (CollapsedBatteryCue != null)
+                {
+                    bool statusChanged = wasInitialized && prevStatus != status;
+                    bool glyphChanged = !string.Equals(CollapsedBatteryCue.Glyph, nextGlyph, StringComparison.Ordinal);
+                    CollapsedBatteryCue.ValueText = _lastBatteryPercentText;
+                    CollapsedBatteryCue.Glyph = nextGlyph;
+                    CollapsedBatteryCue.GlyphForeground = nextBrush;
+                    CollapsedBatteryCue.ValueForeground = nextBrush;
+                    CollapsedBatteryCue.StateIndicator = batteryCueState;
+                    if (statusChanged && !glyphChanged)
+                    {
+                        CollapsedBatteryCue.TriggerAttentionPop();
+                    }
+                }
 
                 if (wasInitialized)
                 {
                     bool statusChanged = prevStatus != status;
-                    if (!string.Equals(BatteryIcon.Glyph, nextGlyph, StringComparison.Ordinal))
-                    {
-                        KineticIconAnimator.PlayGlyphCrossfadeSwap(BatteryIcon, nextGlyph);
-                    }
-                    else if (statusChanged && BatteryIcon.IsLoaded)
-                    {
-                        KineticIconAnimator.PlayScaleSpringPop(BatteryIcon);
-                    }
-
                     if (!string.Equals(BatterySlideIcon.Glyph, nextGlyph, StringComparison.Ordinal))
                     {
                         KineticIconAnimator.PlayGlyphCrossfadeSwap(BatterySlideIcon, nextGlyph);
@@ -10120,12 +10167,9 @@ namespace IslandOS.UI
                 }
                 else
                 {
-                    BatteryIcon.Glyph = nextGlyph;
                     BatterySlideIcon.Glyph = nextGlyph;
                 }
 
-                BatteryIcon.Foreground = nextBrush;
-                BatteryText.Foreground = nextBrush;
                 BatterySlideIcon.Foreground = nextBrush;
 
                 if (badgeChanged)
@@ -10179,7 +10223,7 @@ namespace IslandOS.UI
                 Priority: isCritical ? EphemeralCuePriority.CriticalBattery : EphemeralCuePriority.BatteryAlert,
                 CoalesceKey: "battery",
                 DurationMs: 4000,
-                Payload: new BatteryCuePayload(BatteryStateLabel?.Text, BatteryText?.Text),
+                Payload: new BatteryCuePayload(_lastBatteryStateLabel, _lastBatteryPercentText),
                 IsPassive: true,
                 IsCritical: isCritical,
                 RequeueOnPreempt: true));
@@ -13917,31 +13961,37 @@ namespace IslandOS.UI
             }
 
             var elapsed = _recorderController.RefreshElapsed();
+            RecordingPillCueVisual recCue = SemanticCuePolicy.ResolveRecordingCue(elapsed, _recorderController.State.IsPaused);
             if (RecPillTimerText != null)
             {
-                string timerText = _recorderController.State.IsPaused
-                    ? "PAUSED"
-                    : ScreenRecorderPathHelper.FormatDuration(elapsed);
-                RecPillTimerText.Text = timerText;
-                AutomationProperties.SetName(
-                    RecPillTimerText,
-                    _recorderController.State.IsPaused
-                        ? "Recording paused"
-                        : $"Recording elapsed time {timerText}");
+                RecPillTimerText.Text = recCue.TimerText;
+                AutomationProperties.SetName(RecPillTimerText, recCue.AccessibleTimerName);
             }
 
-            if (RecPillDot != null)
+            if (RecPillStatusIcon != null)
             {
+                if (!string.Equals(RecPillStatusIcon.Glyph, recCue.Glyph, StringComparison.Ordinal))
+                {
+                    KineticIconAnimator.PlayGlyphCrossfadeSwap(RecPillStatusIcon, recCue.Glyph);
+                }
+
                 if (_recorderController.State.IsPaused)
                 {
-                    RecPillDot.Fill = GetCachedBrush(255, 245, 158, 11); // Amber when paused
-                    RecPillDot.Opacity = 1.0;
+                    RecPillStatusIcon.Foreground = GetCachedBrush(255, 245, 158, 11); // Amber when paused
+                    RecPillStatusIcon.Opacity = 1.0;
                 }
                 else
                 {
-                    _recDotPulseOn = !_recDotPulseOn;
-                    RecPillDot.Fill = GetCachedBrush(255, 239, 68, 68);
-                    RecPillDot.Opacity = _recDotPulseOn ? 1.0 : 0.35;
+                    RecPillStatusIcon.Foreground = GetCachedBrush(255, 239, 68, 68);
+                    if (KineticIconAnimator.IsAnimationsEnabled())
+                    {
+                        _recDotPulseOn = !_recDotPulseOn;
+                        RecPillStatusIcon.Opacity = _recDotPulseOn ? 1.0 : 0.45;
+                    }
+                    else
+                    {
+                        RecPillStatusIcon.Opacity = 1.0;
+                    }
                 }
             }
         }
@@ -14006,11 +14056,11 @@ namespace IslandOS.UI
             }
 
             // Noise Cancellation (Pill + Panel)
-            if (RecPillNcBtn != null && RecPillNcText != null)
+            if (RecPillNcBtn != null)
             {
                 RecPillNcBtn.IsChecked = s.NoiseCancellationEnabled;
                 RecPillNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x26, 0x06, 0xB6, 0xD4) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
-                RecPillNcText.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 148, 163, 184);
+                RecPillNcBtn.GlyphForeground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 148, 163, 184);
                 AutomationHelper.UpdateRecorderNoiseCancellationButton(RecPillNcBtn, s.NoiseCancellationEnabled, ncShortcut);
             }
             if (RecordOptNcBtn != null && RecordOptNcIcon != null && RecordOptNcText != null)
@@ -14089,11 +14139,11 @@ namespace IslandOS.UI
             }
 
             // Captions (CC) via Telegram TinyASR (Pill + Panel)
-            if (RecPillCcBtn != null && RecPillCcText != null)
+            if (RecPillCcBtn != null)
             {
                 RecPillCcBtn.IsChecked = s.CaptionsEnabled;
                 RecPillCcBtn.Background = s.CaptionsEnabled ? GetCachedBrush(0x26, 0x22, 0xD3, 0xEE) : GetCachedBrush(0x1F, 0xFF, 0xFF, 0xFF);
-                RecPillCcText.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 148, 163, 184);
+                RecPillCcBtn.GlyphForeground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 148, 163, 184);
                 AutomationHelper.UpdateRecorderCaptionsButton(RecPillCcBtn, s.CaptionsEnabled);
             }
             if (RecordOptCcBtn != null && RecordOptCcIcon != null)
@@ -14208,7 +14258,11 @@ namespace IslandOS.UI
                 if (RecordMicTestBanner != null) RecordMicTestBanner.Visibility = Visibility.Visible;
                 if (RecordMicWaveBars != null) RecordMicWaveBars.Visibility = Visibility.Visible;
                 if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Collapsed;
-                if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 239, 68, 68);
+                if (RecordMicTestDot != null)
+                {
+                    RecordMicTestDot.Glyph = SemanticCuePolicy.MicOnGlyph;
+                    RecordMicTestDot.Foreground = GetCachedBrush(255, 239, 68, 68);
+                }
                 if (RecordMicTestStageText != null) RecordMicTestStageText.Text = $"Recording ({modeLabel}) — 4.0s left, speak now...";
                 if (RecordStatusText != null) RecordStatusText.Text = $"Recording 4s mic test ({modeLabel}) — speak now...";
                 RecalculateTargetSize();
@@ -14220,7 +14274,11 @@ namespace IslandOS.UI
 
                 if (!result.Ok)
                 {
-                    if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 245, 158, 11);
+                    if (RecordMicTestDot != null)
+                    {
+                        RecordMicTestDot.Glyph = SemanticCuePolicy.WarningGlyph;
+                        RecordMicTestDot.Foreground = GetCachedBrush(255, 245, 158, 11);
+                    }
                     if (RecordMicWaveBars != null) RecordMicWaveBars.Visibility = Visibility.Collapsed;
                     if (RecordMicTestStageText != null) RecordMicTestStageText.Text = result.Error;
                     if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Visible;
@@ -14234,7 +14292,11 @@ namespace IslandOS.UI
 
                 // Stage 2: Playing back synchronously on background thread via Win32 PlaySoundW
                 if (RecordTestNcBtn != null) RecordTestNcBtn.Content = "Playing...";
-                if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 16, 185, 129);
+                if (RecordMicTestDot != null)
+                {
+                    RecordMicTestDot.Glyph = "\uE768";
+                    RecordMicTestDot.Foreground = GetCachedBrush(255, 16, 185, 129);
+                }
                 if (RecordMicWaveBars != null) RecordMicWaveBars.Visibility = Visibility.Collapsed;
                 if (RecordMicTestStageText != null) RecordMicTestStageText.Text = $"Playing back ({modeLabel} • Peak {peakPct}%)...";
                 if (RecordStatusText != null) RecordStatusText.Text = $"Playing back 4s test ({modeLabel})...";
@@ -14249,7 +14311,11 @@ namespace IslandOS.UI
                 if (peak < 0.01f)
                 {
                     string warn = "No mic sound detected (0%) — check Mic Mute or Windows Mic Privacy.";
-                    if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 245, 158, 11);
+                    if (RecordMicTestDot != null)
+                    {
+                        RecordMicTestDot.Glyph = SemanticCuePolicy.WarningGlyph;
+                        RecordMicTestDot.Foreground = GetCachedBrush(255, 245, 158, 11);
+                    }
                     if (RecordMicTestStageText != null) RecordMicTestStageText.Text = "No mic audio detected (0%)";
                     if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Visible;
                     if (RecordStatusText != null) RecordStatusText.Text = warn;
@@ -14259,7 +14325,11 @@ namespace IslandOS.UI
                 string doneMsg = played
                     ? $"Finished playing ({modeLabel} • Peak {peakPct}%). Toggle NC to compare."
                     : $"Recorded ({modeLabel} • Peak {peakPct}%), playback failed.";
-                if (RecordMicTestDot != null) RecordMicTestDot.Fill = GetCachedBrush(255, 52, 211, 153);
+                if (RecordMicTestDot != null)
+                {
+                    RecordMicTestDot.Glyph = SemanticCuePolicy.CheckMarkGlyph;
+                    RecordMicTestDot.Foreground = GetCachedBrush(255, 52, 211, 153);
+                }
                 if (RecordMicTestStageText != null) RecordMicTestStageText.Text = played
                     ? $"Finished playing • Peak {peakPct}% ({modeLabel})"
                     : $"Recorded (Peak {peakPct}%) — playback unavailable";
@@ -17698,17 +17768,22 @@ namespace IslandOS.UI
 
             if (VoicePillLiveText != null)
             {
-                VoicePillLiveText.Text = TinyAsrService.AreModelsDownloaded()
-                    ? (assistantMode ? "Listening for command..." : "Listening...")
-                    : "Downloading voice model...";
+                VoicePillLiveText.Text = string.Empty;
+                VoicePillLiveText.Visibility = Visibility.Collapsed;
             }
 
-            if (VoicePillDot != null)
+            if (VoicePillModeIcon != null)
             {
-                VoicePillDot.Fill = assistantMode
+                VoicePillModeIcon.Glyph = SemanticCuePolicy.ResolveVoiceModeGlyph(assistantMode);
+                VoicePillModeIcon.Foreground = assistantMode
                     ? GetCachedBrush(255, 129, 140, 248) // Indigo for Assistant
                     : GetCachedBrush(255, 34, 211, 238); // Cyan for Dictation
             }
+
+            _accessibilityAnnouncer?.AnnounceStatus(
+                TinyAsrService.AreModelsDownloaded()
+                    ? (assistantMode ? "Listening for command" : "Voice dictation listening")
+                    : "Downloading voice model");
 
             // Ensure dictation always targets the external foreground window, whether starting from
             // the expanded Voice panel or while collapsed with IslandOS holding foreground focus.
@@ -17875,13 +17950,22 @@ namespace IslandOS.UI
 
             if (VoicePillLiveText != null)
             {
-                string preview = !string.IsNullOrWhiteSpace(partial)
-                    ? partial
-                    : (!string.IsNullOrWhiteSpace(committed)
-                        ? committed
-                        : (_tinyAsrService.IsAssistantMode ? "Listening for command..." : "Listening..."));
-                VoicePillLiveText.Text = preview;
-                if (VoiceLiveMeterLabel != null) VoiceLiveMeterLabel.Text = preview;
+                string transcript = SemanticCuePolicy.ResolveVoicePillTranscript(partial, committed);
+                bool hasTranscript = !string.IsNullOrWhiteSpace(transcript);
+                Visibility nextVisibility = hasTranscript ? Visibility.Visible : Visibility.Collapsed;
+                bool visibilityChanged = VoicePillLiveText.Visibility != nextVisibility;
+                VoicePillLiveText.Text = transcript;
+                VoicePillLiveText.Visibility = nextVisibility;
+                if (visibilityChanged && !_isExpanded)
+                {
+                    RecalculateTargetSize();
+                }
+                if (VoiceLiveMeterLabel != null)
+                {
+                    VoiceLiveMeterLabel.Text = hasTranscript
+                        ? transcript
+                        : (_tinyAsrService.IsAssistantMode ? "Listening for command..." : "Listening...");
+                }
             }
 
             if (eouTriggered || !isActive)

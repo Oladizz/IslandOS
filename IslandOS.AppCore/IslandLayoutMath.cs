@@ -205,11 +205,11 @@ namespace IslandOS.UI
         public const double MinCollapsedMediaNoTitleWidthDip = 165;
         public const double MinCollapsedMediaWithTitleWidthDip = 225;
 
-        public const double RamBadgeWidthDip = 80;
+        public const double RamBadgeWidthDip = 54;
         public const double DataGuardBadgeWidthDip = 22;
         public const double VoicePromptBadgeWidthDip = 22;
-        public const double UpdateBadgeWidthDip = 68;
-        public const double PomodoroBadgeWidthDip = 52;
+        public const double UpdateBadgeWidthDip = 22;
+        public const double PomodoroBadgeWidthDip = 64;
         public const double TaskBadgeWidthDip = 46;
         public const double MeetingBadgeWidthDip = 58;
         public const double KeepAwakeBadgeWidthDip = 58;

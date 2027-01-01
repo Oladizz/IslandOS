@@ -192,6 +192,8 @@ namespace IslandOS.UI.Tests
         [InlineData("TaskTimeToggleBtn")]
         [InlineData("RecPillPauseBtn")]
         [InlineData("RecPillMicBtn")]
+        [InlineData("RecPillNcBtn")]
+        [InlineData("RecPillCcBtn")]
         [InlineData("RecPillSysAudioBtn")]
         [InlineData("RecPillCamBtn")]
         public void IconToggles_UseAccessibleIconToggleButton(string xName)
@@ -233,8 +235,6 @@ namespace IslandOS.UI.Tests
         }
 
         [Theory]
-        [InlineData("RecPillNcBtn")]
-        [InlineData("RecPillCcBtn")]
         [InlineData("RecordOptMicBtn")]
         [InlineData("RecordOptNcBtn")]
         [InlineData("RecordOptCcBtn")]
