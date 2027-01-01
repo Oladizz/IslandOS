@@ -145,7 +145,7 @@ namespace IslandOS.UI
         /// Transparent DirectComposition SystemBackdrop that clears the window backdrop to
         /// fully transparent alpha so only the GPU-clipped pill renders opaque pixels.
         /// </summary>
-        private sealed class TransparentDirectCompositionBackdrop : SystemBackdrop
+        internal sealed partial class TransparentDirectCompositionBackdrop : SystemBackdrop
         {
             [StructLayout(LayoutKind.Sequential)]
             private struct DispatcherQueueOptions
@@ -17163,7 +17163,7 @@ namespace IslandOS.UI
             : $"Delete event: {Title}";
     }
 
-    public class ShelfCardItem : INotifyPropertyChanged
+    public partial class ShelfCardItem : INotifyPropertyChanged
     {
         public bool IsAddTile { get; private set; }
         public bool IsImageFile { get; private set; }
@@ -17239,7 +17239,7 @@ namespace IslandOS.UI
         private void Notify(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
     }
 
-    public sealed class ShelfItemTemplateSelector : DataTemplateSelector
+    public sealed partial class ShelfItemTemplateSelector : DataTemplateSelector
     {
         public DataTemplate FileCardTemplate { get; set; }
         public DataTemplate AddTileTemplate { get; set; }
@@ -17255,7 +17255,7 @@ namespace IslandOS.UI
             => SelectTemplateCore(item);
     }
 
-    public class RelayCommand : System.Windows.Input.ICommand
+    public partial class RelayCommand : System.Windows.Input.ICommand
     {
         private readonly Action<object> _execute;
         public RelayCommand(Action<object> execute) => _execute = execute;

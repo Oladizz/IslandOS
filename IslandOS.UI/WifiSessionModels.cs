@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace IslandOS.UI
 {
-    public sealed class WifiSessionAppUsage : INotifyPropertyChanged
+    public sealed partial class WifiSessionAppUsage : INotifyPropertyChanged
     {
         private bool _isAllowedInDataGuard;
         private string _matchedExecutablePath = "";

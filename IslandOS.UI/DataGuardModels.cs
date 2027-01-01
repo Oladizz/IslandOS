@@ -4,7 +4,7 @@ using System.ComponentModel;
 
 namespace IslandOS.UI
 {
-    public class DataGuardAppEntry : INotifyPropertyChanged
+    public partial class DataGuardAppEntry : INotifyPropertyChanged
     {
         private string _id = "";
         private string _displayName = "";
@@ -184,7 +184,7 @@ namespace IslandOS.UI
         public bool AutoAllowEssentials { get; set; } = true;
     }
 
-    public class DataGuardStatus : INotifyPropertyChanged
+    public partial class DataGuardStatus : INotifyPropertyChanged
     {
         private bool _isEnabled;
         private bool _isHelperRunning;

@@ -11,7 +11,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace IslandOS.UI
 {
-    public class ClipboardItem : INotifyPropertyChanged, IClipboardFilterable
+    public partial class ClipboardItem : INotifyPropertyChanged, IClipboardFilterable
     {
         public string Id { get; set; } = Guid.NewGuid().ToString();
 
