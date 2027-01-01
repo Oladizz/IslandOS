@@ -280,5 +280,100 @@ namespace IslandOS.Tests
             Assert.Contains("_tinyAsrService.RefreshModelsDownloadedAsync()", code);
             Assert.DoesNotContain("TinyAsrService.AreModelsDownloaded()", code);
         }
+
+        [Fact]
+        public void LoadSettingsAsync_GatesWindowPlacementAndShellUpdatesOnSettingDiffs()
+        {
+            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
+            string code = File.ReadAllText(mainWindowPath);
+
+            var loadMatch = Regex.Match(
+                code,
+                @"private async Task LoadSettingsAsync\(\)[\s\S]*?private void SaveSettings\(\)");
+            Assert.True(loadMatch.Success, "Could not locate LoadSettingsAsync.");
+            string loadBody = loadMatch.Value;
+
+            // Snapshots of layout and shell settings must be captured before applying doc.
+            int docIndex = loadBody.IndexOf("if (doc != null)", StringComparison.Ordinal);
+            Assert.True(docIndex > 0, "Could not locate 'if (doc != null)' inside LoadSettingsAsync.");
+            string preDocSection = loadBody.Substring(0, docIndex);
+
+            Assert.Contains("prevTargetMonitorId = _targetMonitorId", preDocSection);
+            Assert.Contains("prevCustomOffsetX = _customOffsetX", preDocSection);
+            Assert.Contains("prevCustomOffsetY = _customOffsetY", preDocSection);
+            Assert.Contains("prevCollapsedShellStyle = _collapsedShellStyle", preDocSection);
+            Assert.Contains("prevAlwaysShowInAltTab = _alwaysShowInAltTab", preDocSection);
+            Assert.Contains("prevShowIdleMetrics = _showIdleMetrics", preDocSection);
+            Assert.Contains("prevFocusUiMode = _focusUiMode", preDocSection);
+
+            // Post-startup placement calls must be gated by their governing diff flags.
+            var startupGateMatch = Regex.Match(
+                loadBody,
+                @"if \(_startupConfigurationComplete\)\s*\{[\s\S]*?\n                \}");
+            Assert.True(startupGateMatch.Success, "Could not locate _startupConfigurationComplete block in LoadSettingsAsync.");
+            string gateBlock = startupGateMatch.Value;
+
+            Assert.Matches(@"if\s*\(\s*monitorChanged\s*\)\s*\{\s*RefreshActiveMonitorBounds\(updateMonitorSelector:\s*true\);\s*\}", gateBlock);
+            Assert.Matches(@"if\s*\(\s*altTabChanged\s*\)\s*\{\s*UpdateWindowSwitcherVisibility\(_isExpanded\);\s*\}", gateBlock);
+            Assert.Matches(@"if\s*\(\s*monitorChanged\s*\|\|\s*offsetChanged\s*\|\|\s*shellStyleChanged\s*\)\s*\{\s*PlaceCanvasWindow\(\);\s*\}", gateBlock);
+            Assert.Matches(@"if\s*\(\s*shellStyleChanged\s*\|\|\s*idleMetricsChanged\s*\|\|\s*focusUiModeChanged\s*\)\s*\{\s*UpdateCollapsedState\(\);\s*\}", gateBlock);
+        }
+
+        [Fact]
+        public void SyncHardwareSlidersFromSystem_UsesCachedBrightnessAndOffloadsColdProbeOffUiThread()
+        {
+            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
+            string code = File.ReadAllText(mainWindowPath);
+
+            var syncMatch = Regex.Match(
+                code,
+                @"private void SyncHardwareSlidersFromSystem\(\)[\s\S]*?private void SyncVolumeSliderUI");
+            Assert.True(syncMatch.Success, "Could not locate SyncHardwareSlidersFromSystem.");
+            string syncBody = syncMatch.Value;
+
+            // Cached brightness path renders immediately when _lastBrightnessPercent >= 0.
+            Assert.Contains("if (_lastBrightnessPercent >= 0)", syncBody);
+            Assert.Contains("SyncBrightnessSliderUI(_lastBrightnessPercent);", syncBody);
+
+            // TryGetBrightness must only run inside Task.Run, never synchronously before Task.Run.
+            int taskRunIndex = syncBody.IndexOf("Task.Run(", StringComparison.Ordinal);
+            int tryGetIndex = syncBody.IndexOf("BrightnessController.TryGetBrightness(", StringComparison.Ordinal);
+            Assert.True(taskRunIndex > 0, "SyncHardwareSlidersFromSystem must offload cold-start brightness queries via Task.Run.");
+            Assert.True(tryGetIndex > taskRunIndex, "BrightnessController.TryGetBrightness must not execute synchronously before Task.Run.");
+
+            // UI update must be marshaled back via DispatcherQueue and guard against intervening updates or writes.
+            string asyncPortion = syncBody.Substring(taskRunIndex);
+            Assert.Contains("DispatcherQueue?.TryEnqueue(", asyncPortion);
+            Assert.Contains("_lastBrightnessPercent >= 0", asyncPortion);
+            Assert.Contains("IsBrightnessWriteInFlight()", asyncPortion);
+            Assert.Contains("_hardwareMonitorsDisposed", asyncPortion);
+        }
+
+        [Fact]
+        public void HydrateTabPanelOnFirstRealization_RecordTab_OffloadsFileExistsOffUiThread()
+        {
+            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
+            string code = File.ReadAllText(mainWindowPath);
+
+            var recordMatch = Regex.Match(
+                code,
+                @"case ""Record"":[\s\S]*?case ""Voice"":");
+            Assert.True(recordMatch.Success, "Could not locate Record case in HydrateTabPanelOnFirstRealization.");
+            string recordBody = recordMatch.Value;
+
+            // File.Exists must only execute inside Task.Run, not synchronously on the UI thread.
+            int taskRunIndex = recordBody.IndexOf("Task.Run(", StringComparison.Ordinal);
+            int fileExistsIndex = recordBody.IndexOf("File.Exists(", StringComparison.Ordinal);
+            Assert.True(taskRunIndex > 0, "Record tab hydration must offload File.Exists via Task.Run.");
+            Assert.True(fileExistsIndex > taskRunIndex, "Record tab hydration must not call File.Exists synchronously before Task.Run.");
+
+            // UI callback must verify disposal, active recording state, and matching LastOutputPath.
+            string asyncPortion = recordBody.Substring(taskRunIndex);
+            Assert.Contains("DispatcherQueue?.TryEnqueue(", asyncPortion);
+            Assert.Contains("_hardwareMonitorsDisposed", asyncPortion);
+            Assert.Contains("_recorderController?.State.LastOutputPath", asyncPortion);
+            Assert.Contains("RecordLastFileNameText", asyncPortion);
+            Assert.Contains("RecordLastFileCard", asyncPortion);
+        }
     }
 }
