@@ -331,11 +331,46 @@ namespace IslandOS.UI.Tests
         }
 
         // =====================================================================
-        // Hover-pause & focus-pause timing
+        // Interactivity classification & hover-pause / focus-pause timing
         // =====================================================================
 
-        [Fact]
-        public void SetPointerHovered_PausesActiveCueAndResumesRemainingDurationOnExit()
+        [Theory]
+        [InlineData(EphemeralCueKind.NotificationBanner, EphemeralCuePriority.NotificationBanner, true)]
+        [InlineData(EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud, true)]
+        [InlineData(EphemeralCueKind.DeviceAlert, EphemeralCuePriority.DeviceAlert, false)]
+        [InlineData(EphemeralCueKind.BatteryAlert, EphemeralCuePriority.BatteryAlert, false)]
+        [InlineData(EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, false)]
+        public void IsInteractiveCueKind_AndHasActiveInteractiveCue_ClassifyInteractiveVsPassiveCues(
+            EphemeralCueKind kind,
+            EphemeralCuePriority priority,
+            bool expectedInteractive)
+        {
+            Assert.Equal(expectedInteractive, EphemeralCueCoordinator.IsInteractiveCueKind(kind));
+
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => 1000,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            Assert.False(coordinator.HasActiveInteractiveCue);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                kind, priority, $"cue:{kind}", 3000, IsPassive: false));
+
+            Assert.True(coordinator.HasActiveCue);
+            Assert.Equal(expectedInteractive, coordinator.HasActiveInteractiveCue);
+
+            coordinator.DismissActive(promoteNext: false);
+            Assert.False(coordinator.HasActiveInteractiveCue);
+        }
+
+        [Theory]
+        [InlineData(EphemeralCueKind.NotificationBanner, EphemeralCuePriority.NotificationBanner)]
+        [InlineData(EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud)]
+        public void SetPointerHovered_PausesInteractiveCueAndResumesRemainingDurationOnExit(
+            EphemeralCueKind kind,
+            EphemeralCuePriority priority)
         {
             long nowMs = 10_000;
             var timer = new FakeCueTimer();
@@ -345,21 +380,30 @@ namespace IslandOS.UI.Tests
                 notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
 
             coordinator.Submit(new EphemeralCueRequest(
-                EphemeralCueKind.DeviceAlert, EphemeralCuePriority.DeviceAlert, "device:USB", 3600, Payload: "USB Drive"));
+                kind, priority, $"interactive:{kind}", 3600, Payload: "Active", IsPassive: false));
             Assert.True(timer.IsRunning);
+            Assert.True(coordinator.HasActiveInteractiveCue);
             Assert.Equal(TimeSpan.FromMilliseconds(3600), timer.LastInterval);
 
-            // User hovers after 1200ms -> 2400ms remaining, timer stops
+            // User hovers after 1200ms -> 2400ms remaining, timer stops, hover-to-expand blocked
             nowMs += 1200;
             coordinator.SetPointerHovered(true);
             Assert.True(coordinator.IsTimerPaused);
             Assert.False(timer.IsRunning);
             Assert.Equal(2400, coordinator.RemainingDurationMs);
+            Assert.False(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isOsdHudActive: kind == EphemeralCueKind.OsdHud,
+                isRecordingActive: false,
+                isNotificationShowing: kind == EphemeralCueKind.NotificationBanner,
+                isInteractiveCueActive: coordinator.HasActiveInteractiveCue));
 
-            // Stale tick while hovered must NOT dismiss cue
+            // Stale tick while hovered must NOT dismiss interactive cue
             nowMs += 5000;
             timer.FireTick();
-            Assert.Equal(EphemeralCueKind.DeviceAlert, coordinator.ActiveCueKind);
+            Assert.Equal(kind, coordinator.ActiveCueKind);
 
             // User exits hover -> timer resumes for remaining 2400ms
             coordinator.SetPointerHovered(false);
@@ -370,6 +414,103 @@ namespace IslandOS.UI.Tests
             nowMs += 2400;
             timer.FireTick();
             Assert.Null(coordinator.ActiveCueKind);
+        }
+
+        [Theory]
+        [InlineData(EphemeralCueKind.DeviceAlert, EphemeralCuePriority.DeviceAlert)]
+        [InlineData(EphemeralCueKind.BatteryAlert, EphemeralCuePriority.BatteryAlert)]
+        [InlineData(EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip)]
+        public void SetPointerHovered_DoesNotPausePassiveCuesAndAllowsHoverToExpand(
+            EphemeralCueKind kind,
+            EphemeralCuePriority priority)
+        {
+            long nowMs = 10_000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                kind, priority, $"passive:{kind}", 3600, Payload: "Passive"));
+            Assert.True(timer.IsRunning);
+            Assert.False(coordinator.HasActiveInteractiveCue);
+
+            // Hovering over a passive cue does NOT pause auto-dismiss and allows hover-to-expand
+            nowMs += 1200;
+            coordinator.SetPointerHovered(true);
+            Assert.True(coordinator.IsPointerHovered);
+            Assert.False(coordinator.IsTimerPaused);
+            Assert.True(timer.IsRunning);
+            Assert.True(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isOsdHudActive: false,
+                isRecordingActive: false,
+                isNotificationShowing: false,
+                isInteractiveCueActive: coordinator.HasActiveInteractiveCue));
+
+            // Timer tick while hovered still dismisses passive cue cleanly
+            nowMs += 2400;
+            timer.FireTick();
+            Assert.Null(coordinator.ActiveCueKind);
+        }
+
+        [Fact]
+        public void SetPointerHovered_TransitionsWhileHovered_KeepPassiveRunningAndPauseInteractiveImmediately()
+        {
+            long nowMs = 15_000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            // Pointer hovers while idle, then a passive cue becomes active -> timer runs immediately
+            coordinator.SetPointerHovered(true);
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, "clipboard", 2000, Payload: "Copied"));
+            Assert.Equal(EphemeralCueKind.ClipboardChip, coordinator.ActiveCueKind);
+            Assert.False(coordinator.IsTimerPaused);
+            Assert.True(timer.IsRunning);
+
+            // Interactive NotificationBanner preempts passive cue while hovered -> pauses immediately
+            nowMs += 500;
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner, EphemeralCuePriority.NotificationBanner, "notif:1", 4200, Payload: "Alert"));
+            Assert.Equal(EphemeralCueKind.NotificationBanner, coordinator.ActiveCueKind);
+            Assert.True(coordinator.HasActiveInteractiveCue);
+            Assert.True(coordinator.IsTimerPaused);
+            Assert.False(timer.IsRunning);
+            Assert.Equal(1, coordinator.PendingCount);
+
+            // Dismissing interactive cue promotes queued passive ClipboardChip -> timer resumes immediately even while hovered
+            coordinator.DismissActive(promoteNext: true);
+            Assert.Equal(EphemeralCueKind.ClipboardChip, coordinator.ActiveCueKind);
+            Assert.False(coordinator.HasActiveInteractiveCue);
+            Assert.False(coordinator.IsTimerPaused);
+            Assert.True(timer.IsRunning);
+            Assert.Equal(TimeSpan.FromMilliseconds(1500), timer.LastInterval);
+
+            // Queue a lower-priority/equal scenario by dismissing and testing passive -> queued interactive promotion
+            coordinator.ClearAll();
+            coordinator.SetPointerHovered(true);
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.BatteryAlert, EphemeralCuePriority.CriticalBattery, "battery:crit", 2000, IsCritical: true));
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud, "osd:Volume", 2100, IsPassive: false));
+            Assert.Equal(EphemeralCueKind.BatteryAlert, coordinator.ActiveCueKind);
+            Assert.False(coordinator.IsTimerPaused);
+            Assert.True(timer.IsRunning);
+
+            // Passive CriticalBattery finishes while hovered -> queued interactive OsdHud pauses immediately
+            nowMs += 2000;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.OsdHud, coordinator.ActiveCueKind);
+            Assert.True(coordinator.HasActiveInteractiveCue);
+            Assert.True(coordinator.IsTimerPaused);
+            Assert.False(timer.IsRunning);
         }
 
         [Fact]
@@ -695,6 +836,41 @@ namespace IslandOS.UI.Tests
             Assert.Contains("_cueCoordinator.SetPointerHovered(true)", pointerEntered);
             Assert.Contains("isNotificationShowing: _isNotificationShowing", pointerEntered);
             Assert.Contains("isInteractiveCueActive:", pointerEntered);
+        }
+
+        [Fact]
+        public void MainWindowCodeBehind_UnifiesCollapsedEntryRoutingForClipboardRecordErrorTrayAndVoice()
+        {
+            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
+            string source = File.ReadAllText(csPath);
+
+            // ResolveCollapsedTargetTab passes _isClipboardChipActive
+            string resolveTargetTab = ExtractMethodBody(source, "private string ResolveCollapsedTargetTab()");
+            Assert.Contains("isClipboardChipActive: _isClipboardChipActive", resolveTargetTab);
+
+            // Island_PointerEntered notifies coordinator hover when collapsed and both hover paths gate on HasActiveInteractiveCue
+            string pointerEntered = ExtractMethodBody(source, "private void Island_PointerEntered(");
+            string dwellTick = ExtractMethodBody(source, "private void HoverExpandDwellTimer_Tick(");
+            Assert.Contains("if (!_isExpanded && _cueCoordinator != null)", pointerEntered);
+            Assert.Contains("_cueCoordinator.SetPointerHovered(true)", pointerEntered);
+            Assert.Contains("isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true", pointerEntered);
+            Assert.Contains("isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true", dwellTick);
+
+            // RECORDING ERROR banner routes to Record tab
+            Assert.Contains(
+                "ShowNotificationBanner(\"RECORDING ERROR\", \"Recording stopped unexpectedly\", errText, \"\\uE783\", \"Record\");",
+                source);
+
+            // Tray Show / Toggle Island delegates to ToggleIslandVisibility
+            string showIslandClick = ExtractMethodBody(source, "private void ShowIsland_Click(");
+            Assert.Contains("ToggleIslandVisibility(IslandActivationSource.PointerClick);", showIslandClick);
+            Assert.DoesNotContain("ExpandIsland(", showIslandClick);
+
+            // Voice expand command routes through ResolveCollapsedTargetTab()
+            int voiceControlIdx = source.IndexOf("case VoiceIntentKind.IslandWindowControl:", StringComparison.Ordinal);
+            Assert.True(voiceControlIdx >= 0, "Could not locate VoiceIntentKind.IslandWindowControl");
+            string voiceControlSnippet = source.Substring(voiceControlIdx, Math.Min(600, source.Length - voiceControlIdx));
+            Assert.Contains("ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.KeyboardHotkey);", voiceControlSnippet);
         }
     }
 }

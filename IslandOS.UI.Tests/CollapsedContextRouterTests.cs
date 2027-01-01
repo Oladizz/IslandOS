@@ -206,6 +206,106 @@ namespace IslandOS.UI.Tests
         }
 
         [Fact]
+        public void ReturnsClipboard_WhenClipboardChipIsActiveOverMediaAndTimer()
+        {
+            string target = CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: false,
+                notificationTargetTab: null,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: false,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true);
+
+            Assert.Equal("Clipboard", target);
+        }
+
+        [Fact]
+        public void FallsBackToClipboard_WhenNotificationBannerHasNoTargetTabAndClipboardChipIsActive()
+        {
+            string target = CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: true,
+                notificationTargetTab: null,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: false,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true);
+
+            Assert.Equal("Clipboard", target);
+        }
+
+        [Fact]
+        public void ReturnsHigherPrecedenceCues_OverClipboardChip()
+        {
+            Assert.Equal("Record", CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: true,
+                notificationTargetTab: "Record",
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: false,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true));
+
+            Assert.Equal("Voice", CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: false,
+                notificationTargetTab: null,
+                isVoiceListeningActive: true,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: false,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true));
+
+            Assert.Equal("System", CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: false,
+                notificationTargetTab: null,
+                isVoiceListeningActive: false,
+                isOsdHudActive: true,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: false,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true));
+
+            Assert.Equal("Media", CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: false,
+                notificationTargetTab: null,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: true,
+                deviceAlertTargetTab: "Media",
+                isBatteryAlertActive: false,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true));
+
+            Assert.Equal("System", CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: false,
+                notificationTargetTab: null,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: true,
+                isClipboardChipActive: true,
+                isMediaActive: true,
+                isTimerRunning: true));
+        }
+
+        [Fact]
         public void ReturnsMedia_WhenMediaIsActiveOverRunningTimer()
         {
             string target = CollapsedContextRouter.ResolveTargetTab(
