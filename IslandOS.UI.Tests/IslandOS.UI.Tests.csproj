@@ -18,12 +18,14 @@
     <Compile Include="..\IslandOS.UI\ClipboardPerformanceHelpers.cs" Link="ClipboardPerformanceHelpers.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedContextRouter.cs" Link="CollapsedContextRouter.cs" />
     <Compile Include="..\IslandOS.UI\CollapsedShellStyleModels.cs" Link="CollapsedShellStyleModels.cs" />
+    <Compile Include="..\IslandOS.UI\ContentFadePolicy.cs" Link="ContentFadePolicy.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardBlockedEventBuffer.cs" Link="DataGuardBlockedEventBuffer.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DeferredTabPanelCoordinator.cs" Link="DeferredTabPanelCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\ExecutablePathResolver.cs" Link="ExecutablePathResolver.cs" />
+    <Compile Include="..\IslandOS.UI\HoverIntentCoordinator.cs" Link="HoverIntentCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\InternalAlertPolicy.cs" Link="InternalAlertPolicy.cs" />
     <Compile Include="..\IslandOS.UI\HardwareMonitorLifecycle.cs" Link="HardwareMonitorLifecycle.cs" />
     <Compile Include="..\IslandOS.UI\IslandContrastTokens.cs" Link="IslandContrastTokens.cs" />
