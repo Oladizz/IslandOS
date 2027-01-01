@@ -272,10 +272,41 @@
                                     HorizontalContentAlignment="Center"
                                     VerticalContentAlignment="Center"
                                     Click="CollapsedRamIndicator_Click"
+                                    ToolTipService.ToolTip="High RAM warning — click to open System, right-click to snooze popups"
                                     AutomationProperties.Name="High RAM warning">
+                                <Button.ContextFlyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem x:Name="CollapsedRamSnoozeMenuItem"
+                                                        Text="Snooze RAM popups this session"
+                                                        Click="ToggleRamAlertSnooze_Click"/>
+                                    </MenuFlyout>
+                                </Button.ContextFlyout>
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <FontIcon x:Name="CollapsedRamIcon" Glyph="&#xE7BA;" FontSize="10" Foreground="#F87171" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="CollapsedRamText" Text="RAM 85%" Foreground="#FCA5A5" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Persistent Low Battery Pill Badge -->
+                            <Button x:Name="CollapsedLowBatteryIndicator"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Visibility="Collapsed"
+                                    Background="#33F59E0B"
+                                    BorderBrush="{StaticResource IslandAccentAmberBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="6,1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    Click="CollapsedLowBatteryIndicator_Click"
+                                    ToolTipService.ToolTip="Low battery — click to open System"
+                                    AutomationProperties.Name="Low battery warning. Open System module">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon x:Name="CollapsedLowBatteryIcon" Glyph="&#xE850;" FontSize="10" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="CollapsedLowBatteryText" Text="20%" Foreground="#FDE68A" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
 
@@ -1599,10 +1630,31 @@
                                             <TextBlock x:Name="SysRamPercentText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                <FontIcon x:Name="SysRamIcon" Glyph="&#xE964;" FontSize="11" Foreground="#A855F7" AutomationProperties.AccessibilityView="Raw"/>
-                                                <TextBlock Text="RAM" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
-                                            </StackPanel>
+                                            <Grid ColumnSpacing="4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                    <FontIcon x:Name="SysRamIcon" Glyph="&#xE964;" FontSize="11" Foreground="#A855F7" AutomationProperties.AccessibilityView="Raw"/>
+                                                    <TextBlock Text="RAM" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
+                                                </StackPanel>
+                                                <Button x:Name="SysRamSnoozeBtn"
+                                                        Grid.Column="1"
+                                                        Click="ToggleRamAlertSnooze_Click"
+                                                        Background="#1E2026"
+                                                        BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="5"
+                                                        Width="22"
+                                                        Height="22"
+                                                        Padding="0"
+                                                        VerticalAlignment="Center"
+                                                        ToolTipService.ToolTip="Snooze RAM alert popups for this session"
+                                                        AutomationProperties.Name="Snooze RAM alert popups for this session">
+                                                    <FontIcon x:Name="SysRamSnoozeIcon" Glyph="&#xEA8F;" FontSize="10" Foreground="#94A3B8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                </Button>
+                                            </Grid>
                                             <TextBlock x:Name="SysRamDetailText" Text="0.0 / 0.0 GB" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
                                     </Grid>

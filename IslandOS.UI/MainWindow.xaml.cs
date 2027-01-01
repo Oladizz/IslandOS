@@ -409,6 +409,8 @@ namespace IslandOS.UI
         private bool _hardwareMonitorsDisposed => _hardwareMonitorLifecycle.IsDisposed;
         private EventHandler<object> _batteryStatusChangedHandler;
         private EventHandler<object> _batteryChargeChangedHandler;
+        private EventHandler<object> _powerSupplyStatusChangedHandler;
+        private EventHandler<object> _energySaverStatusChangedHandler;
         private Windows.Networking.Connectivity.NetworkStatusChangedEventHandler _networkStatusChangedHandler;
         private readonly NetworkStatusDebouncer _wifiStatusDebouncer = new NetworkStatusDebouncer();
 
@@ -437,7 +439,7 @@ namespace IslandOS.UI
         private bool _isRamHigh = false;
         private int _latestRamPercent = 0;
         private int _latestCpuPercent = 0;
-        private long _lastHighRamAlertTick = 0;
+        private readonly RamAlertHysteresisPolicy _ramAlertHysteresisPolicy = new RamAlertHysteresisPolicy();
 
         // Cached idle-control state for dirty checks
         private string _lastCollapsedTimeText;
@@ -618,11 +620,14 @@ namespace IslandOS.UI
 
         // Battery State
         private bool _isBatteryAlertActive = false;
-        private Windows.System.Power.BatteryStatus _lastBatteryStatus;
-        private int _lastBatteryPercent = -1;
+        private readonly BatteryCuePolicy _batteryCuePolicy = new BatteryCuePolicy();
+        private bool _isLowBatteryBadgeVisible = false;
+        private int _latestBatteryPercent = 100;
         private bool _batteryVisualsInitialized = false;
         private int _lastRenderedBatteryPercent = -1;
         private Windows.System.Power.BatteryStatus _lastRenderedBatteryStatus;
+        private Windows.System.Power.PowerSupplyStatus _lastRenderedPowerSupplyStatus;
+        private Windows.System.Power.EnergySaverStatus _lastRenderedEnergySaverStatus;
 
         private bool IsMediaPanelVisible => !_isHidden && _isExpanded && _activeTab == "Media";
         private bool IsTasksPanelVisible => !_isHidden && _isExpanded && _activeTab == "Tasks";
@@ -1249,6 +1254,7 @@ namespace IslandOS.UI
             bool showMicMuted = _lastMicMuted && !_isRecordingActive && !_isVoiceListeningActive;
             bool showMicPrivacy = _privacyUsageState.IsMicInUse && !_isRecordingActive && !_isVoiceListeningActive;
             bool showCameraPrivacy = _privacyUsageState.IsCameraInUse && !_isRecordingActive && !_isVoiceListeningActive;
+            bool showLowBattery = _isLowBatteryBadgeVisible;
 
             return new CollapsedStatusBadgesState(
                 ShowRamBadge: showRam,
@@ -1261,7 +1267,8 @@ namespace IslandOS.UI
                 ShowKeepAwakeBadge: showKeepAwake,
                 ShowMicMutedBadge: showMicMuted,
                 ShowMicPrivacyBadge: showMicPrivacy,
-                ShowCameraPrivacyBadge: showCameraPrivacy);
+                ShowCameraPrivacyBadge: showCameraPrivacy,
+                ShowLowBatteryBadge: showLowBattery);
         }
 
         private void UpdateCollapsedState(bool recalculateSize = true)
@@ -1296,7 +1303,8 @@ namespace IslandOS.UI
             {
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
                 CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
-                AutomationProperties.SetName(CollapsedRamIndicator, $"High RAM warning: {_latestRamPercent}% used. Open System module");
+                string snoozeSuffix = _ramAlertHysteresisPolicy.IsSnoozedForSession ? " (popups snoozed)" : "";
+                AutomationProperties.SetName(CollapsedRamIndicator, $"High RAM warning: {_latestRamPercent}% used{snoozeSuffix}. Open System module");
                 bool critical = _latestRamPercent >= 90;
                 CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
                 CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
@@ -1305,6 +1313,36 @@ namespace IslandOS.UI
             else
             {
                 CollapsedRamIndicator.Visibility = Visibility.Collapsed;
+            }
+
+            if (CollapsedLowBatteryIndicator != null)
+            {
+                if (badges.ShowLowBatteryBadge)
+                {
+                    CollapsedLowBatteryIndicator.Visibility = Visibility.Visible;
+                    if (CollapsedLowBatteryText != null)
+                    {
+                        CollapsedLowBatteryText.Text = $"{_latestBatteryPercent}%";
+                    }
+                    bool criticalBattery = _latestBatteryPercent <= BatteryCuePolicy.CriticalLowBatteryThresholdPercent;
+                    CollapsedLowBatteryIndicator.Background = criticalBattery ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
+                    CollapsedLowBatteryIndicator.BorderBrush = criticalBattery ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
+                    if (CollapsedLowBatteryIcon != null)
+                    {
+                        CollapsedLowBatteryIcon.Foreground = criticalBattery ? _brushRamCritical : _brushRamWarning;
+                    }
+                    if (CollapsedLowBatteryText != null)
+                    {
+                        CollapsedLowBatteryText.Foreground = criticalBattery ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
+                    }
+                    string batteryLabel = $"Low battery: {_latestBatteryPercent}% remaining — click to open System";
+                    ToolTipService.SetToolTip(CollapsedLowBatteryIndicator, batteryLabel);
+                    AutomationProperties.SetName(CollapsedLowBatteryIndicator, batteryLabel);
+                }
+                else
+                {
+                    CollapsedLowBatteryIndicator.Visibility = Visibility.Collapsed;
+                }
             }
 
             if (CollapsedDataGuardIndicator != null)
@@ -4939,6 +4977,64 @@ namespace IslandOS.UI
             ExpandIsland("System");
         }
 
+        private void CollapsedLowBatteryIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("System");
+        }
+
+        private void ToggleRamAlertSnooze_Click(object sender, RoutedEventArgs e)
+        {
+            if (_ramAlertHysteresisPolicy.IsSnoozedForSession)
+            {
+                _ramAlertHysteresisPolicy.ResetSnooze();
+            }
+            else
+            {
+                _ramAlertHysteresisPolicy.SnoozeForSession();
+            }
+
+            UpdateRamSnoozeUi();
+            UpdateCollapsedState(recalculateSize: false);
+        }
+
+        private void UpdateRamSnoozeUi()
+        {
+            bool snoozed = _ramAlertHysteresisPolicy.IsSnoozedForSession;
+            if (CollapsedRamSnoozeMenuItem != null)
+            {
+                CollapsedRamSnoozeMenuItem.Text = snoozed
+                    ? "Resume RAM popups"
+                    : "Snooze RAM popups this session";
+            }
+
+            if (CollapsedRamIndicator != null)
+            {
+                ToolTipService.SetToolTip(
+                    CollapsedRamIndicator,
+                    snoozed
+                        ? "High RAM warning (popups snoozed this session) — click to open System, right-click to resume"
+                        : "High RAM warning — click to open System, right-click to snooze popups");
+            }
+
+            if (SysRamSnoozeBtn != null)
+            {
+                SysRamSnoozeBtn.Visibility = _ramAlertEnabled ? Visibility.Visible : Visibility.Collapsed;
+                SysRamSnoozeBtn.Background = snoozed ? _brushCollapsedRamBgWarning : GetCachedBrush(0xFF, 0x1E, 0x20, 0x26);
+                SysRamSnoozeBtn.BorderBrush = snoozed ? _brushRamWarningBorder : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                string tooltip = snoozed
+                    ? "RAM alert popups snoozed for this session — click to resume"
+                    : "Snooze RAM alert popups for this session";
+                ToolTipService.SetToolTip(SysRamSnoozeBtn, tooltip);
+                AutomationProperties.SetName(SysRamSnoozeBtn, tooltip);
+            }
+
+            if (SysRamSnoozeIcon != null)
+            {
+                SysRamSnoozeIcon.Glyph = snoozed ? "\uE7ED" : "\uEA8F";
+                SysRamSnoozeIcon.Foreground = snoozed ? _brushRamWarning : GetCachedBrush(0xFF, 0x94, 0xA3, 0xB8);
+            }
+        }
+
         private void CollapsedMicMuteIndicator_Click(object sender, RoutedEventArgs e)
         {
             ExpandIsland("System");
@@ -6042,6 +6138,7 @@ namespace IslandOS.UI
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
             _ramAlertEnabled = RamAlertToggle.IsOn;
+            UpdateRamSnoozeUi();
             SaveSettings();
             UpdateCollapsedState();
             SyncActiveTimers();
@@ -6054,6 +6151,8 @@ namespace IslandOS.UI
                 _ramAlertThreshold = Math.Clamp(val, 50, 95);
                 UpdateRamThresholdButtonsUI();
                 _isRamHigh = _latestRamPercent >= _ramAlertThreshold;
+                _isRamCritical = _latestRamPercent >= RamAlertHysteresisPolicy.CriticalThresholdPercent;
+                UpdateRamSnoozeUi();
                 SaveSettings();
                 UpdateCollapsedState();
             }
@@ -6606,6 +6705,7 @@ namespace IslandOS.UI
                     if (InternalAlertsToggle != null) InternalAlertsToggle.IsOn = _internalAlertsEnabled;
                     if (LockPositionToggle != null) LockPositionToggle.IsOn = _isPositionLocked;
                     if (RamAlertToggle != null) RamAlertToggle.IsOn = _ramAlertEnabled;
+                    UpdateRamSnoozeUi();
                     if (SystemHudsToggle != null) SystemHudsToggle.IsOn = _showSystemHuds;
                     if (IdleMetricsToggle != null) IdleMetricsToggle.IsOn = _showIdleMetrics;
                     if (FocusUiModeToggle != null) FocusUiModeToggle.IsOn = _focusUiMode;
@@ -7206,34 +7306,32 @@ namespace IslandOS.UI
                 }
             }
 
-            // High RAM Detection & Collapsed Alert
+            // High RAM Detection & Collapsed Alert (Hysteresis + Critical Escalation + Session Snooze)
             bool wasRamHigh = _isRamHigh;
             bool wasRamCritical = _isRamCritical;
             _isRamHigh = ram.RamPercent >= _ramAlertThreshold;
-            _isRamCritical = ram.RamPercent >= 90;
-            bool escalatedToCritical = _isRamHigh && !wasRamCritical && _isRamCritical;
+            _isRamCritical = ram.RamPercent >= RamAlertHysteresisPolicy.CriticalThresholdPercent;
             bool announcedViaDeviceAlert = false;
-            if (_ramAlertEnabled && _isRamHigh && allowAlerts)
+            RamAlertDecision ramAlertDecision = _ramAlertHysteresisPolicy.Evaluate(
+                ram.RamPercent,
+                _ramAlertThreshold,
+                _ramAlertEnabled,
+                allowAlerts);
+
+            if (ramAlertDecision != RamAlertDecision.None && !_isExpanded && !_isHidden)
             {
-                long now = Environment.TickCount64;
-                if (!wasRamHigh || escalatedToCritical || (now - _lastHighRamAlertTick > 45000))
-                {
-                    _lastHighRamAlertTick = now;
-                    if (!_isExpanded && !_isHidden)
-                    {
-                        bool critical = _isRamCritical;
-                        ShowDeviceAlert(
-                            critical ? "RAM Critical" : "High RAM",
-                            $"{ram.RamPercent}% ({ram.RamUsedGb:F1} GB)",
-                            "\uE7BA",
-                            critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
-                            "System",
-                            4200);
-                        announcedViaDeviceAlert = true;
-                    }
-                }
+                bool critical = ramAlertDecision == RamAlertDecision.Critical;
+                ShowDeviceAlert(
+                    critical ? "RAM Critical" : "High RAM",
+                    $"{ram.RamPercent}% ({ram.RamUsedGb:F1} GB)",
+                    "\uE7BA",
+                    critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
+                    "System",
+                    4200);
+                announcedViaDeviceAlert = true;
             }
-            if (AccessibilityAnnouncementPolicy.ShouldAnnounceRamTransition(
+            if (!_ramAlertHysteresisPolicy.IsSnoozedForSession
+                && AccessibilityAnnouncementPolicy.ShouldAnnounceRamTransition(
                     _ramAlertEnabled,
                     allowAlerts,
                     wasRamHigh,
@@ -7246,7 +7344,7 @@ namespace IslandOS.UI
                     AccessibilityAnnouncementPolicy.FormatRamAlert(ram.RamPercent, ram.RamUsedGb, _isRamCritical),
                     AccessibilityAnnouncementPolicy.RamAlertActivityId);
             }
-            if (wasRamHigh != _isRamHigh)
+            if (wasRamHigh != _isRamHigh || wasRamCritical != _isRamCritical)
             {
                 UpdateCollapsedState();
             }
@@ -8240,6 +8338,16 @@ namespace IslandOS.UI
                 {
                     Windows.System.Power.PowerManager.RemainingChargePercentChanged -= _batteryChargeChangedHandler;
                     _batteryChargeChangedHandler = null;
+                }
+                if (_powerSupplyStatusChangedHandler != null)
+                {
+                    Windows.System.Power.PowerManager.PowerSupplyStatusChanged -= _powerSupplyStatusChangedHandler;
+                    _powerSupplyStatusChangedHandler = null;
+                }
+                if (_energySaverStatusChangedHandler != null)
+                {
+                    Windows.System.Power.PowerManager.EnergySaverStatusChanged -= _energySaverStatusChangedHandler;
+                    _energySaverStatusChangedHandler = null;
                 }
             }
             catch { }
@@ -9483,18 +9591,55 @@ namespace IslandOS.UI
         // ====================================================================
         // 7. BATTERY & NETWORK MONITORS (EVENT-DRIVEN WINRT PUSH SUBSCRIPTIONS)
         // ====================================================================
+        private static BatteryPowerStatus MapBatteryStatus(Windows.System.Power.BatteryStatus status) => status switch
+        {
+            Windows.System.Power.BatteryStatus.NotPresent => BatteryPowerStatus.NotPresent,
+            Windows.System.Power.BatteryStatus.Discharging => BatteryPowerStatus.Discharging,
+            Windows.System.Power.BatteryStatus.Idle => BatteryPowerStatus.Idle,
+            Windows.System.Power.BatteryStatus.Charging => BatteryPowerStatus.Charging,
+            _ => BatteryPowerStatus.Idle
+        };
+
+        private static ExternalPowerSupplyStatus MapPowerSupplyStatus(Windows.System.Power.PowerSupplyStatus status) => status switch
+        {
+            Windows.System.Power.PowerSupplyStatus.NotPresent => ExternalPowerSupplyStatus.NotPresent,
+            Windows.System.Power.PowerSupplyStatus.Inadequate => ExternalPowerSupplyStatus.Inadequate,
+            Windows.System.Power.PowerSupplyStatus.Adequate => ExternalPowerSupplyStatus.Adequate,
+            _ => ExternalPowerSupplyStatus.NotPresent
+        };
+
+        private static BatteryEnergySaverStatus MapEnergySaverStatus(Windows.System.Power.EnergySaverStatus status) => status switch
+        {
+            Windows.System.Power.EnergySaverStatus.Disabled => BatteryEnergySaverStatus.Disabled,
+            Windows.System.Power.EnergySaverStatus.Off => BatteryEnergySaverStatus.Off,
+            Windows.System.Power.EnergySaverStatus.On => BatteryEnergySaverStatus.On,
+            _ => BatteryEnergySaverStatus.Off
+        };
+
         private void SetupBatteryMonitor()
         {
             try
             {
-                _lastBatteryStatus = Windows.System.Power.PowerManager.BatteryStatus;
-                _lastBatteryPercent = Windows.System.Power.PowerManager.RemainingChargePercent;
+                int initialCharge = Windows.System.Power.PowerManager.RemainingChargePercent;
+                var initialBatteryStatus = Windows.System.Power.PowerManager.BatteryStatus;
+                var initialPowerSupply = Windows.System.Power.PowerManager.PowerSupplyStatus;
+                var initialEnergySaver = Windows.System.Power.PowerManager.EnergySaverStatus;
+
+                _batteryCuePolicy.Initialize(
+                    initialCharge,
+                    MapBatteryStatus(initialBatteryStatus),
+                    MapPowerSupplyStatus(initialPowerSupply),
+                    MapEnergySaverStatus(initialEnergySaver));
 
                 _batteryStatusChangedHandler = (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
                 _batteryChargeChangedHandler = (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
+                _powerSupplyStatusChangedHandler = (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
+                _energySaverStatusChangedHandler = (s, e) => DispatcherQueue.TryEnqueue(OnBatteryChanged);
 
                 Windows.System.Power.PowerManager.BatteryStatusChanged += _batteryStatusChangedHandler;
                 Windows.System.Power.PowerManager.RemainingChargePercentChanged += _batteryChargeChangedHandler;
+                Windows.System.Power.PowerManager.PowerSupplyStatusChanged += _powerSupplyStatusChangedHandler;
+                Windows.System.Power.PowerManager.EnergySaverStatusChanged += _energySaverStatusChangedHandler;
 
                 UpdateBatteryVisuals();
             }
@@ -9506,43 +9651,56 @@ namespace IslandOS.UI
             try
             {
                 int rawCharge = Windows.System.Power.PowerManager.RemainingChargePercent;
-                int charge = (rawCharge < 0 || rawCharge > 100) ? 100 : rawCharge;
                 var status = Windows.System.Power.PowerManager.BatteryStatus;
+                var powerSupply = Windows.System.Power.PowerManager.PowerSupplyStatus;
+                var energySaver = Windows.System.Power.PowerManager.EnergySaverStatus;
 
-                if (_batteryVisualsInitialized && charge == _lastRenderedBatteryPercent && status == _lastRenderedBatteryStatus)
+                var visual = BatteryCuePolicy.ResolveVisualState(
+                    rawCharge,
+                    MapBatteryStatus(status),
+                    MapPowerSupplyStatus(powerSupply),
+                    MapEnergySaverStatus(energySaver));
+
+                bool badgeChanged = _isLowBatteryBadgeVisible != visual.ShowLowBatteryBadge
+                    || (visual.ShowLowBatteryBadge && _latestBatteryPercent != visual.ChargePercent);
+
+                _latestBatteryPercent = visual.ChargePercent;
+                _isLowBatteryBadgeVisible = visual.ShowLowBatteryBadge;
+
+                if (_batteryVisualsInitialized
+                    && visual.ChargePercent == _lastRenderedBatteryPercent
+                    && status == _lastRenderedBatteryStatus
+                    && powerSupply == _lastRenderedPowerSupplyStatus
+                    && energySaver == _lastRenderedEnergySaverStatus)
                 {
+                    if (badgeChanged)
+                    {
+                        UpdateCollapsedState();
+                    }
                     return;
                 }
 
                 bool wasInitialized = _batteryVisualsInitialized;
                 var prevStatus = _lastRenderedBatteryStatus;
                 _batteryVisualsInitialized = true;
-                _lastRenderedBatteryPercent = charge;
+                _lastRenderedBatteryPercent = visual.ChargePercent;
                 _lastRenderedBatteryStatus = status;
+                _lastRenderedPowerSupplyStatus = powerSupply;
+                _lastRenderedEnergySaverStatus = energySaver;
 
-                BatteryText.Text = $"{charge}%";
-                BatterySlideText.Text = $"{charge}%";
+                BatteryText.Text = $"{visual.ChargePercent}%";
+                BatterySlideText.Text = $"{visual.ChargePercent}%";
+                BatteryStateLabel.Text = visual.Label;
 
-                string nextGlyph;
-                Brush nextBrush;
-                if (status == Windows.System.Power.BatteryStatus.Charging)
+                string nextGlyph = visual.Glyph;
+                SolidColorBrush nextBrush = visual.Tone switch
                 {
-                    BatteryStateLabel.Text = "Charging";
-                    nextGlyph = "\uE83E";
-                    nextBrush = _brushBatteryCharging;
-                }
-                else if (charge <= 20)
-                {
-                    BatteryStateLabel.Text = "Low Battery";
-                    nextGlyph = "\uE850";
-                    nextBrush = _brushBatteryLow;
-                }
-                else
-                {
-                    BatteryStateLabel.Text = "Battery";
-                    nextGlyph = "\uE83F";
-                    nextBrush = _brushSkyBlue;
-                }
+                    BatteryVisualTone.Charging => _brushBatteryCharging,
+                    BatteryVisualTone.Critical => _brushRamCritical,
+                    BatteryVisualTone.Low => _brushBatteryLow,
+                    BatteryVisualTone.EnergySaver => _brushStatusConnectedGreen,
+                    _ => _brushSkyBlue
+                };
 
                 if (wasInitialized)
                 {
@@ -9574,26 +9732,35 @@ namespace IslandOS.UI
                 BatteryIcon.Foreground = nextBrush;
                 BatteryText.Foreground = nextBrush;
                 BatterySlideIcon.Foreground = nextBrush;
+
+                if (badgeChanged)
+                {
+                    UpdateCollapsedState();
+                }
             }
             catch { }
         }
 
         private void OnBatteryChanged()
         {
+            if (_hardwareMonitorsDisposed) return;
+
             try
             {
+                int rawCharge = Windows.System.Power.PowerManager.RemainingChargePercent;
                 var status = Windows.System.Power.PowerManager.BatteryStatus;
-                int charge = Math.Clamp(Windows.System.Power.PowerManager.RemainingChargePercent, 0, 100);
+                var powerSupply = Windows.System.Power.PowerManager.PowerSupplyStatus;
+                var energySaver = Windows.System.Power.PowerManager.EnergySaverStatus;
 
                 UpdateBatteryVisuals();
 
-                bool statusChanged = status != _lastBatteryStatus;
-                bool becameLow = charge <= 20 && _lastBatteryPercent > 20;
+                var evaluation = _batteryCuePolicy.EvaluateChange(
+                    rawCharge,
+                    MapBatteryStatus(status),
+                    MapPowerSupplyStatus(powerSupply),
+                    MapEnergySaverStatus(energySaver));
 
-                _lastBatteryStatus = status;
-                _lastBatteryPercent = charge;
-
-                if (statusChanged || becameLow)
+                if (evaluation.ShouldAlert)
                 {
                     TriggerBatteryPillAlert();
                 }
@@ -9603,11 +9770,14 @@ namespace IslandOS.UI
 
         private void TriggerBatteryPillAlert()
         {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden)
+            {
+                return;
+            }
+
             if (_cueCoordinator == null) return;
 
-            bool isCritical = _lastBatteryStatus != Windows.System.Power.BatteryStatus.Charging &&
-                              _lastBatteryPercent >= 0 &&
-                              _lastBatteryPercent <= 20;
+            bool isCritical = _isLowBatteryBadgeVisible;
 
             _cueCoordinator.Submit(new EphemeralCueRequest(
                 Kind: EphemeralCueKind.BatteryAlert,
