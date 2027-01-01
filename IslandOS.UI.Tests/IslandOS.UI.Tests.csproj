@@ -24,6 +24,7 @@
     <Compile Include="..\IslandOS.UI\HoverIntentCoordinator.cs" Link="HoverIntentCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandContrastTokens.cs" Link="IslandContrastTokens.cs" />
     <Compile Include="..\IslandOS.UI\KineticIconPolicy.cs" Link="KineticIconPolicy.cs" />
+    <Compile Include="..\IslandOS.UI\ScreenshotCueMonitor.cs" Link="ScreenshotCueMonitor.cs" />
     <Compile Include="..\IslandOS.UI\ShelfFileActions.cs" Link="ShelfFileActions.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
   </ItemGroup>

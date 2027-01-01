@@ -10,13 +10,15 @@ namespace IslandOS.UI
         OsdHud = 2,
         DeviceAlert = 3,
         BatteryAlert = 4,
-        ClipboardChip = 5
+        ClipboardChip = 5,
+        ScreenshotCue = 6
     }
 
     public enum EphemeralCuePriority
     {
         ClipboardChip = 10,
-        BackgroundTrayCue = 15,
+        BackgroundTrayCue = 14,
+        ScreenshotCue = 15,
         BatteryAlert = 20,
         DeviceAlert = 30,
         NotificationBanner = 40,
@@ -49,7 +51,8 @@ namespace IslandOS.UI
         OsdHud = 6,
         NotificationBanner = 7,
         VoiceListening = 8,
-        Recording = 9
+        Recording = 9,
+        ScreenshotCue = 10
     }
 
     public readonly record struct CollapsedLayerDescriptor(
@@ -63,7 +66,8 @@ namespace IslandOS.UI
             Layer == CollapsedLayerKind.OsdHud ||
             Layer == CollapsedLayerKind.DeviceAlert ||
             Layer == CollapsedLayerKind.BatteryAlert ||
-            Layer == CollapsedLayerKind.ClipboardChip;
+            Layer == CollapsedLayerKind.ClipboardChip ||
+            Layer == CollapsedLayerKind.ScreenshotCue;
     }
 
     /// <summary>
@@ -98,6 +102,7 @@ namespace IslandOS.UI
                     EphemeralCueKind.DeviceAlert => CollapsedLayerKind.DeviceAlert,
                     EphemeralCueKind.BatteryAlert => CollapsedLayerKind.BatteryAlert,
                     EphemeralCueKind.ClipboardChip => CollapsedLayerKind.ClipboardChip,
+                    EphemeralCueKind.ScreenshotCue => CollapsedLayerKind.ScreenshotCue,
                     _ => CollapsedLayerKind.Default
                 };
             }
@@ -304,7 +309,8 @@ namespace IslandOS.UI
         public static bool IsInteractiveCueKind(EphemeralCueKind kind)
         {
             return kind == EphemeralCueKind.NotificationBanner ||
-                   kind == EphemeralCueKind.OsdHud;
+                   kind == EphemeralCueKind.OsdHud ||
+                   kind == EphemeralCueKind.ScreenshotCue;
         }
 
         public static bool IsPassiveCueSuppressed(UserNotificationState state)

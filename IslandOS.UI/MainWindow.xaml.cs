@@ -370,6 +370,13 @@ namespace IslandOS.UI
 
         private sealed record ClipboardChipCuePayload(bool IsImage, int BatchCount = 1);
 
+        private sealed record ScreenshotCuePayload(
+            string FilePath,
+            ScreenshotCueSource Source,
+            Windows.Graphics.Imaging.SoftwareBitmap ThumbnailBitmap,
+            Task<string> PendingFilePathTask,
+            long Generation);
+
         // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
         private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
         private bool _showSystemHuds = true;
@@ -394,6 +401,7 @@ namespace IslandOS.UI
         private bool _suppressVolumeSlider = false;
         private int _lastBrightnessPercent = -1;
         private int _lastConfirmedBrightnessPercent = -1;
+        private int _brightnessProbeInFlight = 0;
         private bool _suppressBrightnessSlider = false;
         private BrightnessWriteCoalescer _brightnessCoalescer;
         private bool _suppressOsdSlider = false;
@@ -546,6 +554,15 @@ namespace IslandOS.UI
         private UnifiedDownloadItem _capturedDownloadFlyoutItem;
         private long _downloadFlyoutGeneration;
         private bool _watchDownloadsFolder = true;
+
+        // Event-driven Screenshot Cue Monitor & Collapsed Thumbnail Pill State
+        private ScreenshotCueMonitor _screenshotCueMonitor;
+        private readonly ScreenshotCueDeduplicator _screenshotCueDeduplicator = new ScreenshotCueDeduplicator();
+        private bool _isScreenshotCueActive = false;
+        private string _activeScreenshotFilePath;
+        private Task<string> _pendingScreenshotPersistTask;
+        private long _screenshotCueGeneration = 0;
+        private SoftwareBitmapSource _screenshotCueThumbnailSource;
 
         // Telegram TinyASR Voice Typing, Captions & Siri-like Assistant State
         private TinyAsrService _tinyAsrService;
@@ -1123,7 +1140,7 @@ namespace IslandOS.UI
 
                 _collapsedLayers = new FrameworkElement[]
                 {
-                    CollapsedDefaultState, CollapsedBattery, CollapsedClipboardChip, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
+                    CollapsedDefaultState, CollapsedBattery, CollapsedClipboardChip, CollapsedScreenshotCue, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
                     CollapsedRecording, CollapsedVoiceListening, CollapsedTopLine
                 };
 
@@ -1164,6 +1181,7 @@ namespace IslandOS.UI
                 InitializeScreenRecorder();
                 InitializeAppUpdater();
                 InitializeDownloadsWatcher();
+                InitializeScreenshotCueMonitor();
                 SetupMediaSync();
                 SetupClipboardManager();
                 InitializeDataGuard();
@@ -1637,6 +1655,7 @@ namespace IslandOS.UI
                 CollapsedLayerKind.DeviceAlert => CollapsedDeviceAlert,
                 CollapsedLayerKind.BatteryAlert => CollapsedBattery,
                 CollapsedLayerKind.ClipboardChip => CollapsedClipboardChip,
+                CollapsedLayerKind.ScreenshotCue => CollapsedScreenshotCue,
                 CollapsedLayerKind.TopLine => CollapsedTopLine,
                 CollapsedLayerKind.Media => CollapsedMedia,
                 _ => CollapsedDefaultState
@@ -1729,7 +1748,8 @@ namespace IslandOS.UI
                 isMediaActive: _isMediaActive,
                 isRecordingActive: _isRecordingActive,
                 isVoiceListeningActive: _isVoiceListeningActive,
-                isClipboardChipActive: _cueCoordinator?.ActiveCueKind == EphemeralCueKind.ClipboardChip,
+                isClipboardChipActive: _cueCoordinator?.ActiveCueKind == EphemeralCueKind.ClipboardChip ||
+                                       _cueCoordinator?.ActiveCueKind == EphemeralCueKind.ScreenshotCue,
                 isTopLineActive: IsCollapsedTopLineActive());
         }
 
@@ -2040,6 +2060,7 @@ namespace IslandOS.UI
             _isDeviceAlertActive = current?.Kind == EphemeralCueKind.DeviceAlert;
             _isBatteryAlertActive = current?.Kind == EphemeralCueKind.BatteryAlert;
             _isClipboardChipActive = current?.Kind == EphemeralCueKind.ClipboardChip;
+            _isScreenshotCueActive = current?.Kind == EphemeralCueKind.ScreenshotCue;
             if (!_isClipboardChipActive)
             {
                 _clipboardChipBatchCount = 0;
@@ -2048,6 +2069,12 @@ namespace IslandOS.UI
                     ClipboardChipCountText.Text = string.Empty;
                     ClipboardChipCountText.Visibility = Visibility.Collapsed;
                 }
+            }
+            if (!_isScreenshotCueActive)
+            {
+                _activeScreenshotFilePath = null;
+                _pendingScreenshotPersistTask = null;
+                ClearScreenshotCueThumbnail();
             }
 
             bool leavingNotification = previous?.Kind == EphemeralCueKind.NotificationBanner && !_isNotificationShowing;
@@ -2136,6 +2163,18 @@ namespace IslandOS.UI
                     if (current.Payload is ClipboardChipCuePayload clipPayload)
                     {
                         ApplyClipboardChipCue(clipPayload);
+                    }
+                    break;
+
+                case EphemeralCueKind.ScreenshotCue:
+                    if (leavingNotification && !_isExpanded)
+                    {
+                        ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                        CollapsedContent.Visibility = Visibility.Visible;
+                    }
+                    if (current.Payload is ScreenshotCuePayload screenshotPayload)
+                    {
+                        ApplyScreenshotCue(screenshotPayload);
                     }
                     break;
             }
@@ -2409,6 +2448,88 @@ namespace IslandOS.UI
                 ? $"Copied ({_clipboardChipBatchCount}) items to clipboard"
                 : (payload.IsImage ? "Image copied to clipboard" : "Copied to clipboard");
             _accessibilityAnnouncer?.AnnounceStatus(announcement, actionCompleted: true);
+        }
+
+        private void ApplyScreenshotCue(ScreenshotCuePayload payload)
+        {
+            if (payload == null) return;
+
+            _activeScreenshotFilePath = !string.IsNullOrWhiteSpace(payload.FilePath)
+                ? payload.FilePath
+                : _activeScreenshotFilePath;
+            _pendingScreenshotPersistTask = payload.PendingFilePathTask;
+
+            if (payload.ThumbnailBitmap != null)
+            {
+                _ = ApplyScreenshotCueThumbnailAsync(payload.ThumbnailBitmap, payload.Generation);
+            }
+            else if (ScreenshotCueThumbnail != null && ScreenshotCueThumbnail.Visibility != Visibility.Visible && ScreenshotCueFallbackIcon != null)
+            {
+                ScreenshotCueFallbackIcon.Visibility = Visibility.Visible;
+            }
+
+            UpdateCollapsedState();
+            _accessibilityAnnouncer?.AnnounceStatus("Screenshot captured", actionCompleted: true);
+        }
+
+        private async Task ApplyScreenshotCueThumbnailAsync(Windows.Graphics.Imaging.SoftwareBitmap thumbBitmap, long generation)
+        {
+            if (thumbBitmap == null) return;
+            try
+            {
+                var source = new SoftwareBitmapSource();
+                await source.SetBitmapAsync(thumbBitmap);
+
+                if (generation != _screenshotCueGeneration || !_isScreenshotCueActive || _hardwareMonitorsDisposed)
+                {
+                    try { source.Dispose(); } catch { }
+                    return;
+                }
+
+                var previous = _screenshotCueThumbnailSource;
+                _screenshotCueThumbnailSource = source;
+                if (ScreenshotCueThumbnail != null)
+                {
+                    ScreenshotCueThumbnail.Source = source;
+                    ScreenshotCueThumbnail.Visibility = Visibility.Visible;
+                }
+                if (ScreenshotCueFallbackIcon != null)
+                {
+                    ScreenshotCueFallbackIcon.Visibility = Visibility.Collapsed;
+                }
+
+                if (previous != null && !ReferenceEquals(previous, source))
+                {
+                    try { previous.Dispose(); } catch { }
+                }
+            }
+            catch
+            {
+                if (ScreenshotCueThumbnail != null) ScreenshotCueThumbnail.Visibility = Visibility.Collapsed;
+                if (ScreenshotCueFallbackIcon != null) ScreenshotCueFallbackIcon.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                try { thumbBitmap.Dispose(); } catch { }
+            }
+        }
+
+        private void ClearScreenshotCueThumbnail()
+        {
+            if (ScreenshotCueThumbnail != null)
+            {
+                ScreenshotCueThumbnail.Source = null;
+                ScreenshotCueThumbnail.Visibility = Visibility.Collapsed;
+            }
+            if (ScreenshotCueFallbackIcon != null)
+            {
+                ScreenshotCueFallbackIcon.Visibility = Visibility.Visible;
+            }
+            if (_screenshotCueThumbnailSource != null)
+            {
+                try { _screenshotCueThumbnailSource.Dispose(); } catch { }
+                _screenshotCueThumbnailSource = null;
+            }
         }
 
         private void HideNotificationBanner(bool restorePreviousFocus = false)
@@ -3763,6 +3884,10 @@ namespace IslandOS.UI
                         break;
                     case CollapsedLayerKind.ClipboardChip:
                         _targetWidth = _clipboardChipBatchCount > 1 ? 142 : 96;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.ScreenshotCue:
+                        _targetWidth = 152;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.TopLine:
@@ -6917,10 +7042,31 @@ namespace IslandOS.UI
                     {
                         SetRecorderCaptureMode(_recorderController.State.CaptureMode);
                         string lastPath = _recorderController.State.LastOutputPath;
-                        if (!string.IsNullOrWhiteSpace(lastPath) && File.Exists(lastPath))
+                        if (!string.IsNullOrWhiteSpace(lastPath))
                         {
-                            if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(lastPath);
-                            if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
+                            _ = Task.Run(() =>
+                            {
+                                bool exists = false;
+                                try
+                                {
+                                    exists = !_hardwareMonitorsDisposed && File.Exists(lastPath);
+                                }
+                                catch { }
+
+                                if (!exists || _hardwareMonitorsDisposed) return;
+
+                                DispatcherQueue?.TryEnqueue(() =>
+                                {
+                                    if (_hardwareMonitorsDisposed || _isRecordingActive) return;
+                                    if (!string.Equals(_recorderController?.State.LastOutputPath, lastPath, StringComparison.Ordinal))
+                                    {
+                                        return;
+                                    }
+
+                                    if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(lastPath);
+                                    if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
+                                });
+                            });
                         }
                     }
                     break;
@@ -8226,6 +8372,14 @@ namespace IslandOS.UI
                     return;
                 }
 
+                string prevTargetMonitorId = _targetMonitorId;
+                double prevCustomOffsetX = _customOffsetX;
+                double prevCustomOffsetY = _customOffsetY;
+                CollapsedShellStyle prevCollapsedShellStyle = _collapsedShellStyle;
+                bool prevAlwaysShowInAltTab = _alwaysShowInAltTab;
+                bool prevShowIdleMetrics = _showIdleMetrics;
+                bool prevFocusUiMode = _focusUiMode;
+
                 _isLoadingSettings = true;
                 try
                 {
@@ -8341,10 +8495,29 @@ namespace IslandOS.UI
 
                 if (_startupConfigurationComplete)
                 {
-                    RefreshActiveMonitorBounds(updateMonitorSelector: true);
-                    UpdateWindowSwitcherVisibility(_isExpanded);
-                    PlaceCanvasWindow();
-                    UpdateCollapsedState();
+                    bool monitorChanged = !string.Equals(prevTargetMonitorId, _targetMonitorId, StringComparison.OrdinalIgnoreCase);
+                    bool offsetChanged = prevCustomOffsetX != _customOffsetX || prevCustomOffsetY != _customOffsetY;
+                    bool shellStyleChanged = prevCollapsedShellStyle != _collapsedShellStyle;
+                    bool altTabChanged = prevAlwaysShowInAltTab != _alwaysShowInAltTab;
+                    bool idleMetricsChanged = prevShowIdleMetrics != _showIdleMetrics;
+                    bool focusUiModeChanged = prevFocusUiMode != _focusUiMode;
+
+                    if (monitorChanged)
+                    {
+                        RefreshActiveMonitorBounds(updateMonitorSelector: true);
+                    }
+                    if (altTabChanged)
+                    {
+                        UpdateWindowSwitcherVisibility(_isExpanded);
+                    }
+                    if (monitorChanged || offsetChanged || shellStyleChanged)
+                    {
+                        PlaceCanvasWindow();
+                    }
+                    if (shellStyleChanged || idleMetricsChanged || focusUiModeChanged)
+                    {
+                        UpdateCollapsedState();
+                    }
                 }
             });
         }
@@ -8987,15 +9160,55 @@ namespace IslandOS.UI
                     SyncVolumeSliderUI(vol, muted);
                 }
             }
-            if (!IsBrightnessWriteInFlight() && BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+
+            if (_lastBrightnessPercent >= 0)
             {
-                _lastBrightnessPercent = br;
-                System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
                 if (IsSystemPanelVisible)
                 {
-                    SyncBrightnessSliderUI(br);
+                    SyncBrightnessSliderUI(_lastBrightnessPercent);
                 }
+                return;
             }
+
+            if (IsBrightnessWriteInFlight() || _hardwareMonitorsDisposed || _hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (System.Threading.Interlocked.CompareExchange(ref _brightnessProbeInFlight, 1, 0) != 0)
+            {
+                return;
+            }
+
+            IntPtr hwnd = _hwnd;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (_hardwareMonitorsDisposed) return;
+                    if (!BrightnessController.TryGetBrightness(hwnd, out int br, allowDdcFallback: false)) return;
+
+                    DispatcherQueue?.TryEnqueue(() =>
+                    {
+                        if (_hardwareMonitorsDisposed || _lastBrightnessPercent >= 0 || IsBrightnessWriteInFlight())
+                        {
+                            return;
+                        }
+
+                        _lastBrightnessPercent = br;
+                        System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
+                        if (IsSystemPanelVisible)
+                        {
+                            SyncBrightnessSliderUI(br);
+                        }
+                    });
+                }
+                catch { }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref _brightnessProbeInFlight, 0);
+                }
+            });
         }
 
         private void SyncVolumeSliderUI(int percent, bool muted)
@@ -9807,6 +10020,11 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (isImage && _isScreenshotCueActive)
+            {
+                return;
+            }
+
             int batchCount = _isClipboardChipActive ? _clipboardChipBatchCount + 1 : 1;
 
             _cueCoordinator.Submit(new EphemeralCueRequest(
@@ -10077,6 +10295,17 @@ namespace IslandOS.UI
                     _downloadsWatcherService.Dispose();
                     _downloadsWatcherService = null;
                 }
+            }
+            catch { }
+            try
+            {
+                if (_screenshotCueMonitor != null)
+                {
+                    _screenshotCueMonitor.ScreenshotDetected -= OnScreenshotFolderFileDetected;
+                    _screenshotCueMonitor.Dispose();
+                    _screenshotCueMonitor = null;
+                }
+                ClearScreenshotCueThumbnail();
             }
             catch { }
             try
@@ -12621,6 +12850,135 @@ namespace IslandOS.UI
                     if (bmpRef != null && !string.IsNullOrEmpty(_clipboardImagesDir))
                     {
                         string imagesDir = _clipboardImagesDir;
+                        string sourceApp = await sourceAppTask;
+                        string packageOrApp = null;
+                        try
+                        {
+                            packageOrApp = !string.IsNullOrWhiteSpace(dataPackageView.Properties?.PackageFamilyName)
+                                ? dataPackageView.Properties.PackageFamilyName
+                                : dataPackageView.Properties?.ApplicationName;
+                        }
+                        catch { }
+
+                        bool isSnippingScreenshot = ScreenshotCueAttribution.IsSnippingToolProcess(sourceApp, packageOrApp);
+
+                        if (isSnippingScreenshot)
+                        {
+                            var persistTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            var thumbReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            long cueGeneration = Interlocked.Increment(ref _screenshotCueGeneration);
+
+                            _ = Task.Run(async () =>
+                            {
+                                string persistedPath = null;
+                                string dims = null;
+                                try
+                                {
+                                    using var stream = await bmpRef.OpenReadAsync();
+                                    var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+                                    uint w = decoder.PixelWidth;
+                                    uint h = decoder.PixelHeight;
+                                    if (w == 0 || h == 0)
+                                    {
+                                        thumbReadyTcs.TrySetResult(false);
+                                        persistTcs.TrySetResult(null);
+                                        return;
+                                    }
+
+                                    dims = $"{w}×{h}";
+
+                                    // Decode a small downscaled thumbnail directly without holding full 1080p/4K BGRA buffers on the UI path.
+                                    var thumbBitmap = await DecodeDownscaledThumbnailFromDecoderAsync(decoder).ConfigureAwait(false);
+                                    thumbReadyTcs.TrySetResult(true);
+
+                                    DispatcherQueue?.TryEnqueue(() =>
+                                    {
+                                        PresentScreenshotCue(
+                                            filePath: null,
+                                            source: ScreenshotCueSource.ClipboardSnip,
+                                            thumbnailBitmap: thumbBitmap,
+                                            pendingFilePathTask: persistTcs.Task,
+                                            generation: cueGeneration);
+                                    });
+
+                                    // Persist full-resolution PNG asynchronously in the background after cue confirmation is already dispatched.
+                                    var pixelProvider = await decoder.GetPixelDataAsync();
+                                    byte[] pixels = pixelProvider.DetachPixelData();
+                                    string hash = ComputeImageHash(pixels, w, h);
+                                    string imgPath = Path.Combine(imagesDir, $"clip_{hash}.png");
+
+                                    if (!ClipboardCapturePolicy.IsTrackedImagePath(imgPath, trackedImagePaths) && !File.Exists(imgPath))
+                                    {
+                                        Directory.CreateDirectory(imagesDir);
+                                        string tempPath = Path.Combine(imagesDir, $"clip_{hash}_{Guid.NewGuid():N}.tmp");
+                                        try
+                                        {
+                                            using (var fs = File.Open(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                                            using (var ras = fs.AsRandomAccessStream())
+                                            {
+                                                var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
+                                                    Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, ras);
+                                                encoder.SetPixelData(
+                                                    decoder.BitmapPixelFormat,
+                                                    decoder.BitmapAlphaMode,
+                                                    w,
+                                                    h,
+                                                    decoder.DpiX > 0 ? decoder.DpiX : 96,
+                                                    decoder.DpiY > 0 ? decoder.DpiY : 96,
+                                                    pixels);
+                                                await encoder.FlushAsync();
+                                            }
+
+                                            if (!File.Exists(imgPath))
+                                            {
+                                                File.Move(tempPath, imgPath, overwrite: true);
+                                            }
+                                            else
+                                            {
+                                                TryDeleteFile(tempPath);
+                                            }
+                                        }
+                                        catch
+                                        {
+                                            TryDeleteFile(tempPath);
+                                            throw;
+                                        }
+                                    }
+
+                                    persistedPath = imgPath;
+                                    persistTcs.TrySetResult(persistedPath);
+
+                                    if (!string.IsNullOrEmpty(persistedPath))
+                                    {
+                                        DispatcherQueue?.TryEnqueue(() =>
+                                        {
+                                            if (_screenshotCueGeneration == cueGeneration && string.IsNullOrWhiteSpace(_activeScreenshotFilePath))
+                                            {
+                                                _activeScreenshotFilePath = persistedPath;
+                                            }
+                                        });
+
+                                        var imgItem = CreateClipboardItem(
+                                            $"Copied Image ({dims})",
+                                            sourceApp,
+                                            DateTime.Now.ToString("HH:mm"),
+                                            isImage: true,
+                                            imagePath: persistedPath,
+                                            imageDimensions: dims);
+                                        UpsertClipboardItemOnUI(imgItem, sourceApp);
+                                    }
+                                }
+                                catch
+                                {
+                                    thumbReadyTcs.TrySetResult(false);
+                                    persistTcs.TrySetResult(persistedPath);
+                                }
+                            });
+
+                            await thumbReadyTcs.Task;
+                            return;
+                        }
+
                         var bmpResult = await Task.Run(async () =>
                         {
                             using var stream = await bmpRef.OpenReadAsync();
@@ -12678,7 +13036,6 @@ namespace IslandOS.UI
 
                         if (!string.IsNullOrEmpty(bmpResult.ImgPath))
                         {
-                            string sourceApp = await sourceAppTask;
                             var imgItem = CreateClipboardItem(
                                 $"Copied Image ({bmpResult.Dims})",
                                 sourceApp,
@@ -18051,6 +18408,295 @@ namespace IslandOS.UI
             catch { }
         }
 
+        private void InitializeScreenshotCueMonitor()
+        {
+            try
+            {
+                if (_screenshotCueMonitor == null)
+                {
+                    _screenshotCueMonitor = new ScreenshotCueMonitor();
+                    _screenshotCueMonitor.ScreenshotDetected += OnScreenshotFolderFileDetected;
+                }
+
+                _screenshotCueMonitor.Start();
+            }
+            catch { }
+        }
+
+        private void OnScreenshotFolderFileDetected(object sender, ScreenshotDetectedEventArgs e)
+        {
+            if (e == null || string.IsNullOrWhiteSpace(e.FilePath) || _hardwareMonitorsDisposed)
+            {
+                return;
+            }
+
+            _ = ShowScreenshotCueFromFileAsync(e.FilePath, e.Source);
+        }
+
+        private async Task ShowScreenshotCueFromFileAsync(string filePath, ScreenshotCueSource source)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || _hardwareMonitorsDisposed)
+            {
+                return;
+            }
+
+            var outcome = _screenshotCueDeduplicator.Evaluate(source, filePath);
+            if (outcome == ScreenshotCueDeduplicationOutcome.Suppress)
+            {
+                return;
+            }
+
+            if (outcome == ScreenshotCueDeduplicationOutcome.UpgradeExistingFile)
+            {
+                DispatcherQueue?.TryEnqueue(() =>
+                {
+                    if (_isScreenshotCueActive && !_hardwareMonitorsDisposed)
+                    {
+                        _activeScreenshotFilePath = filePath;
+                        _pendingScreenshotPersistTask = null;
+                    }
+                });
+                return;
+            }
+
+            long cueGeneration = Interlocked.Increment(ref _screenshotCueGeneration);
+            Windows.Graphics.Imaging.SoftwareBitmap thumbBitmap = await Task.Run(
+                () => DecodeDownscaledThumbnailFromFileAsync(filePath)).ConfigureAwait(false);
+
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed)
+                {
+                    try { thumbBitmap?.Dispose(); } catch { }
+                    return;
+                }
+
+                SubmitScreenshotCueOnUi(
+                    filePath: filePath,
+                    source: source,
+                    thumbnailBitmap: thumbBitmap,
+                    pendingFilePathTask: null,
+                    generation: cueGeneration);
+            });
+        }
+
+        private void PresentScreenshotCue(
+            string filePath,
+            ScreenshotCueSource source,
+            Windows.Graphics.Imaging.SoftwareBitmap thumbnailBitmap,
+            Task<string> pendingFilePathTask,
+            long generation)
+        {
+            if (_hardwareMonitorsDisposed)
+            {
+                try { thumbnailBitmap?.Dispose(); } catch { }
+                return;
+            }
+
+            var outcome = _screenshotCueDeduplicator.Evaluate(source, filePath);
+            if (outcome == ScreenshotCueDeduplicationOutcome.Suppress)
+            {
+                try { thumbnailBitmap?.Dispose(); } catch { }
+                return;
+            }
+
+            SubmitScreenshotCueOnUi(filePath, source, thumbnailBitmap, pendingFilePathTask, generation);
+        }
+
+        private void SubmitScreenshotCueOnUi(
+            string filePath,
+            ScreenshotCueSource source,
+            Windows.Graphics.Imaging.SoftwareBitmap thumbnailBitmap,
+            Task<string> pendingFilePathTask,
+            long generation)
+        {
+            if (!_internalAlertsEnabled || _isExpanded || _isRecordingActive || _isVoiceListeningActive || _cueCoordinator == null)
+            {
+                try { thumbnailBitmap?.Dispose(); } catch { }
+                return;
+            }
+
+            var result = _cueCoordinator.Submit(new EphemeralCueRequest(
+                Kind: EphemeralCueKind.ScreenshotCue,
+                Priority: EphemeralCuePriority.ScreenshotCue,
+                CoalesceKey: "screenshot-cue",
+                DurationMs: 4500,
+                Payload: new ScreenshotCuePayload(filePath, source, thumbnailBitmap, pendingFilePathTask, generation),
+                IsPassive: true,
+                IsCritical: false,
+                RequeueOnPreempt: false,
+                MaxQueueAgeMs: 5000));
+
+            if (result != EphemeralCueSubmissionResult.Presented && result != EphemeralCueSubmissionResult.CoalescedActive)
+            {
+                try { thumbnailBitmap?.Dispose(); } catch { }
+            }
+        }
+
+        private static async Task<Windows.Graphics.Imaging.SoftwareBitmap> DecodeDownscaledThumbnailFromFileAsync(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return null;
+            try
+            {
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var ras = fs.AsRandomAccessStream();
+                var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ras).AsTask().ConfigureAwait(false);
+                return await DecodeDownscaledThumbnailFromDecoderAsync(decoder).ConfigureAwait(false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static async Task<Windows.Graphics.Imaging.SoftwareBitmap> DecodeDownscaledThumbnailFromDecoderAsync(
+            Windows.Graphics.Imaging.BitmapDecoder decoder)
+        {
+            if (decoder == null || decoder.PixelWidth == 0 || decoder.PixelHeight == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                var (targetW, targetH) = ScreenshotCueAttribution.ComputeThumbnailDimensions(
+                    decoder.PixelWidth,
+                    decoder.PixelHeight);
+
+                var transform = new Windows.Graphics.Imaging.BitmapTransform
+                {
+                    ScaledWidth = targetW,
+                    ScaledHeight = targetH,
+                    InterpolationMode = Windows.Graphics.Imaging.BitmapInterpolationMode.Fant
+                };
+
+                return await decoder.GetSoftwareBitmapAsync(
+                    Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+                    Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+                    transform,
+                    Windows.Graphics.Imaging.ExifOrientationMode.RespectExifOrientation,
+                    Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private async Task<string> ResolveActiveScreenshotFilePathAsync()
+        {
+            string path = _activeScreenshotFilePath;
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                return path;
+            }
+
+            Task<string> pending = _pendingScreenshotPersistTask;
+            if (pending != null)
+            {
+                try
+                {
+                    Task completed = await Task.WhenAny(pending, Task.Delay(5000));
+                    if (completed == pending)
+                    {
+                        string persisted = await pending;
+                        if (!string.IsNullOrWhiteSpace(persisted) && File.Exists(persisted))
+                        {
+                            return persisted;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            path = _activeScreenshotFilePath;
+            return !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? path : null;
+        }
+
+        private void ScreenshotCueOpen_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ScreenshotCueOpen_Click), async () =>
+            {
+                PlayTactileButtonClick();
+                string filePath = await ResolveActiveScreenshotFilePathAsync();
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    return;
+                }
+
+                ProcessLauncher.TryStartShell(filePath);
+                if (_cueCoordinator?.ActiveCueKind == EphemeralCueKind.ScreenshotCue)
+                {
+                    _cueCoordinator.DismissActive(promoteNext: true);
+                }
+            });
+        }
+
+        private void ScreenshotCueReveal_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ScreenshotCueReveal_Click), async () =>
+            {
+                PlayTactileButtonClick();
+                string filePath = await ResolveActiveScreenshotFilePathAsync();
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    return;
+                }
+
+                string args = ShelfFileActionService.BuildExplorerSelectArguments(filePath);
+                if (!string.IsNullOrWhiteSpace(args))
+                {
+                    ProcessLauncher.TryStartShell("explorer.exe", args);
+                }
+
+                if (_cueCoordinator?.ActiveCueKind == EphemeralCueKind.ScreenshotCue)
+                {
+                    _cueCoordinator.DismissActive(promoteNext: true);
+                }
+            });
+        }
+
+        private void ScreenshotCueCopy_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ScreenshotCueCopy_Click), async () =>
+            {
+                PlayTactileButtonClick();
+                string filePath = await ResolveActiveScreenshotFilePathAsync();
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    return;
+                }
+
+                try
+                {
+                    var storageFile = await StorageFile.GetFileFromPathAsync(filePath);
+                    var package = new DataPackage();
+                    package.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(storageFile));
+                    package.SetStorageItems(new IStorageItem[] { storageFile });
+
+                    _isSettingClipboardInternally = true;
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    try
+                    {
+                        _clipboardSequenceTracker.MarkSuppressed(GetClipboardSequenceNumber());
+                    }
+                    catch { }
+                }
+                catch { }
+                finally
+                {
+                    _isSettingClipboardInternally = false;
+                }
+
+                _accessibilityAnnouncer?.AnnounceStatus("Screenshot copied to clipboard", actionCompleted: true);
+                if (_cueCoordinator?.ActiveCueKind == EphemeralCueKind.ScreenshotCue)
+                {
+                    _cueCoordinator.DismissActive(promoteNext: true);
+                }
+            });
+        }
+
         private void OnBrowserDownloadsSnapshotChanged(DownloadsWatcherSnapshot snapshot)
         {
             _unifiedDownloadFeed?.ReportBrowserSnapshot(snapshot);
@@ -20158,7 +20804,7 @@ namespace IslandOS.UI
                     {
                         var monitor = GetActiveMonitorBounds();
                         var shot = await ScreenshotService.CaptureScreenToPngAsync(
-                            monitor.X, monitor.Y, monitor.Width, monitor.Height, _hwnd, _isRecordingActive);
+                            monitor.X, monitor.Y, monitor.Width, monitor.Height, _hwnd, _isRecordingActive, DispatcherQueue);
                         if (!shot.Ok)
                         {
                             reply = $"Screenshot failed: {shot.Error}";
@@ -20170,12 +20816,24 @@ namespace IslandOS.UI
                                 var sf = await Windows.Storage.StorageFile.GetFileFromPathAsync(shot.FilePath);
                                 var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
                                 dp.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(sf));
+                                dp.SetStorageItems(new IStorageItem[] { sf });
+                                _isSettingClipboardInternally = true;
                                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                                Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                                try
+                                {
+                                    _clipboardSequenceTracker.MarkSuppressed(GetClipboardSequenceNumber());
+                                }
+                                catch { }
                             }
                             catch { }
+                            finally
+                            {
+                                _isSettingClipboardInternally = false;
+                            }
                             string fileName = Path.GetFileName(shot.FilePath);
                             reply = $"Saved {fileName} & copied to clipboard.";
-                            ShowNotificationBanner("SCREENSHOT SAVED", fileName, "Copied to clipboard", "\uE722", "Clipboard");
+                            _ = ShowScreenshotCueFromFileAsync(shot.FilePath, ScreenshotCueSource.VoiceCapture);
                         }
                         break;
                     }

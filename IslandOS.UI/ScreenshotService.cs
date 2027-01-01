@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
 using Windows.Foundation.Metadata;
 using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
@@ -157,13 +158,15 @@ namespace IslandOS.UI
             int width,
             int height,
             IntPtr excludeHwnd,
-            bool alreadyExcluded)
+            bool alreadyExcluded,
+            DispatcherQueue dispatcherQueue = null)
         {
             if (!OperatingSystem.IsWindows())
             {
                 return (false, "", "Screenshots are only supported on Windows.");
             }
 
+            DispatcherQueue uiDispatcher = dispatcherQueue ?? DispatcherQueue.GetForCurrentThread();
             bool temporarilyExcluded = false;
             try
             {
@@ -182,7 +185,7 @@ namespace IslandOS.UI
 
                 if (!alreadyExcluded && excludeHwnd != IntPtr.Zero)
                 {
-                    ScreenRecorderController.SetExcludeFromCapture(excludeHwnd, true);
+                    await MarshalCaptureExclusionOnUiThreadAsync(uiDispatcher, excludeHwnd, exclude: true).ConfigureAwait(false);
                     temporarilyExcluded = true;
                 }
 
@@ -203,10 +206,8 @@ namespace IslandOS.UI
                 }
 
                 string dir = ScreenshotPathHelper.GetDefaultScreenshotsDirectory();
-                Directory.CreateDirectory(dir);
-                string filePath = ScreenshotPathHelper.BuildScreenshotFilePath(dir, DateTime.Now);
-
-                await using (var fs = new FileStream(filePath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                string filePath;
+                await using (var fs = ScreenshotPathHelper.CreateUniqueScreenshotFile(dir, DateTime.Now, out filePath))
                 using (var ras = fs.AsRandomAccessStream())
                 {
                     var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, ras).AsTask().ConfigureAwait(false);
@@ -247,9 +248,52 @@ namespace IslandOS.UI
             {
                 if (temporarilyExcluded && excludeHwnd != IntPtr.Zero)
                 {
-                    try { ScreenRecorderController.SetExcludeFromCapture(excludeHwnd, false); } catch { }
+                    await MarshalCaptureExclusionOnUiThreadAsync(uiDispatcher, excludeHwnd, exclude: false).ConfigureAwait(false);
                 }
             }
+        }
+
+        private static Task MarshalCaptureExclusionOnUiThreadAsync(DispatcherQueue dispatcher, IntPtr excludeHwnd, bool exclude)
+        {
+            if (excludeHwnd == IntPtr.Zero)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (dispatcher == null || dispatcher.HasThreadAccess)
+            {
+                try { ScreenRecorderController.SetExcludeFromCapture(excludeHwnd, exclude); } catch { }
+                return Task.CompletedTask;
+            }
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool enqueued = false;
+            try
+            {
+                enqueued = dispatcher.TryEnqueue(() =>
+                {
+                    try
+                    {
+                        ScreenRecorderController.SetExcludeFromCapture(excludeHwnd, exclude);
+                    }
+                    catch { }
+                    finally
+                    {
+                        tcs.TrySetResult(true);
+                    }
+                });
+            }
+            catch
+            {
+                enqueued = false;
+            }
+
+            if (!enqueued)
+            {
+                tcs.TrySetResult(false);
+            }
+
+            return tcs.Task;
         }
 
         public static async Task<(bool Ok, ColorPickerSnapshot Snapshot, string Error)> CaptureVirtualDesktopSnapshotAsync(
