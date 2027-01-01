@@ -171,8 +171,10 @@ namespace IslandOS.UI
             }
         }
 
-        private static byte[] CaptureBgraPixels(int x, int y, int width, int height)
+        internal static byte[] CaptureBgraPixels(int x, int y, int width, int height)
         {
+            if (!OperatingSystem.IsWindows() || width <= 0 || height <= 0) return null;
+
             IntPtr screenDc = IntPtr.Zero;
             IntPtr memDc = IntPtr.Zero;
             IntPtr dib = IntPtr.Zero;

@@ -437,6 +437,7 @@ namespace IslandOS.UI
         private IntPtr _topLineForegroundHook = IntPtr.Zero;
         private IntPtr _topLineMoveSizeHook = IntPtr.Zero;
         private bool _isTopLineContrastMonitoringActive = false;
+        private readonly TopLineContrastSampleGate _topLineContrastSampleGate = new TopLineContrastSampleGate();
 
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
@@ -697,18 +698,6 @@ namespace IslandOS.UI
         [DllImport("dwmapi.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
-
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        private static extern IntPtr GetDC(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
-        [DllImport("gdi32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
 
         private delegate void WinEventDelegate(
             IntPtr hWinEventHook,
@@ -3999,6 +3988,11 @@ namespace IslandOS.UI
                 {
                     ExpandedContent.Visibility = Visibility.Collapsed;
                     ApplyTargetContainerLayout(forceCollapsedSync: true);
+                    if (!_hardwareMonitorsDisposed && !_isHidden && IsCollapsedTopLineActive())
+                    {
+                        _topLineContrastTimer?.Stop();
+                        RequestTopLineBackdropContrastSample();
+                    }
                 }
             });
 
@@ -7320,6 +7314,7 @@ namespace IslandOS.UI
             UnregisterExpandedForegroundHook();
             UnregisterExpandedEscapeRawInput();
             _isTopLineContrastMonitoringActive = false;
+            _topLineContrastSampleGate.Invalidate();
             UnregisterTopLineWinEventHooks();
             try
             {
@@ -15024,58 +15019,87 @@ namespace IslandOS.UI
             }
         }
 
-        private void SampleTopLineBackdropContrast()
+        private void RequestTopLineBackdropContrastSample()
         {
-            if (!IsCollapsedTopLineActive() || _isHidden || _hwnd == IntPtr.Zero) return;
+            if (_hardwareMonitorsDisposed || _isHidden || _hwnd == IntPtr.Zero || !IsCollapsedTopLineActive()) return;
 
-            IntPtr hdc = GetDC(IntPtr.Zero);
-            if (hdc == IntPtr.Zero) return;
-            try
+            var monitor = GetActiveMonitorBounds();
+            int centerX = _canvasX + (_canvasW / 2);
+            int spread = (int)Math.Round(36 * _dpiScale);
+            // Sample a few pixels below the 9px top line so we never self-sample our own pixels
+            int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), monitor.Y, monitor.Y + Math.Max(1, monitor.Height) - 1);
+
+            Span<int> xs = stackalloc int[3];
+            TopLineContrastDebouncePolicy.ComputeSampleXPositions(centerX, spread, monitor.X, monitor.Width, xs);
+            int minX = Math.Min(xs[0], Math.Min(xs[1], xs[2]));
+            int maxX = Math.Max(xs[0], Math.Max(xs[1], xs[2]));
+            int rowWidth = Math.Max(1, (maxX - minX) + 1);
+            int offset0 = xs[0] - minX;
+            int offset1 = xs[1] - minX;
+            int offset2 = xs[2] - minX;
+
+            if (!_topLineContrastSampleGate.TryBeginSample(out long sampleGeneration))
             {
-                var monitor = GetActiveMonitorBounds();
-                int centerX = _canvasX + (_canvasW / 2);
-                int spread = (int)Math.Round(36 * _dpiScale);
-                // Sample a few pixels below the 9px top line so we never self-sample our own pixels
-                int sampleY = Math.Clamp(_canvasY + (int)Math.Round(15 * _dpiScale), monitor.Y, monitor.Y + Math.Max(1, monitor.Height) - 1);
+                return;
+            }
 
-                Span<(byte R, byte G, byte B)> samples = stackalloc (byte R, byte G, byte B)[3];
-                Span<int> xs = stackalloc int[3];
-                TopLineContrastDebouncePolicy.ComputeSampleXPositions(centerX, spread, monitor.X, monitor.Width, xs);
-                int sampleCount = 0;
-                for (int i = 0; i < xs.Length; i++)
+            _ = Task.Run(() =>
+            {
+                double avgLum = 0.0;
+                bool hasSample = false;
+                try
                 {
-                    int sx = xs[i];
-                    uint raw = GetPixel(hdc, sx, sampleY);
-                    if (raw == 0xFFFFFFFF) continue;
-                    byte r = (byte)(raw & 0xFF);
-                    byte g = (byte)((raw >> 8) & 0xFF);
-                    byte b = (byte)((raw >> 16) & 0xFF);
-                    samples[sampleCount++] = (r, g, b);
+                    byte[] bgraRow = ScreenshotService.CaptureBgraPixels(minX, sampleY, rowWidth, 1);
+                    if (bgraRow != null)
+                    {
+                        hasSample = TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(
+                            bgraRow,
+                            offset0,
+                            offset1,
+                            offset2,
+                            out avgLum);
+                    }
+                }
+                catch
+                {
+                    hasSample = false;
+                }
+                finally
+                {
+                    _topLineContrastSampleGate.CompleteSample();
                 }
 
-                if (sampleCount > 0)
+                if (!hasSample) return;
+
+                var dispatcher = DispatcherQueue;
+                if (dispatcher == null) return;
+
+                dispatcher.TryEnqueue(() =>
                 {
-                    double avgLum = TopLineContrastHelper.ComputeAverageLuminance(samples.Slice(0, sampleCount));
+                    if (!_topLineContrastSampleGate.ShouldApplyResult(
+                        sampleGeneration,
+                        _hardwareMonitorsDisposed,
+                        _isHidden,
+                        IsCollapsedTopLineActive()))
+                    {
+                        return;
+                    }
+
                     bool nextWhite = TopLineContrastHelper.ShouldUseWhiteLine(avgLum, _topLineIsWhite);
                     if (nextWhite != _topLineIsWhite)
                     {
                         _topLineIsWhite = nextWhite;
                         ApplyShellSurfaceForCurrentMode();
                     }
-                }
-            }
-            catch { }
-            finally
-            {
-                ReleaseDC(IntPtr.Zero, hdc);
-            }
+                });
+            });
         }
 
         private void TopLineContrastTimer_Tick(object sender, object e)
         {
             TopLineContrastDebouncePolicy.ExecuteOneShotTick(
                 () => _topLineContrastTimer?.Stop(),
-                SampleTopLineBackdropContrast);
+                RequestTopLineBackdropContrastSample);
         }
 
         private void ScheduleTopLineContrastRefresh()
@@ -15194,12 +15218,17 @@ namespace IslandOS.UI
                 if (_customOffsetY < 2) _customOffsetY = 8;
             }
 
+            _topLineContrastSampleGate.Invalidate();
             ApplyShellStyleButtonsUI();
             PlaceCanvasWindow();
             UpdateCollapsedState();
             RecalculateTargetSize();
-            SampleTopLineBackdropContrast();
             SyncVoiceAndTopLineTimers();
+            if (!_hardwareMonitorsDisposed && !_isHidden && IsCollapsedTopLineActive())
+            {
+                _topLineContrastTimer?.Stop();
+                RequestTopLineBackdropContrastSample();
+            }
             if (persist) SaveSettings();
         }
 
@@ -15401,11 +15430,12 @@ namespace IslandOS.UI
                     {
                         _isTopLineContrastMonitoringActive = true;
                         RegisterTopLineWinEventHooks();
-                        SampleTopLineBackdropContrast();
+                        ScheduleTopLineContrastRefresh();
                     }
                 }
                 else
                 {
+                    _topLineContrastSampleGate.Invalidate();
                     if (_isTopLineContrastMonitoringActive || _topLineForegroundHook != IntPtr.Zero || _topLineMoveSizeHook != IntPtr.Zero)
                     {
                         _isTopLineContrastMonitoringActive = false;

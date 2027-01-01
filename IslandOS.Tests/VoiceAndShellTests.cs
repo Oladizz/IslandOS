@@ -132,6 +132,80 @@ namespace IslandOS.Tests
             Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(138.0, currentlyWhite: true));
         }
 
+        [Fact]
+        public void TopLineContrastHelper_TryComputeRowAverageLuminanceBgra_ExtractsBgraOffsetsAndClampedSinglePixel()
+        {
+            // 5-pixel 1-row BGRA32 buffer (layout: B, G, R, A per pixel)
+            byte[] row =
+            {
+                10,  20,  30, 255, // px 0: R=30, G=20, B=10 (dark)
+                128, 128, 128, 255, // px 1: ignored
+                50,  100, 200, 255, // px 2: R=200, G=100, B=50 (mid)
+                0,   0,   0,   255, // px 3: ignored
+                240, 245, 250, 255  // px 4: R=250, G=245, B=240 (light)
+            };
+
+            Assert.True(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(row, 0, 2, 4, out double actualLum));
+            double expectedLum = TopLineContrastHelper.ComputeAverageLuminance((30, 20, 10), (200, 100, 50), (250, 245, 240));
+            Assert.Equal(expectedLum, actualLum, precision: 6);
+
+            // Edge-clamped single-pixel span (minX == maxX -> 1-pixel-wide DIB row, all offsets == 0)
+            byte[] darkSinglePixel = { 12, 18, 24, 255 }; // R=24, G=18, B=12
+            Assert.True(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(darkSinglePixel, 0, 0, 0, out double darkLum));
+            Assert.Equal(TopLineContrastHelper.ComputeLuminance(24, 18, 12), darkLum, precision: 6);
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(darkLum, currentlyWhite: false));
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(darkLum, currentlyWhite: true));
+
+            byte[] lightSinglePixel = { 230, 240, 250, 255 }; // R=250, G=240, B=230
+            Assert.True(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(lightSinglePixel, 0, 0, 0, out double lightLum));
+            Assert.Equal(TopLineContrastHelper.ComputeLuminance(250, 240, 230), lightLum, precision: 6);
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(lightLum, currentlyWhite: true));
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(lightLum, currentlyWhite: false));
+
+            // Mid-gray single-pixel span stays inside hysteresis band (118..138)
+            byte[] midGrayPixel = { 128, 128, 128, 255 };
+            Assert.True(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(midGrayPixel, 0, 0, 0, out double midLum));
+            Assert.True(TopLineContrastHelper.ShouldUseWhiteLine(midLum, currentlyWhite: true));
+            Assert.False(TopLineContrastHelper.ShouldUseWhiteLine(midLum, currentlyWhite: false));
+
+            // Empty / truncated / out-of-range rows fail gracefully
+            Assert.False(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(ReadOnlySpan<byte>.Empty, 0, 0, 0, out _));
+            Assert.False(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(new byte[] { 1, 2, 3 }, 0, 0, 0, out _));
+            Assert.False(TopLineContrastHelper.TryComputeRowAverageLuminanceBgra(darkSinglePixel, -1, 1, 2, out _));
+        }
+
+        [Fact]
+        public void TopLineContrastSampleGate_EnforcesSingleFlightAndDiscardsStaleGenerations()
+        {
+            var gate = new TopLineContrastSampleGate();
+
+            // Single-flight coalescing: overlapping requests are skipped while a sample is in flight
+            Assert.False(gate.IsInFlight);
+            Assert.True(gate.TryBeginSample(out long gen1));
+            Assert.True(gate.IsInFlight);
+            Assert.False(gate.TryBeginSample(out _));
+
+            // Valid generation applies only while active, visible, and not disposed
+            Assert.True(gate.ShouldApplyResult(gen1, isDisposed: false, isHidden: false, isCollapsedTopLineActive: true));
+            Assert.False(gate.ShouldApplyResult(gen1, isDisposed: true, isHidden: false, isCollapsedTopLineActive: true));
+            Assert.False(gate.ShouldApplyResult(gen1, isDisposed: false, isHidden: true, isCollapsedTopLineActive: true));
+            Assert.False(gate.ShouldApplyResult(gen1, isDisposed: false, isHidden: false, isCollapsedTopLineActive: false));
+
+            // Invalidation (expand, hide, style switch, or dispose) rejects in-flight worker result
+            long invalidatedGen = gate.Invalidate();
+            Assert.True(invalidatedGen > gen1);
+            Assert.False(gate.ShouldApplyResult(gen1, isDisposed: false, isHidden: false, isCollapsedTopLineActive: true));
+
+            // Completing the worker releases the single-flight slot and subsequent samples capture the new generation
+            gate.CompleteSample();
+            Assert.False(gate.IsInFlight);
+            Assert.True(gate.TryBeginSample(out long gen2));
+            Assert.Equal(invalidatedGen, gen2);
+            Assert.True(gate.ShouldApplyResult(gen2, isDisposed: false, isHidden: false, isCollapsedTopLineActive: true));
+            gate.CompleteSample();
+            Assert.False(gate.IsInFlight);
+        }
+
         [Theory]
         [InlineData("cc", RecorderCommandAction.ToggleCaptions, null)]
         [InlineData("cc on", RecorderCommandAction.SetCaptions, true)]
