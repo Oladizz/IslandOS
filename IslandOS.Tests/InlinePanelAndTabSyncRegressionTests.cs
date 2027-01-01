@@ -56,7 +56,7 @@ namespace IslandOS.Tests
             int notificationIdx = body.IndexOf("_isNotificationShowing", StringComparison.Ordinal);
             int clipboardIdx = body.IndexOf("_activeTab == \"Clipboard\" && ClipboardSearchContainer?.Visibility == Visibility.Visible", StringComparison.Ordinal);
             int dataGuardIdx = body.IndexOf("_activeTab == \"DataGuard\" && DataGuardSearchContainer?.Visibility == Visibility.Visible", StringComparison.Ordinal);
-            int voiceIdx = body.IndexOf("_activeTab == \"Voice\" && VoiceCommandContainer?.Visibility == Visibility.Visible", StringComparison.Ordinal);
+            int commandBarIdx = body.IndexOf("VoiceAssistantCommandBox != null && !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text)", StringComparison.Ordinal);
             int tasksIdx = body.IndexOf("_activeTab == \"Tasks\" && TaskTimeSelectionGrid?.Visibility == Visibility.Visible", StringComparison.Ordinal);
             int collapseIdx = body.IndexOf("CollapseIsland(", StringComparison.Ordinal);
 
@@ -64,19 +64,18 @@ namespace IslandOS.Tests
             Assert.True(notificationIdx > popupCheckIdx, "TryHandleEscapeDismissal must check notification banner after popups.");
             Assert.True(clipboardIdx > notificationIdx, "Clipboard inline search dismissal must run when expanded.");
             Assert.True(dataGuardIdx > notificationIdx, "DataGuard inline search dismissal must run when expanded.");
-            Assert.True(voiceIdx > notificationIdx, "Voice inline command dismissal must run when expanded.");
+            Assert.True(commandBarIdx > notificationIdx, "Top command bar clear must run when expanded.");
             Assert.True(tasksIdx > notificationIdx, "Tasks time picker dismissal must run when expanded.");
             Assert.True(collapseIdx > clipboardIdx, "Clipboard inline search must be dismissed before CollapseIsland.");
             Assert.True(collapseIdx > dataGuardIdx, "DataGuard inline search must be dismissed before CollapseIsland.");
-            Assert.True(collapseIdx > voiceIdx, "Voice inline command must be dismissed before CollapseIsland.");
+            Assert.True(collapseIdx > commandBarIdx, "Top command bar must be cleared before CollapseIsland.");
             Assert.True(collapseIdx > tasksIdx, "Tasks time picker must be dismissed before CollapseIsland.");
 
             Assert.Contains("SetClipboardSearchOpen(false);", body);
             Assert.Contains("ClipboardSearchToggleBtn?.Focus(FocusState.Programmatic);", body);
             Assert.Contains("SetDataGuardSearchOpen(false);", body);
             Assert.Contains("DataGuardSearchToggleBtn?.Focus(FocusState.Programmatic);", body);
-            Assert.Contains("SetVoiceCommandOpen(false);", body);
-            Assert.Contains("VoiceCommandToggleBtn?.Focus(FocusState.Programmatic);", body);
+            Assert.Contains("HideTopCommandResultRow();", body);
             Assert.Contains("TaskTimeSelectionGrid.Visibility = Visibility.Collapsed;", body);
             Assert.Contains("TaskDefaultInputGrid.Visibility = Visibility.Visible;", body);
             Assert.Contains("TaskTimeToggleBtn?.Focus(FocusState.Programmatic);", body);

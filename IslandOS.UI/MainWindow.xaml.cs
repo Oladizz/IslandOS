@@ -439,6 +439,10 @@ namespace IslandOS.UI
         private IntPtr _lastAutoTriggeredHwnd = IntPtr.Zero;
         private string _assistantTranscriptBuffer = "";
         private string _lastVoiceTranscript = "";
+        private CommandBarEvaluation _lastCommandEvaluation = CommandBarEvaluation.Empty;
+        private DispatcherTimer _commandFeedbackTimer;
+        private bool _isCommandFeedbackShowing = false;
+        private bool _isTopCommandResultRowRealized = false;
 
         // Adaptive Top Edge Line & Focus UI State
         private CollapsedShellStyle _collapsedShellStyle = CollapsedShellStyle.FloatingPill;
@@ -455,6 +459,15 @@ namespace IslandOS.UI
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
         private readonly HoverIntentCoordinator _hoverIntentCoordinator = new HoverIntentCoordinator();
         private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new Windows.UI.ViewManagement.UISettings();
+        private string _lastSelectedTabTag;
+        private bool? _lastRenderedVolumeMuted;
+        private bool? _lastRenderedMicMuted;
+        private bool _recorderVisualsInitialized;
+        private bool _lastRecMicEnabled;
+        private bool _lastRecNcEnabled;
+        private bool _lastRecSysAudioEnabled;
+        private bool _lastRecCamEnabled;
+        private bool _lastRecCcEnabled;
         private readonly DesktopUtilityController _desktopUtilityController = new DesktopUtilityController();
         private string _lastDesktopUtilityStatusMessage = "";
         private readonly DeferredTabPanelCoordinator _tabPanelCoordinator = new DeferredTabPanelCoordinator();
@@ -1027,11 +1040,11 @@ namespace IslandOS.UI
                     SetupWifiMonitorAsync());
                 InitializeSystemNotificationListener();
 
-                // Wave 3: optional safety-net trim if still collapsed, idle, and under memory pressure
+                // Wave 3: compact managed heap if still collapsed and idle without paging out hot UI code
                 await Task.Delay(8000);
                 if (!_hardwareMonitorsDisposed && !_isExpanded && !_isRecordingActive && !_isVoiceListeningActive)
                 {
-                    MemoryOptimizer.TryTrimWorkingSetAsSafetyNet(_latestRamPercent, triggerOptimizedGc: true);
+                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, allowWorkingSetEviction: false);
                 }
             }
             catch (Exception ex)
@@ -2347,6 +2360,11 @@ namespace IslandOS.UI
                             {
                                 ToggleIslandVisibility(IslandActivationSource.KeyboardHotkey);
                             }
+                            else if (hotkeyAction == HotkeyAction.QuickCommand)
+                            {
+                                _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
+                                DispatcherQueue.TryEnqueue(OpenQuickCommandBarFromHotkey);
+                            }
                             else if (hotkeyAction == HotkeyAction.PinActiveWindow)
                             {
                                 _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
@@ -3503,7 +3521,8 @@ namespace IslandOS.UI
                     return true;
                 }
 
-                if (VoiceCommandContainer?.Visibility == Visibility.Visible &&
+                if (VoiceAssistantCommandBox != null &&
+                    !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text) &&
                     IsDescendantOf(focused, VoiceAssistantCommandBox))
                 {
                     return true;
@@ -3631,6 +3650,13 @@ namespace IslandOS.UI
 
             if (_isExpanded)
             {
+                if (VoiceAssistantCommandBox != null && !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text))
+                {
+                    VoiceAssistantCommandBox.Text = "";
+                    HideTopCommandResultRow();
+                    return true;
+                }
+
                 if (_activeTab == "Clipboard" && ClipboardSearchContainer?.Visibility == Visibility.Visible)
                 {
                     _suppressTextInputBlurDemote = true;
@@ -3644,14 +3670,6 @@ namespace IslandOS.UI
                     _suppressTextInputBlurDemote = true;
                     SetDataGuardSearchOpen(false);
                     DataGuardSearchToggleBtn?.Focus(FocusState.Programmatic);
-                    return true;
-                }
-
-                if (_activeTab == "Voice" && VoiceCommandContainer?.Visibility == Visibility.Visible)
-                {
-                    _suppressTextInputBlurDemote = true;
-                    SetVoiceCommandOpen(false);
-                    VoiceCommandToggleBtn?.Focus(FocusState.Programmatic);
                     return true;
                 }
 
@@ -4131,7 +4149,10 @@ namespace IslandOS.UI
                 _tabPanelCoordinator.EnsureTopNavStyled(() => ApplyDepthAndNoiseToTree(TopNav)));
         }
 
-        private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
+        private void ExpandIsland(
+            string targetTab = null,
+            IslandActivationSource activationSource = IslandActivationSource.PointerClick,
+            bool focusCommandBar = false)
         {
             CancelPendingHoverExpand(recalculateSize: false);
 
@@ -4163,13 +4184,20 @@ namespace IslandOS.UI
 
                 if (shouldActivate)
                 {
-                    _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
-                    UpdateWindowSwitcherVisibility(isExpanded: true);
-                    this.Activate();
-                    DispatcherQueue.TryEnqueue(() =>
+                    if (focusCommandBar)
                     {
-                        if (_isExpanded) FocusActiveTabButton();
-                    });
+                        FocusTopCommandBar(selectAll: true);
+                    }
+                    else
+                    {
+                        _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
+                        UpdateWindowSwitcherVisibility(isExpanded: true);
+                        this.Activate();
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (_isExpanded) FocusActiveTabButton();
+                        });
+                    }
                 }
                 return;
             }
@@ -4219,13 +4247,20 @@ namespace IslandOS.UI
 
             if (shouldActivate)
             {
-                _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
-                UpdateWindowSwitcherVisibility(isExpanded: true);
-                this.Activate();
-                DispatcherQueue.TryEnqueue(() =>
+                if (focusCommandBar)
                 {
-                    if (_isExpanded) FocusActiveTabButton();
-                });
+                    FocusTopCommandBar(selectAll: true);
+                }
+                else
+                {
+                    _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
+                    UpdateWindowSwitcherVisibility(isExpanded: true);
+                    this.Activate();
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_isExpanded) FocusActiveTabButton();
+                    });
+                }
             }
 
             AnimateContentFade(
@@ -4268,6 +4303,8 @@ namespace IslandOS.UI
 
             _isExpanded = false;
             _suppressTextInputBlurDemote = false;
+            _commandFeedbackTimer?.Stop();
+            _isCommandFeedbackShowing = false;
             _lastCollapsedTick = Environment.TickCount64;
             _isKeyboardNavigatingTopNav = false;
             CancelPendingHoverTabSwitch();
@@ -5663,6 +5700,14 @@ namespace IslandOS.UI
                     if (sp.Children[0] is FontIcon icon)
                     {
                         icon.Foreground = GetCachedBrush(tabColor.A, tabColor.R, tabColor.G, tabColor.B);
+                        if (isSelected &&
+                            _startupConfigurationComplete &&
+                            !string.IsNullOrEmpty(_lastSelectedTabTag) &&
+                            !string.Equals(_lastSelectedTabTag, tag, StringComparison.Ordinal) &&
+                            icon.IsLoaded)
+                        {
+                            KineticIconAnimator.PlayScaleSpringPop(icon);
+                        }
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
@@ -5672,6 +5717,7 @@ namespace IslandOS.UI
                 }
             }
 
+            _lastSelectedTabTag = tag;
             UpdateMoreTabsButtonVisualState(tag);
 
             if (tag == "Media")
@@ -6239,6 +6285,19 @@ namespace IslandOS.UI
             string pinShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PinActiveWindow);
             string awakeShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.ToggleKeepAwake);
             string pickColorShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PickColor);
+            string quickCommandShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.QuickCommand);
+
+            if (VoiceAssistantCommandBox != null)
+            {
+                VoiceAssistantCommandBox.PlaceholderText = string.IsNullOrWhiteSpace(quickCommandShortcut)
+                    ? "Calculate, convert, or run a command..."
+                    : $"Calculate, convert, or run a command... ({quickCommandShortcut})";
+                ToolTipService.SetToolTip(
+                    VoiceAssistantCommandBox,
+                    string.IsNullOrWhiteSpace(quickCommandShortcut)
+                        ? "Calculate math, convert units or timezones, or run IslandOS commands"
+                        : $"Command & calculator bar ({quickCommandShortcut})");
+            }
 
             if (ClipboardColorPickerBtn != null)
             {
@@ -6751,6 +6810,7 @@ namespace IslandOS.UI
                             caps ? Windows.UI.Color.FromArgb(255, 251, 191, 36) : Windows.UI.Color.FromArgb(255, 148, 163, 184),
                             "System",
                             1800);
+                        KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, caps ? 12.0f : -12.0f);
                     }
                 }
                 else if (!_capsLockInitialized)
@@ -6773,6 +6833,16 @@ namespace IslandOS.UI
                 if (IsSystemPanelVisible)
                 {
                     UpdateBluetoothStatusUI(_cachedBluetoothDevices);
+                    if ((!string.IsNullOrWhiteSpace(addedDevice) || !string.IsNullOrWhiteSpace(removedDevice)) &&
+                        SysBtIcon != null &&
+                        SysBtIcon.IsLoaded)
+                    {
+                        KineticIconAnimator.PlayScaleSpringPop(SysBtIcon);
+                        if (!string.IsNullOrWhiteSpace(addedDevice))
+                        {
+                            KineticIconAnimator.PlayRotationNudge(SysBtIcon, 10.0f);
+                        }
+                    }
                 }
 
                 if (_showSystemHuds && !_isExpanded && !_isHidden)
@@ -6831,11 +6901,17 @@ namespace IslandOS.UI
             SysVolumeText.Text = muted ? "Mute" : $"{percent}%";
             if (SysMuteBtn != null)
             {
+                bool muteChanged = _lastRenderedVolumeMuted.HasValue && _lastRenderedVolumeMuted.Value != muted;
                 SysMuteBtn.Glyph = muted || percent == 0 ? "\uE74F" : (percent < 35 ? "\uE993" : (percent < 70 ? "\uE994" : "\uE767"));
                 SysMuteBtn.GlyphForeground = muted
                     ? GetCachedBrush(255, 248, 113, 113)
                     : GetCachedBrush(255, 56, 189, 248);
                 AutomationHelper.UpdateMuteButton(SysMuteBtn, percent, muted);
+                if (muteChanged && SysMuteBtn.IsLoaded)
+                {
+                    KineticIconAnimator.PlayRotationNudge(SysMuteBtn, muted ? -10.0f : 10.0f);
+                }
+                _lastRenderedVolumeMuted = muted;
             }
             _suppressVolumeSlider = false;
         }
@@ -6851,6 +6927,7 @@ namespace IslandOS.UI
 
         private void ShowOsdHud(string mode, int percent, bool isMuted)
         {
+            bool wasOsdActive = _isOsdHudActive;
             _osdHudVersion++;
             int ver = _osdHudVersion;
             _activeOsdMode = mode;
@@ -6863,7 +6940,19 @@ namespace IslandOS.UI
                 if (mode == "Volume")
                 {
                     OsdHudLabel.Text = isMuted ? "Muted" : "Vol";
-                    OsdHudIcon.Glyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
+                    string nextOsdGlyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
+                    if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
+                    {
+                        KineticIconAnimator.PlayGlyphCrossfadeSwap(OsdHudIcon, nextOsdGlyph);
+                    }
+                    else
+                    {
+                        OsdHudIcon.Glyph = nextOsdGlyph;
+                        if (!wasOsdActive || isMuted)
+                        {
+                            KineticIconAnimator.PlayScaleSpringPop(OsdHudIcon);
+                        }
+                    }
                     var brush = isMuted ? GetCachedBrush(255, 248, 113, 113) : GetCachedBrush(255, 56, 189, 248);
                     OsdHudIcon.Foreground = brush;
                     OsdHudSlider.Foreground = brush;
@@ -6874,7 +6963,19 @@ namespace IslandOS.UI
                 else
                 {
                     OsdHudLabel.Text = "Bright";
-                    OsdHudIcon.Glyph = "\uE706";
+                    string nextOsdGlyph = "\uE706";
+                    if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
+                    {
+                        KineticIconAnimator.PlayGlyphCrossfadeSwap(OsdHudIcon, nextOsdGlyph);
+                    }
+                    else
+                    {
+                        OsdHudIcon.Glyph = nextOsdGlyph;
+                        if (!wasOsdActive)
+                        {
+                            KineticIconAnimator.PlayScaleSpringPop(OsdHudIcon);
+                        }
+                    }
                     var brush = GetCachedBrush(255, 251, 191, 36);
                     OsdHudIcon.Foreground = brush;
                     OsdHudSlider.Foreground = brush;
@@ -6916,7 +7017,8 @@ namespace IslandOS.UI
             _deviceAlertTargetTab = targetTab;
 
             DeviceAlertIconBg.Fill = GetCachedBrush(48, accent.R, accent.G, accent.B);
-            DeviceAlertIcon.Glyph = glyph;
+            KineticIconAnimator.PlayGlyphCrossfadeSwap(DeviceAlertIcon, glyph);
+            KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, 10.0f);
             var accentBrush = GetCachedBrush(accent.A, accent.R, accent.G, accent.B);
             DeviceAlertIcon.Foreground = accentBrush;
             DeviceAlertTitle.Text = title;
@@ -7173,8 +7275,23 @@ namespace IslandOS.UI
             if (!IsSystemPanelVisible) return;
             if (SysMicMuteIcon != null)
             {
-                SysMicMuteIcon.Glyph = isMuted ? "\uF781" : "\uE720";
+                string nextGlyph = isMuted ? "\uF781" : "\uE720";
+                if (KineticIconPolicy.ShouldAnimateStateChange(
+                    _lastRenderedMicMuted.HasValue,
+                    _lastRenderedMicMuted ?? isMuted,
+                    isMuted,
+                    SysMicMuteIcon.IsLoaded,
+                    animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayGlyphCrossfadeSwap(SysMicMuteIcon, nextGlyph);
+                    KineticIconAnimator.PlayRotationNudge(SysMicMuteIcon, isMuted ? -12.0f : 12.0f);
+                }
+                else
+                {
+                    SysMicMuteIcon.Glyph = nextGlyph;
+                }
                 SysMicMuteIcon.Foreground = isMuted ? _brushRamCritical : _brushStatusConnectedGreen;
+                _lastRenderedMicMuted = isMuted;
             }
             if (SysMicMuteBtn != null)
             {
@@ -7697,6 +7814,8 @@ namespace IslandOS.UI
             if (ClipboardChipIcon != null)
             {
                 ClipboardChipIcon.Glyph = isImage ? "\uEB9F" : "\uE8C8";
+                KineticIconAnimator.PlayScaleSpringPop(ClipboardChipIcon);
+                KineticIconAnimator.PlayRotationNudge(ClipboardChipIcon, 10.0f);
             }
             if (ClipboardChipText != null)
             {
@@ -7846,7 +7965,7 @@ namespace IslandOS.UI
                 ReleaseHiddenClipboardThumbnails();
                 ReleaseHiddenShelfThumbnails();
                 ScheduleMediaArtPrune();
-                MemoryOptimizer.TryTrimWorkingSetAsSafetyNet(_latestRamPercent, triggerOptimizedGc: true);
+                MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, allowWorkingSetEviction: false);
                 _lastCollapsedTick = 0;
             }
         }
@@ -7865,7 +7984,7 @@ namespace IslandOS.UI
             {
                 if (_tinyAsrService.TryUnloadModelsIfIdle())
                 {
-                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: false);
+                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, allowWorkingSetEviction: false);
                     _lastVoiceActiveTick = 0;
                 }
             }
@@ -9394,6 +9513,8 @@ namespace IslandOS.UI
                     return;
                 }
 
+                bool wasInitialized = _batteryVisualsInitialized;
+                var prevStatus = _lastRenderedBatteryStatus;
                 _batteryVisualsInitialized = true;
                 _lastRenderedBatteryPercent = visual.ChargePercent;
                 _lastRenderedBatteryStatus = status;
@@ -9403,10 +9524,9 @@ namespace IslandOS.UI
                 BatteryText.Text = $"{visual.ChargePercent}%";
                 BatterySlideText.Text = $"{visual.ChargePercent}%";
                 BatteryStateLabel.Text = visual.Label;
-                BatteryIcon.Glyph = visual.Glyph;
-                BatterySlideIcon.Glyph = visual.Glyph;
 
-                SolidColorBrush brush = visual.Tone switch
+                string nextGlyph = visual.Glyph;
+                SolidColorBrush nextBrush = visual.Tone switch
                 {
                     BatteryVisualTone.Charging => _brushBatteryCharging,
                     BatteryVisualTone.Critical => _brushRamCritical,
@@ -9415,9 +9535,36 @@ namespace IslandOS.UI
                     _ => _brushSkyBlue
                 };
 
-                BatteryIcon.Foreground = brush;
-                BatteryText.Foreground = brush;
-                BatterySlideIcon.Foreground = brush;
+                if (wasInitialized)
+                {
+                    bool statusChanged = prevStatus != status;
+                    if (!string.Equals(BatteryIcon.Glyph, nextGlyph, StringComparison.Ordinal))
+                    {
+                        KineticIconAnimator.PlayGlyphCrossfadeSwap(BatteryIcon, nextGlyph);
+                    }
+                    else if (statusChanged && BatteryIcon.IsLoaded)
+                    {
+                        KineticIconAnimator.PlayScaleSpringPop(BatteryIcon);
+                    }
+
+                    if (!string.Equals(BatterySlideIcon.Glyph, nextGlyph, StringComparison.Ordinal))
+                    {
+                        KineticIconAnimator.PlayGlyphCrossfadeSwap(BatterySlideIcon, nextGlyph);
+                    }
+                    else if (statusChanged && BatterySlideIcon.IsLoaded)
+                    {
+                        KineticIconAnimator.PlayScaleSpringPop(BatterySlideIcon);
+                    }
+                }
+                else
+                {
+                    BatteryIcon.Glyph = nextGlyph;
+                    BatterySlideIcon.Glyph = nextGlyph;
+                }
+
+                BatteryIcon.Foreground = nextBrush;
+                BatteryText.Foreground = nextBrush;
+                BatterySlideIcon.Foreground = nextBrush;
 
                 if (badgeChanged)
                 {
@@ -13248,6 +13395,7 @@ namespace IslandOS.UI
         {
             if (_recorderController == null) return;
             var s = _recorderController.State;
+            bool wasInitialized = _recorderVisualsInitialized;
 
             string pauseShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.RecordPauseResume);
             string micShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.RecordToggleMic);
@@ -13289,7 +13437,16 @@ namespace IslandOS.UI
             }
             if (RecordOptMicIcon != null)
             {
-                RecordOptMicIcon.Glyph = s.MicEnabled ? "\uE720" : "\uEC54";
+                string nextMicGlyph = s.MicEnabled ? "\uE720" : "\uEC54";
+                if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecMicEnabled, s.MicEnabled, RecordOptMicIcon.IsLoaded, animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayGlyphCrossfadeSwap(RecordOptMicIcon, nextMicGlyph);
+                    KineticIconAnimator.PlayRotationNudge(RecordOptMicIcon, s.MicEnabled ? 10.0f : -10.0f);
+                }
+                else
+                {
+                    RecordOptMicIcon.Glyph = nextMicGlyph;
+                }
                 RecordOptMicIcon.Foreground = s.MicEnabled ? GetCachedBrush(255, 52, 211, 153) : GetCachedBrush(255, 142, 149, 162);
             }
 
@@ -13307,6 +13464,10 @@ namespace IslandOS.UI
                 RecordOptNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x22, 0x06, 0xB6, 0xD4) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
                 RecordOptNcBtn.BorderBrush = s.NoiseCancellationEnabled ? GetCachedBrush(IslandContrastTokens.AccentCyanBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
                 RecordOptNcIcon.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 142, 149, 162);
+                if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecNcEnabled, s.NoiseCancellationEnabled, RecordOptNcIcon.IsLoaded, animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayScaleSpringPop(RecordOptNcIcon);
+                }
                 RecordOptNcText.Text = "NC";
                 RecordOptNcText.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 244, 244, 246) : GetCachedBrush(255, 142, 149, 162);
                 AutomationHelper.UpdateRecorderNoiseCancellationButton(RecordOptNcBtn, s.NoiseCancellationEnabled, ncShortcut);
@@ -13325,7 +13486,15 @@ namespace IslandOS.UI
                 RecordOptSysAudioBtn.IsChecked = s.SystemAudioEnabled;
                 RecordOptSysAudioBtn.Background = s.SystemAudioEnabled ? GetCachedBrush(0x22, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
                 RecordOptSysAudioBtn.BorderBrush = s.SystemAudioEnabled ? GetCachedBrush(IslandContrastTokens.AccentSkyBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
-                RecordOptSysAudioIcon.Glyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
+                string nextSysAudioGlyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
+                if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecSysAudioEnabled, s.SystemAudioEnabled, RecordOptSysAudioIcon.IsLoaded, animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayGlyphCrossfadeSwap(RecordOptSysAudioIcon, nextSysAudioGlyph);
+                }
+                else
+                {
+                    RecordOptSysAudioIcon.Glyph = nextSysAudioGlyph;
+                }
                 RecordOptSysAudioIcon.Foreground = s.SystemAudioEnabled ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 142, 149, 162);
                 AutomationHelper.UpdateRecorderSystemAudioButton(RecordOptSysAudioBtn, s.SystemAudioEnabled, sysAudioShortcut);
             }
@@ -13344,6 +13513,10 @@ namespace IslandOS.UI
                 RecordOptCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x22, 0xEC, 0x48, 0x99) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
                 RecordOptCamBtn.BorderBrush = s.CameraEnabled ? GetCachedBrush(IslandContrastTokens.AccentPinkBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
                 RecordOptCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 142, 149, 162);
+                if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecCamEnabled, s.CameraEnabled, RecordOptCamIcon.IsLoaded, animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayScaleSpringPop(RecordOptCamIcon);
+                }
                 AutomationHelper.UpdateRecorderCameraButton(RecordOptCamBtn, s.CameraEnabled, camShortcut);
             }
             if (CameraPositionNudgeRow != null)
@@ -13374,8 +13547,19 @@ namespace IslandOS.UI
                 RecordOptCcBtn.Background = s.CaptionsEnabled ? GetCachedBrush(0x22, 0x22, 0xD3, 0xEE) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
                 RecordOptCcBtn.BorderBrush = s.CaptionsEnabled ? GetCachedBrush(IslandContrastTokens.AccentCyanBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
                 RecordOptCcIcon.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 142, 149, 162);
+                if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecCcEnabled, s.CaptionsEnabled, RecordOptCcIcon.IsLoaded, animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayScaleSpringPop(RecordOptCcIcon);
+                }
                 AutomationHelper.UpdateRecorderCaptionsButton(RecordOptCcBtn, s.CaptionsEnabled);
             }
+
+            _recorderVisualsInitialized = true;
+            _lastRecMicEnabled = s.MicEnabled;
+            _lastRecNcEnabled = s.NoiseCancellationEnabled;
+            _lastRecSysAudioEnabled = s.SystemAudioEnabled;
+            _lastRecCamEnabled = s.CameraEnabled;
+            _lastRecCcEnabled = s.CaptionsEnabled;
 
             // Audio Mode Dropdown Checkmarks (Both / System Only / Mic Only / Silent)
             var audioMode = _recorderController.GetCurrentAudioMode();
@@ -16548,28 +16732,40 @@ namespace IslandOS.UI
             StopVoiceListeningAndFinalize();
         }
 
-        private void SetVoiceCommandOpen(bool open)
+        private void OpenQuickCommandBarFromHotkey()
         {
-            if (VoiceCommandContainer != null) VoiceCommandContainer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            if (VoiceCommandToggleBtn != null)
+            if (_isHidden)
             {
-                VoiceCommandToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                VoiceCommandToggleBtn.BorderBrush = open ? GetCachedBrush(IslandContrastTokens.ControlBorderActive) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                _isHidden = false;
+                _appWindow?.Show(false);
             }
-            if (open)
+
+            ExpandIsland(activationSource: IslandActivationSource.KeyboardHotkey, focusCommandBar: true);
+        }
+
+        private void FocusTopCommandBar(bool selectAll = true)
+        {
+            if (VoiceAssistantCommandBox == null) return;
+            PromoteInputFocusForTextInput(VoiceAssistantCommandBox);
+            if (selectAll)
             {
-                PromoteInputFocusForTextInput(VoiceAssistantCommandBox);
-            }
-            if (_isExpanded && _activeTab == "Voice")
-            {
-                RecalculateTargetSize();
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    try
+                    {
+                        if (VoiceAssistantCommandBox != null && !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text))
+                        {
+                            VoiceAssistantCommandBox.SelectAll();
+                        }
+                    }
+                    catch { }
+                });
             }
         }
 
         private void VoiceCommandToggle_Click(object sender, RoutedEventArgs e)
         {
-            bool isOpen = VoiceCommandContainer?.Visibility == Visibility.Visible;
-            SetVoiceCommandOpen(!isOpen);
+            FocusTopCommandBar(selectAll: true);
         }
 
         private void VoicePersonalizeToggle_Click(object sender, RoutedEventArgs e)
@@ -16694,37 +16890,226 @@ namespace IslandOS.UI
             VoiceTranscriptText.Visibility = string.IsNullOrWhiteSpace(_lastVoiceTranscript) ? Visibility.Collapsed : Visibility.Visible;
         }
 
+        private bool EnsureTopCommandResultRowRealized()
+        {
+            if (_isTopCommandResultRowRealized && TopCommandResultRow != null)
+            {
+                return true;
+            }
+
+            try
+            {
+                if (TopCommandBarContainer?.FindName("TopCommandResultRow") is Border)
+                {
+                    _isTopCommandResultRowRealized = true;
+                    return TopCommandResultRow != null;
+                }
+            }
+            catch { }
+
+            return TopCommandResultRow != null;
+        }
+
+        private void HideTopCommandResultRow()
+        {
+            _commandFeedbackTimer?.Stop();
+            _isCommandFeedbackShowing = false;
+            _lastCommandEvaluation = CommandBarEvaluation.Empty;
+
+            if (TopCommandResultRow != null && TopCommandResultRow.Visibility != Visibility.Collapsed)
+            {
+                TopCommandResultRow.Visibility = Visibility.Collapsed;
+                if (_isExpanded) RecalculateTargetSize();
+            }
+        }
+
+        private void ApplyTopCommandEvaluation(CommandBarEvaluation eval)
+        {
+            _lastCommandEvaluation = eval ?? CommandBarEvaluation.Empty;
+
+            if (!_lastCommandEvaluation.HasResult)
+            {
+                HideTopCommandResultRow();
+                return;
+            }
+
+            if (!EnsureTopCommandResultRowRealized()) return;
+
+            (byte r, byte g, byte b) = _lastCommandEvaluation.Kind switch
+            {
+                CommandBarResultKind.Calculation => ((byte)0x38, (byte)0xBD, (byte)0xF8),
+                CommandBarResultKind.UnitConversion => ((byte)0x2D, (byte)0xD4, (byte)0xBF),
+                CommandBarResultKind.TimezoneConversion => ((byte)0xA7, (byte)0x8B, (byte)0xFA),
+                CommandBarResultKind.Command => ((byte)0x34, (byte)0xD3, (byte)0x99),
+                CommandBarResultKind.Unsupported => ((byte)0xFB, (byte)0xBF, (byte)0x24),
+                _ => ((byte)0x94, (byte)0xA3, (byte)0xB8)
+            };
+
+            if (TopCommandResultBadge != null)
+            {
+                TopCommandResultBadge.Background = GetCachedBrush(0x26, r, g, b);
+            }
+            if (TopCommandResultBadgeText != null)
+            {
+                TopCommandResultBadgeText.Text = _lastCommandEvaluation.CategoryBadge;
+                TopCommandResultBadgeText.Foreground = GetCachedBrush(0xFF, r, g, b);
+            }
+            if (TopCommandResultText != null)
+            {
+                TopCommandResultText.Text = _lastCommandEvaluation.DisplayText;
+            }
+            if (TopCommandResultHint != null)
+            {
+                TopCommandResultHint.Text = _lastCommandEvaluation.ActionHint;
+            }
+
+            AutomationProperties.SetName(
+                TopCommandResultRow,
+                string.IsNullOrWhiteSpace(_lastCommandEvaluation.ActionHint)
+                    ? _lastCommandEvaluation.DisplayText
+                    : $"{_lastCommandEvaluation.DisplayText}. {_lastCommandEvaluation.ActionHint}");
+
+            bool visibilityChanged = TopCommandResultRow.Visibility != Visibility.Visible;
+            TopCommandResultRow.Visibility = Visibility.Visible;
+            if (visibilityChanged && _isExpanded)
+            {
+                RecalculateTargetSize();
+            }
+        }
+
+        private void ShowTopCommandFeedback(string badge, string message, byte r, byte g, byte b)
+        {
+            if (!EnsureTopCommandResultRowRealized()) return;
+
+            _isCommandFeedbackShowing = true;
+            if (TopCommandResultBadge != null)
+            {
+                TopCommandResultBadge.Background = GetCachedBrush(0x26, r, g, b);
+            }
+            if (TopCommandResultBadgeText != null)
+            {
+                TopCommandResultBadgeText.Text = badge;
+                TopCommandResultBadgeText.Foreground = GetCachedBrush(0xFF, r, g, b);
+            }
+            if (TopCommandResultText != null)
+            {
+                TopCommandResultText.Text = message;
+            }
+            if (TopCommandResultHint != null)
+            {
+                TopCommandResultHint.Text = "";
+            }
+            AutomationProperties.SetName(TopCommandResultRow, message);
+
+            bool visibilityChanged = TopCommandResultRow.Visibility != Visibility.Visible;
+            TopCommandResultRow.Visibility = Visibility.Visible;
+            if (visibilityChanged && _isExpanded)
+            {
+                RecalculateTargetSize();
+            }
+
+            _accessibilityAnnouncer?.AnnounceStatus(message, "islandos-command-bar");
+
+            if (_commandFeedbackTimer == null)
+            {
+                _commandFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
+                _commandFeedbackTimer.Tick += (_, _) =>
+                {
+                    _commandFeedbackTimer.Stop();
+                    if (!_isCommandFeedbackShowing) return;
+                    _isCommandFeedbackShowing = false;
+                    string currentText = VoiceAssistantCommandBox?.Text ?? "";
+                    if (string.IsNullOrWhiteSpace(currentText))
+                    {
+                        HideTopCommandResultRow();
+                    }
+                    else
+                    {
+                        ApplyTopCommandEvaluation(CommandBarEvaluator.Evaluate(currentText));
+                    }
+                };
+            }
+
+            _commandFeedbackTimer.Stop();
+            _commandFeedbackTimer.Start();
+        }
+
+        private void VoiceAssistantCommandBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            _commandFeedbackTimer?.Stop();
+            _isCommandFeedbackShowing = false;
+            string text = VoiceAssistantCommandBox?.Text ?? "";
+            ApplyTopCommandEvaluation(CommandBarEvaluator.Evaluate(text));
+        }
+
+        private async Task ExecuteTopCommandPrimaryActionAsync()
+        {
+            if (VoiceAssistantCommandBox == null) return;
+
+            string raw = VoiceAssistantCommandBox.Text ?? "";
+            if (string.IsNullOrWhiteSpace(raw)) return;
+
+            var eval = CommandBarEvaluator.Evaluate(raw);
+            _lastCommandEvaluation = eval;
+
+            if (eval.CanCopy)
+            {
+                try
+                {
+                    var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    dp.SetText(eval.CopyText);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                    ShowTopCommandFeedback("COPIED", $"Copied {eval.CopyText}", 0x34, 0xD3, 0x99);
+                }
+                catch
+                {
+                    ShowTopCommandFeedback("ERROR", "Could not copy to clipboard", 0xEF, 0x44, 0x44);
+                }
+                return;
+            }
+
+            if (eval.Kind == CommandBarResultKind.Unsupported)
+            {
+                ApplyTopCommandEvaluation(eval);
+                return;
+            }
+
+            VoiceAssistantCommandBox.Text = "";
+            HideTopCommandResultRow();
+            string reply = await ExecuteVoiceAssistantCommandAsync(raw);
+            if (_isExpanded && !string.IsNullOrWhiteSpace(reply))
+            {
+                ShowTopCommandFeedback("DONE", reply, 0x34, 0xD3, 0x99);
+            }
+        }
+
         private void VoiceAssistantCommandBox_KeyDown(object sender, KeyRoutedEventArgs e)
         {
             RunUiAction(nameof(VoiceAssistantCommandBox_KeyDown), async () =>
             {
                 if (e.Key == VirtualKey.Escape)
                 {
-                    e.Handled = true;
-                    _suppressTextInputBlurDemote = true;
-                    SetVoiceCommandOpen(false);
-                    VoiceCommandToggleBtn?.Focus(FocusState.Programmatic);
+                    if (VoiceAssistantCommandBox != null && !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text))
+                    {
+                        e.Handled = true;
+                        VoiceAssistantCommandBox.Text = "";
+                        HideTopCommandResultRow();
+                    }
                     return;
                 }
+
                 if (e.Key == VirtualKey.Enter && VoiceAssistantCommandBox != null)
                 {
                     e.Handled = true;
-                    string cmd = VoiceAssistantCommandBox.Text;
-                    VoiceAssistantCommandBox.Text = "";
-                    await ExecuteVoiceAssistantCommandAsync(cmd);
+                    await ExecuteTopCommandPrimaryActionAsync();
                 }
             });
         }
 
-        private void VoiceRunAssistantCommand_Click(object sender, RoutedEventArgs e)
+        private void TopCommandResultRow_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
-            RunUiAction(nameof(VoiceRunAssistantCommand_Click), async () =>
-            {
-                if (VoiceAssistantCommandBox == null) return;
-                string cmd = VoiceAssistantCommandBox.Text;
-                VoiceAssistantCommandBox.Text = "";
-                await ExecuteVoiceAssistantCommandAsync(cmd);
-            });
+            e.Handled = true;
+            RunUiAction(nameof(TopCommandResultRow_PointerPressed), ExecuteTopCommandPrimaryActionAsync);
         }
 
         private async Task StartVoiceListeningAsync(bool assistantMode, bool autoStopOnSilence)
@@ -17321,7 +17706,7 @@ namespace IslandOS.UI
                     }
 
                     case VoiceIntentKind.OptimizeMemory:
-                        MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, minIntervalMs: 0);
+                        MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, minIntervalMs: 0, allowWorkingSetEviction: true);
                         reply = "Memory optimized.";
                         break;
 

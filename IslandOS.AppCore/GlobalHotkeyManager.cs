@@ -18,7 +18,8 @@ namespace IslandOS.UI
         VoiceAssistant = 9,
         PinActiveWindow = 10,
         ToggleKeepAwake = 11,
-        PickColor = 12
+        PickColor = 12,
+        QuickCommand = 13
     }
 
     public enum HotkeyScope
@@ -244,6 +245,7 @@ namespace IslandOS.UI
         public static readonly IReadOnlyList<HotkeyActionMetadata> AllActionMetadata = new[]
         {
             new HotkeyActionMetadata(HotkeyAction.ToggleIsland, "Toggle Island", HotkeyScope.Always, HotkeyModifiers.Win | HotkeyModifiers.Shift, 0x49),
+            new HotkeyActionMetadata(HotkeyAction.QuickCommand, "Quick Command & Calculator", HotkeyScope.Always, HotkeyModifiers.Win | HotkeyModifiers.Shift, 0x20),
             new HotkeyActionMetadata(HotkeyAction.RecordStartStop, "Start / Stop Recording", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x52),
             new HotkeyActionMetadata(HotkeyAction.VoiceDictate, "Voice Dictation", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x20),
             new HotkeyActionMetadata(HotkeyAction.VoiceAssistant, "Voice Assistant (Lola)", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x56),

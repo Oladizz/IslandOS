@@ -13,6 +13,7 @@ namespace IslandOS.UI.Controls
     public sealed partial class AccessibleIconButton : Button
     {
         private readonly FontIcon _icon;
+        private bool _isLoaded;
 
         public static readonly DependencyProperty AccessibleNameProperty =
             DependencyProperty.Register(
@@ -52,6 +53,9 @@ namespace IslandOS.UI.Controls
             };
             AutomationProperties.SetAccessibilityView(_icon, AccessibilityView.Raw);
             Content = _icon;
+            KineticIconAnimator.AttachCenteredPivot(_icon);
+            Loaded += (_, _) => _isLoaded = true;
+            Unloaded += (_, _) => _isLoaded = false;
         }
 
         public string AccessibleName
@@ -92,7 +96,16 @@ namespace IslandOS.UI.Controls
         {
             if (d is AccessibleIconButton button)
             {
-                button._icon.Glyph = e.NewValue as string ?? string.Empty;
+                string oldGlyph = e.OldValue as string ?? string.Empty;
+                string newGlyph = e.NewValue as string ?? string.Empty;
+                if (KineticIconPolicy.ShouldAnimateGlyphSwap(oldGlyph, newGlyph, button._isLoaded && button.IsLoaded, animationsEnabled: true))
+                {
+                    KineticIconAnimator.PlayGlyphCrossfadeSwap(button._icon, newGlyph);
+                }
+                else
+                {
+                    button._icon.Glyph = newGlyph;
+                }
             }
         }
 

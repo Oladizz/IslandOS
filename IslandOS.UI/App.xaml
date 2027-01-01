@@ -51,6 +51,12 @@
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="{TemplateBinding CornerRadius}"
                                     Padding="{TemplateBinding Padding}">
+                                <Border.OpacityTransition>
+                                    <ScalarTransition Duration="0:0:0.14" />
+                                </Border.OpacityTransition>
+                                <Border.BackgroundTransition>
+                                    <BrushTransition Duration="0:0:0.16" />
+                                </Border.BackgroundTransition>
                                 <VisualStateManager.VisualStateGroups>
                                     <VisualStateGroup x:Name="CommonStates">
                                         <VisualState x:Name="Normal" />
@@ -109,6 +115,12 @@
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="{TemplateBinding CornerRadius}"
                                     Padding="{TemplateBinding Padding}">
+                                <Border.OpacityTransition>
+                                    <ScalarTransition Duration="0:0:0.14" />
+                                </Border.OpacityTransition>
+                                <Border.BackgroundTransition>
+                                    <BrushTransition Duration="0:0:0.16" />
+                                </Border.BackgroundTransition>
                                 <VisualStateManager.VisualStateGroups>
                                     <VisualStateGroup x:Name="CommonStates">
                                         <VisualState x:Name="Normal" />
@@ -165,6 +177,12 @@
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="{TemplateBinding CornerRadius}"
                                     Padding="{TemplateBinding Padding}">
+                                <Border.OpacityTransition>
+                                    <ScalarTransition Duration="0:0:0.14" />
+                                </Border.OpacityTransition>
+                                <Border.BackgroundTransition>
+                                    <BrushTransition Duration="0:0:0.16" />
+                                </Border.BackgroundTransition>
                                 <VisualStateManager.VisualStateGroups>
                                     <VisualStateGroup x:Name="CommonStates">
                                         <VisualState x:Name="Normal" />
@@ -337,6 +355,12 @@
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="{TemplateBinding CornerRadius}"
                                     Padding="{TemplateBinding Padding}">
+                                <Border.OpacityTransition>
+                                    <ScalarTransition Duration="0:0:0.14" />
+                                </Border.OpacityTransition>
+                                <Border.BackgroundTransition>
+                                    <BrushTransition Duration="0:0:0.16" />
+                                </Border.BackgroundTransition>
                                 <VisualStateManager.VisualStateGroups>
                                     <VisualStateGroup x:Name="CommonStates">
                                         <VisualState x:Name="Normal" />
@@ -500,6 +524,12 @@
                                         BorderThickness="{TemplateBinding BorderThickness}"
                                         CornerRadius="{TemplateBinding CornerRadius}"
                                         Padding="{TemplateBinding Padding}">
+                                    <Border.OpacityTransition>
+                                        <ScalarTransition Duration="0:0:0.14" />
+                                    </Border.OpacityTransition>
+                                    <Border.BackgroundTransition>
+                                        <BrushTransition Duration="0:0:0.16" />
+                                    </Border.BackgroundTransition>
                                     <ContentPresenter x:Name="ContentPresenter"
                                                       Content="{TemplateBinding Content}"
                                                       ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -515,7 +545,11 @@
                                         Background="#F8FAFC"
                                         Opacity="0"
                                         IsHitTestVisible="False"
-                                        AutomationProperties.AccessibilityView="Raw" />
+                                        AutomationProperties.AccessibilityView="Raw">
+                                    <Border.OpacityTransition>
+                                        <ScalarTransition Duration="0:0:0.16" />
+                                    </Border.OpacityTransition>
+                                </Border>
                             </Grid>
                         </ControlTemplate>
                     </Setter.Value>
@@ -583,6 +617,12 @@
                                         BorderThickness="{TemplateBinding BorderThickness}"
                                         CornerRadius="{TemplateBinding CornerRadius}"
                                         Padding="{TemplateBinding Padding}">
+                                    <Border.OpacityTransition>
+                                        <ScalarTransition Duration="0:0:0.14" />
+                                    </Border.OpacityTransition>
+                                    <Border.BackgroundTransition>
+                                        <BrushTransition Duration="0:0:0.16" />
+                                    </Border.BackgroundTransition>
                                     <ContentPresenter x:Name="ContentPresenter"
                                                       Content="{TemplateBinding Content}"
                                                       ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -599,7 +639,11 @@
                                         Background="#F8FAFC"
                                         Opacity="0"
                                         IsHitTestVisible="False"
-                                        AutomationProperties.AccessibilityView="Raw" />
+                                        AutomationProperties.AccessibilityView="Raw">
+                                    <Border.OpacityTransition>
+                                        <ScalarTransition Duration="0:0:0.16" />
+                                    </Border.OpacityTransition>
+                                </Border>
                             </Grid>
                         </ControlTemplate>
                     </Setter.Value>

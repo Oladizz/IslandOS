@@ -705,6 +705,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <!-- TOP NAVIGATION BAR (Colorful Icons + Keyboard Navigation + Opt-in Hover-to-Switch + Drag-to-Move when unlocked) -->
@@ -855,8 +856,46 @@
                         </StackPanel>
                     </Grid>
 
+                    <!-- PERSISTENT TOP COMMAND & CALCULATOR BAR (Available from every expanded tab) -->
+                    <StackPanel x:Name="TopCommandBarContainer" Grid.Row="1" Spacing="4" Margin="0,2,0,4">
+                        <TextBox x:Name="VoiceAssistantCommandBox"
+                                 Style="{StaticResource IslandHighContrastTextBoxStyle}"
+                                 Height="32"
+                                 Padding="10,5"
+                                 FontSize="12"
+                                 PlaceholderText="Calculate, convert, or run a command..."
+                                 AutomationProperties.Name="Command and calculator bar"
+                                 AutomationProperties.HelpText="Type math, unit or timezone conversions, or a command, then press Enter to copy or run"
+                                 TextChanged="VoiceAssistantCommandBox_TextChanged"
+                                 KeyDown="VoiceAssistantCommandBox_KeyDown"/>
+                        <Border x:Name="TopCommandResultRow"
+                                x:Load="False"
+                                Visibility="Collapsed"
+                                Background="#14161A"
+                                BorderBrush="{StaticResource IslandCardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="9,5"
+                                PointerPressed="TopCommandResultRow_PointerPressed"
+                                AutomationProperties.Name="Command result"
+                                AutomationProperties.LiveSetting="Polite">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="TopCommandResultBadge" Grid.Column="0" Background="#2238BDF8" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TopCommandResultBadgeText" Text="CALC" Foreground="#38BDF8" FontSize="9.5" FontWeight="Bold"/>
+                                </Border>
+                                <TextBlock x:Name="TopCommandResultText" Grid.Column="1" Foreground="#F8FAFC" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock x:Name="TopCommandResultHint" Grid.Column="2" Text="Enter to copy" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
                     <!-- MODULE CONTENT AREA -->
-                    <Grid x:Name="ContentArea" Grid.Row="1" Margin="0,8,0,0"
+                    <Grid x:Name="ContentArea" Grid.Row="2" Margin="0,6,0,0"
                           AutomationProperties.LandmarkType="Main"
                           AutomationProperties.Name="Dashboard content">
 
@@ -2304,18 +2343,8 @@
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#09090B" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Shift+Space"/>
                                 <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Ctrl+Shift+V"/>
-                                <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Type command" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
+                                <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Focus command bar" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                                 <controls:AccessibleIconButton x:Name="VoicePersonalizeToggleBtn" Grid.Column="3" Click="VoicePersonalizeToggle_Click" AccessibleName="Personalize Lola" Glyph="&#xE77B;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
-                            </Grid>
-
-                            <!-- Collapsible typed command box -->
-                            <Grid x:Name="VoiceCommandContainer" Visibility="Collapsed" ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="VoiceAssistantCommandBox" Style="{StaticResource IslandHighContrastTextBoxStyle}" Grid.Column="0" AutomationProperties.Name="Lola command" AutomationProperties.HelpText="Type a command or question for Lola, then press Enter to run" PlaceholderText="Ask Lola anything..." KeyDown="VoiceAssistantCommandBox_KeyDown" Height="32" Padding="10,5" FontSize="12"/>
-                                <controls:AccessibleIconButton Grid.Column="1" Click="VoiceRunAssistantCommand_Click" AccessibleName="Run Lola command" Glyph="&#xE724;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                             </Grid>
 
                             <!-- Collapsible Personalize drawer (teach corrections/aliases + view macros & hotwords) -->
