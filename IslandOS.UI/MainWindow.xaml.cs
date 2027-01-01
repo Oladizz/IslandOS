@@ -76,6 +76,9 @@ namespace IslandOS.UI
         private bool _isMemoryPressureMonitoringActive;
         private IntPtr _expandedForegroundHook = IntPtr.Zero;
         private WinEventDelegate _expandedForegroundWinEventProc;
+        private readonly IslandTopMostCoordinator _topMostCoordinator = new IslandTopMostCoordinator();
+        private IntPtr _topMostForegroundHook = IntPtr.Zero;
+        private WinEventDelegate _topMostForegroundWinEventProc;
         private bool _expandedEscapeRawInputRegistered;
         private bool _systemNotificationListenerSubscribed;
         private bool _systemNotificationCheckInFlight;
@@ -611,6 +614,7 @@ namespace IslandOS.UI
         private string _activeTab = "Media";
         private long _lastExpandTick = 0;
         private DispatcherTimer _hoverTabSwitchTimer;
+        private readonly TabHoverSwitchCoordinator _tabHoverCoordinator = new TabHoverSwitchCoordinator();
         private string _pendingHoverTabTag;
         private bool _isKeyboardNavigatingTopNav = false;
 
@@ -1074,7 +1078,7 @@ namespace IslandOS.UI
                 _clipboardSearchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
                 _clipboardSearchDebounceTimer.Tick += ClipboardSearchDebounceTimer_Tick;
 
-                _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(TabHoverSwitchCoordinator.DefaultDwellDelayMs) };
                 _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
 
                 _moreTabsHoverOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -2317,6 +2321,7 @@ namespace IslandOS.UI
             }
 
             _appWindow?.Show(false);
+            EnsureAlwaysOnTop();
         }
 
         private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
@@ -2342,6 +2347,8 @@ namespace IslandOS.UI
                 {
                     CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
                 }
+
+                EnsureAlwaysOnTop();
             }
             else if (_isExpanded)
             {
@@ -2430,8 +2437,71 @@ namespace IslandOS.UI
                 {
                     SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
                 }
+
+                EnsureAlwaysOnTop();
             }
             catch { }
+        }
+
+        private void EnsureAlwaysOnTop()
+        {
+            if (_hwnd == IntPtr.Zero || _isHidden || _hardwareMonitorsDisposed) return;
+            try
+            {
+                if (_appWindow?.Presenter is OverlappedPresenter presenter && !presenter.IsAlwaysOnTop)
+                {
+                    presenter.IsAlwaysOnTop = true;
+                }
+
+                _topMostCoordinator.EnsureTopMost(_hwnd, _isHidden, _hardwareMonitorsDisposed, HasOpenPopups());
+            }
+            catch { }
+        }
+
+        private void RegisterTopMostForegroundHook()
+        {
+            if (_hardwareMonitorsDisposed || _topMostForegroundHook != IntPtr.Zero) return;
+            try
+            {
+                _topMostForegroundWinEventProc ??= OnTopMostForegroundWinEvent;
+                _topMostForegroundHook = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero,
+                    _topMostForegroundWinEventProc,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            }
+            catch { }
+        }
+
+        private void UnregisterTopMostForegroundHook()
+        {
+            if (_topMostForegroundHook == IntPtr.Zero) return;
+            try
+            {
+                UnhookWinEvent(_topMostForegroundHook);
+            }
+            catch { }
+            finally
+            {
+                _topMostForegroundHook = IntPtr.Zero;
+            }
+        }
+
+        private void OnTopMostForegroundWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            if (_hardwareMonitorsDisposed || _isHidden || _hwnd == IntPtr.Zero || hwnd == _hwnd) return;
+            if (eventType != EVENT_SYSTEM_FOREGROUND) return;
+            DispatcherQueue?.TryEnqueue(EnsureAlwaysOnTop);
         }
 
         private void ConfigureWindowLayout()
@@ -2484,6 +2554,8 @@ namespace IslandOS.UI
                 if (_isExpanded) SelectTabUI(_activeTab);
                 RecalculateTargetSize(immediate: true);
                 PlaceCanvasWindow();
+                EnsureAlwaysOnTop();
+                RegisterTopMostForegroundHook();
 
                 _hotkeyManager.AttachWindow(_hwnd);
                 if (_hotkeySettingsLoaded)
@@ -2640,7 +2712,15 @@ namespace IslandOS.UI
             UpdateCompositorPassthroughRegions(hasOpenPopupOverride: false);
             if (HasOpenPopups())
             {
-                DispatcherQueue?.TryEnqueue(() => UpdateCompositorPassthroughRegions());
+                DispatcherQueue?.TryEnqueue(() =>
+                {
+                    UpdateCompositorPassthroughRegions();
+                    EnsureAlwaysOnTop();
+                });
+            }
+            else
+            {
+                EnsureAlwaysOnTop();
             }
         }
 
@@ -2813,6 +2893,15 @@ namespace IslandOS.UI
 
                         PlaceCanvasWindow(dpiScaleOverride: newScale);
                         DispatcherQueue.TryEnqueue(ScheduleTopLineContrastRefresh);
+                    }
+                    return result;
+                }
+                else if (uMsg == IslandTopMostCoordinator.WmWindowPosChanged)
+                {
+                    IntPtr result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+                    if (!_isHidden && !_hardwareMonitorsDisposed && !HasOpenPopups() && _topMostCoordinator.IsTopMostStyleMissing(_hwnd))
+                    {
+                        DispatcherQueue?.TryEnqueue(EnsureAlwaysOnTop);
                     }
                     return result;
                 }
@@ -3404,6 +3493,7 @@ namespace IslandOS.UI
                 ApplyPillRegionAndVisuals();
                 UpdateCompositorPassthroughRegions(force: true);
                 UpdatePositionCoordsLabel();
+                EnsureAlwaysOnTop();
             }
             finally
             {
@@ -4554,6 +4644,7 @@ namespace IslandOS.UI
                 UpdateWindowSwitcherVisibility(isExpanded: true);
                 SelectTabUI(_activeTab);
                 RecalculateTargetSize();
+                EnsureAlwaysOnTop();
                 SyncAudioWaveformState();
 
                 if (shouldActivate)
@@ -4600,6 +4691,7 @@ namespace IslandOS.UI
 
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
+            EnsureAlwaysOnTop();
             _postCollapseHygieneTimer?.Stop();
             RegisterExpandedForegroundHook();
             if (!shouldActivate && activationSource == IslandActivationSource.PointerHover)
@@ -4704,6 +4796,7 @@ namespace IslandOS.UI
             }
 
             UpdateWindowSwitcherVisibility(isExpanded: false);
+            EnsureAlwaysOnTop();
 
             _activeStiffness = CloseSpringStiffness;
             _activeDamping = CloseSpringDamping;
@@ -5477,24 +5570,41 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(tag) || _activeTab == tag)
+            if (!_tabHoverCoordinator.TryScheduleHoverSwitch(
+                tag,
+                _activeTab,
+                _switchTabsOnHover,
+                _isExpanded,
+                _isKeyboardNavigatingTopNav,
+                Environment.TickCount64,
+                out int effectiveDelayMs))
             {
                 CancelPendingHoverTabSwitch();
                 return;
             }
 
             _pendingHoverTabTag = tag;
-            _hoverTabSwitchTimer?.Stop();
-            _hoverTabSwitchTimer?.Start();
+            if (_hoverTabSwitchTimer != null)
+            {
+                _hoverTabSwitchTimer.Stop();
+                _hoverTabSwitchTimer.Interval = TimeSpan.FromMilliseconds(effectiveDelayMs);
+                _hoverTabSwitchTimer.Start();
+            }
         }
 
         private void CancelPendingHoverTabSwitch(string tagFilter = null)
         {
+            _tabHoverCoordinator.Cancel(tagFilter);
             if (tagFilter == null || string.Equals(_pendingHoverTabTag, tagFilter, StringComparison.Ordinal))
             {
                 _pendingHoverTabTag = null;
                 _hoverTabSwitchTimer?.Stop();
             }
+        }
+
+        private void TopNav_PointerExited(object sender, PointerRoutedEventArgs e)
+        {
+            CancelPendingHoverTabSwitch();
         }
 
         private void SwitchExpandedTab(string tag)
@@ -5505,6 +5615,7 @@ namespace IslandOS.UI
             }
 
             CancelPendingHoverTabSwitch();
+            _tabHoverCoordinator.RecordExplicitSwitch(Environment.TickCount64);
             _activeTab = tag;
             SelectTabUI(tag);
             RecalculateTargetSize();
@@ -5513,10 +5624,15 @@ namespace IslandOS.UI
         private void HoverTabSwitchTimer_Tick(object sender, object e)
         {
             _hoverTabSwitchTimer?.Stop();
-            string targetTag = _pendingHoverTabTag;
             _pendingHoverTabTag = null;
 
-            if (string.IsNullOrWhiteSpace(targetTag) || _activeTab == targetTag)
+            if (!_tabHoverCoordinator.TryConsumeElapsedSwitch(
+                _activeTab,
+                _switchTabsOnHover,
+                _isExpanded,
+                _isKeyboardNavigatingTopNav,
+                Environment.TickCount64,
+                out string targetTag))
             {
                 return;
             }
@@ -5851,7 +5967,10 @@ namespace IslandOS.UI
                     _suppressBrightnessSlider = true;
                     try
                     {
-                        return ContentArea.FindName(panelName) is FrameworkElement;
+                        FrameworkElement realized = GetRealizedTabPanel(tag)
+                            ?? (ContentArea.FindName(panelName) as FrameworkElement)
+                            ?? (RootLayout?.FindName(panelName) as FrameworkElement);
+                        return realized != null;
                     }
                     finally
                     {
@@ -6019,6 +6138,10 @@ namespace IslandOS.UI
             if (panel == null) return;
             try
             {
+                if (panel.Opacity != 1.0)
+                {
+                    panel.Opacity = 1.0;
+                }
                 ElementCompositionPreview.SetIsTranslationEnabled(panel, true);
                 Visual visual = ElementCompositionPreview.GetElementVisual(panel);
                 if (visual != null)
@@ -6151,10 +6274,12 @@ namespace IslandOS.UI
                 incomingVisual.Properties.InsertVector3("Translation", new Vector3(crossfade.IncomingStartOffsetXDip, 0.0f, 0.0f));
 
                 ScalarKeyFrameAnimation inOpacity = compositor.CreateScalarKeyFrameAnimation();
+                inOpacity.InsertKeyFrame(0.0f, 0.0f);
                 inOpacity.InsertKeyFrame(1.0f, 1.0f, easeOut);
                 inOpacity.Duration = duration;
 
                 ScalarKeyFrameAnimation inSlide = compositor.CreateScalarKeyFrameAnimation();
+                inSlide.InsertKeyFrame(0.0f, crossfade.IncomingStartOffsetXDip);
                 inSlide.InsertKeyFrame(1.0f, 0.0f, easeOut);
                 inSlide.Duration = duration;
 
@@ -6176,11 +6301,17 @@ namespace IslandOS.UI
                 outgoingVisual.StartAnimation("Opacity", outOpacity);
                 outgoingVisual.StartAnimation("Translation.X", outSlide);
 
+                FrameworkElement capturedIncoming = incomingPanel;
                 FrameworkElement capturedOutgoing = outgoingPanel;
                 int capturedVersion = transitionVersion;
                 batch.Completed += (_, _) =>
                 {
                     try { batch.Dispose(); } catch { }
+
+                    if (capturedIncoming == _activeVisiblePanel)
+                    {
+                        ResetTabPanelVisualImmediate(capturedIncoming);
+                    }
 
                     if (capturedOutgoing != _activeVisiblePanel)
                     {
@@ -6192,6 +6323,10 @@ namespace IslandOS.UI
                     if (_tabPanelTransitionVersion == capturedVersion && _outgoingFadingPanel == capturedOutgoing)
                     {
                         _outgoingFadingPanel = null;
+                        if (_isExpanded)
+                        {
+                            RecalculateTargetSize();
+                        }
                     }
                 };
                 batch.End();
@@ -6274,7 +6409,8 @@ namespace IslandOS.UI
                 byte sg = (byte)(26 + (tabColor.G * 20 / 100));
                 byte sb = (byte)(31 + (tabColor.B * 20 / 100));
                 NavSelectionIndicator.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
-                NavSelectionIndicator.BorderBrush = Create3DBevelBorderBrush(tabColor);
+                NavSelectionIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
+                NavSelectionIndicator.BorderThickness = new Thickness(0);
                 NavSelectionIndicator.Opacity = 1.0;
 
                 double targetX;
@@ -6286,14 +6422,16 @@ namespace IslandOS.UI
                     var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
                     targetX = pt.X;
                     targetWidth = target.ActualWidth;
-                    if (target == MoreTabsButton)
+                    target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
+                    if (Math.Abs(target.DesiredSize.Width - targetWidth) > 0.5)
                     {
-                        target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
-                        if (Math.Abs(target.DesiredSize.Width - targetWidth) > 0.5)
-                        {
-                            targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, target.DesiredSize.Width);
-                            needsDeferredSync = true;
-                        }
+                        targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, target.DesiredSize.Width);
+                        needsDeferredSync = true;
+                    }
+                    else if (allowDeferredResync)
+                    {
+                        // Selected tab label visibility changes sibling offsets on the next layout pass.
+                        needsDeferredSync = true;
                     }
                 }
                 else
@@ -6373,7 +6511,6 @@ namespace IslandOS.UI
             RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
             var transparentBrush = GetCachedBrush(0, 0, 0, 0);
             var unselectedTabBg = GetCachedBrush(IslandContrastTokens.UnselectedTabBackground);
-            var unselectedTabBorder = GetCachedBrush(IslandContrastTokens.UnselectedTabBorder);
 
             foreach (var tab in tabs)
             {
@@ -6385,19 +6522,18 @@ namespace IslandOS.UI
                 tab.CornerRadius = new CornerRadius(6);
                 tab.Height = 30;
                 tab.MinWidth = 30;
-                tab.Padding = new Thickness(0);
-                tab.BorderThickness = new Thickness(1);
+                tab.Padding = isSelected ? new Thickness(8, 0, 8, 0) : new Thickness(0);
+                tab.BorderThickness = new Thickness(0);
+                tab.BorderBrush = transparentBrush;
 
                 if (isSelected)
                 {
                     // Transparent surface so the shared NavSelectionIndicator behind NavStack provides the animated accent pill.
                     tab.Background = transparentBrush;
-                    tab.BorderBrush = transparentBrush;
                 }
                 else
                 {
                     tab.Background = unselectedTabBg;
-                    tab.BorderBrush = unselectedTabBorder;
                 }
 
                 if (tab.Content is StackPanel sp && sp.Children.Count >= 2)
@@ -6416,7 +6552,7 @@ namespace IslandOS.UI
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
-                        tb.Visibility = Visibility.Collapsed;
+                        tb.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
                     }
                 }
             }
@@ -8706,6 +8842,7 @@ namespace IslandOS.UI
             try { _displayChangeDebounceTimer?.Stop(); } catch { }
             StopDisplayAreaWatcher();
             UnregisterExpandedForegroundHook();
+            UnregisterTopMostForegroundHook();
             UnregisterExpandedEscapeRawInput();
             _isTopLineContrastMonitoringActive = false;
             _topLineContrastSampleGate.Invalidate();
@@ -16741,10 +16878,8 @@ namespace IslandOS.UI
             else
             {
                 RootBorder.Background = GetObsidianShellFillBrush();
-                RootBorder.BorderBrush = GetObsidianShellRimBrush();
-                RootBorder.BorderThickness = IsTopBezelNotchActive()
-                    ? new Thickness(1, 0, 1, 1)
-                    : new Thickness(1);
+                RootBorder.BorderBrush = GetCachedBrush(0, 0, 0, 0);
+                RootBorder.BorderThickness = new Thickness(0);
                 if (_shellDropShadow != null)
                 {
                     _shellDropShadow.Opacity = 1f;
@@ -17022,7 +17157,7 @@ namespace IslandOS.UI
                 var transparentBrush = GetCachedBrush(0, 0, 0, 0);
                 MoreTabsButton.Background = transparentBrush;
                 MoreTabsButton.BorderBrush = transparentBrush;
-                MoreTabsButton.BorderThickness = new Thickness(1);
+                MoreTabsButton.BorderThickness = new Thickness(0);
 
                 if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(8, 0, 8, 0);
                 if (MoreTabsModuleIcon != null)
@@ -17047,8 +17182,8 @@ namespace IslandOS.UI
             else
             {
                 MoreTabsButton.Background = GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                MoreTabsButton.BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder);
-                MoreTabsButton.BorderThickness = new Thickness(1);
+                MoreTabsButton.BorderBrush = GetCachedBrush(0, 0, 0, 0);
+                MoreTabsButton.BorderThickness = new Thickness(0);
 
                 if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(0);
                 if (MoreTabsModuleIcon != null) MoreTabsModuleIcon.Visibility = Visibility.Collapsed;
@@ -17087,6 +17222,7 @@ namespace IslandOS.UI
 
         private void MoreTabsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
+            CancelPendingHoverTabSwitch();
             if (!_isExpanded || _isKeyboardNavigatingTopNav || MoreTabsButton == null || MoreTabsFlyout == null || MoreTabsFlyout.IsOpen) return;
             if ((Environment.TickCount64 - _moreTabsFlyoutClosedTick) <= 250) return;
 
@@ -17155,6 +17291,7 @@ namespace IslandOS.UI
             {
                 CancelPendingHoverTabSwitch();
                 CancelPendingMoreTabsHoverOpen();
+                _tabHoverCoordinator.RecordExplicitSwitch(Environment.TickCount64);
                 _activeTab = tab;
                 SelectTabUI(tab);
                 RecalculateTargetSize();
