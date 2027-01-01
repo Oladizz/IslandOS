@@ -1992,7 +1992,7 @@ namespace IslandOS.Tests
         public void DataGuardController_ImplementsIAsyncDisposableAndUsesAsyncWaitForExitInStopLockedAsync()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "DataGuardController.cs"));
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardController.cs"));
 
             Assert.True(typeof(IAsyncDisposable).IsAssignableFrom(typeof(DataGuardController)));
             Assert.Contains("public async ValueTask DisposeAsync()", controllerCs);

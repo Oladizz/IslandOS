@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
@@ -132,7 +133,6 @@ namespace IslandOS.UI
             Process parentProcess = null;
             NamedPipeServerStream serverStream = null;
             NamedPipeServerStream eventServerStream = null;
-            DataGuardWfpEngine engine = null;
             Channel<DataGuardBlockedEvent> blockedEventChannel = null;
             bool isDisposingCts = false;
 
@@ -226,14 +226,60 @@ namespace IslandOS.UI
                     return 3;
                 }
 
-                bool isActive = false;
-                int appliedRuleCount = 0;
-                int allowedExecutableCount = 0;
+                return await RunCommandLoopAsync(
+                    inputStream: serverStream,
+                    outputStream: serverStream,
+                    engineFactory: () => new DataGuardWfpEngine(),
+                    blockedEventWriter: blockedEventChannel.Writer,
+                    isConnected: () => serverStream.IsConnected,
+                    ct: shutdownCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (
+                ex is EndOfStreamException ||
+                ex is IOException ||
+                ex is OperationCanceledException ||
+                ex is ObjectDisposedException ||
+                ex is InvalidDataException)
+            {
+                return 0;
+            }
+            catch
+            {
+                return 1;
+            }
+            finally
+            {
+                Volatile.Write(ref isDisposingCts, true);
+                blockedEventChannel?.Writer.TryComplete();
+                eventServerStream?.Dispose();
+                serverStream?.Dispose();
+                parentProcess?.Dispose();
+            }
+        }
 
-                while (!shutdownCts.IsCancellationRequested && serverStream.IsConnected)
+        internal static async Task<int> RunCommandLoopAsync(
+            Stream inputStream,
+            Stream outputStream,
+            Func<IDataGuardWfpEngine> engineFactory,
+            ChannelWriter<DataGuardBlockedEvent> blockedEventWriter = null,
+            Func<bool> isConnected = null,
+            CancellationToken ct = default)
+        {
+            if (inputStream == null) throw new ArgumentNullException(nameof(inputStream));
+            if (outputStream == null) throw new ArgumentNullException(nameof(outputStream));
+            if (engineFactory == null) throw new ArgumentNullException(nameof(engineFactory));
+
+            IDataGuardWfpEngine engine = null;
+            bool isActive = false;
+            int appliedRuleCount = 0;
+            int allowedExecutableCount = 0;
+
+            try
+            {
+                while (!ct.IsCancellationRequested && (isConnected == null || isConnected()))
                 {
                     DataGuardCommand request = await DataGuardPipeProtocol
-                        .ReadMessageAsync<DataGuardCommand>(serverStream, shutdownCts.Token)
+                        .ReadMessageAsync<DataGuardCommand>(inputStream, ct)
                         .ConfigureAwait(false);
 
                     DataGuardValidationResult validation = DataGuardPipeProtocol.ValidateRequest(request);
@@ -241,7 +287,7 @@ namespace IslandOS.UI
                     {
                         await DataGuardPipeProtocol
                             .WriteMessageAsync(
-                                serverStream,
+                                outputStream,
                                 new DataGuardResponse
                                 {
                                     Ok = false,
@@ -250,7 +296,7 @@ namespace IslandOS.UI
                                     AppliedRuleCount = appliedRuleCount,
                                     AllowedExecutableCount = allowedExecutableCount
                                 },
-                                shutdownCts.Token)
+                                ct)
                             .ConfigureAwait(false);
                         continue;
                     }
@@ -259,7 +305,7 @@ namespace IslandOS.UI
                     {
                         await DataGuardPipeProtocol
                             .WriteMessageAsync(
-                                serverStream,
+                                outputStream,
                                 new DataGuardResponse
                                 {
                                     Ok = true,
@@ -267,7 +313,7 @@ namespace IslandOS.UI
                                     AppliedRuleCount = appliedRuleCount,
                                     AllowedExecutableCount = allowedExecutableCount
                                 },
-                                shutdownCts.Token)
+                                ct)
                             .ConfigureAwait(false);
                     }
                     else if (string.Equals(request.Command, "events", StringComparison.Ordinal))
@@ -278,7 +324,7 @@ namespace IslandOS.UI
 
                         await DataGuardPipeProtocol
                             .WriteMessageAsync(
-                                serverStream,
+                                outputStream,
                                 new DataGuardResponse
                                 {
                                     Ok = true,
@@ -287,7 +333,7 @@ namespace IslandOS.UI
                                     AllowedExecutableCount = allowedExecutableCount,
                                     BlockedEvents = blockedEvents
                                 },
-                                shutdownCts.Token)
+                                ct)
                             .ConfigureAwait(false);
                     }
                     else if (string.Equals(request.Command, "blocked", StringComparison.Ordinal))
@@ -307,9 +353,9 @@ namespace IslandOS.UI
 
                         await DataGuardPipeProtocol
                             .WriteMessageAsync(
-                                serverStream,
+                                outputStream,
                                 blockedResponse,
-                                shutdownCts.Token)
+                                ct)
                             .ConfigureAwait(false);
                     }
                     else if (string.Equals(request.Command, "stop", StringComparison.Ordinal))
@@ -322,7 +368,7 @@ namespace IslandOS.UI
 
                         await DataGuardPipeProtocol
                             .WriteMessageAsync(
-                                serverStream,
+                                outputStream,
                                 new DataGuardResponse
                                 {
                                     Ok = true,
@@ -330,7 +376,7 @@ namespace IslandOS.UI
                                     AppliedRuleCount = 0,
                                     AllowedExecutableCount = 0
                                 },
-                                shutdownCts.Token)
+                                ct)
                             .ConfigureAwait(false);
                         break;
                     }
@@ -340,15 +386,17 @@ namespace IslandOS.UI
                         {
                             if (engine == null)
                             {
-                                engine = new DataGuardWfpEngine();
-                                ChannelWriter<DataGuardBlockedEvent> eventWriter = blockedEventChannel.Writer;
-                                engine.BlockedEventRecorded += evt =>
+                                engine = engineFactory();
+                                if (blockedEventWriter != null)
                                 {
-                                    if (evt != null)
+                                    engine.BlockedEventRecorded += evt =>
                                     {
-                                        eventWriter.TryWrite(evt);
-                                    }
-                                };
+                                        if (evt != null)
+                                        {
+                                            blockedEventWriter.TryWrite(evt);
+                                        }
+                                    };
+                                }
                             }
 
                             (int ruleCount, List<string> skippedPaths) =
@@ -361,7 +409,7 @@ namespace IslandOS.UI
 
                             await DataGuardPipeProtocol
                                 .WriteMessageAsync(
-                                    serverStream,
+                                    outputStream,
                                     new DataGuardResponse
                                     {
                                         Ok = true,
@@ -370,14 +418,14 @@ namespace IslandOS.UI
                                         AllowedExecutableCount = appliedExeCount,
                                         SkippedPaths = skippedPaths
                                     },
-                                    shutdownCts.Token)
+                                    ct)
                                 .ConfigureAwait(false);
                         }
                         catch (Exception ex) when (ex is InvalidOperationException || ex is PlatformNotSupportedException || ex is ObjectDisposedException)
                         {
                             await DataGuardPipeProtocol
                                 .WriteMessageAsync(
-                                    serverStream,
+                                    outputStream,
                                     new DataGuardResponse
                                     {
                                         Ok = false,
@@ -386,7 +434,7 @@ namespace IslandOS.UI
                                         AppliedRuleCount = appliedRuleCount,
                                         AllowedExecutableCount = allowedExecutableCount
                                     },
-                                    shutdownCts.Token)
+                                    ct)
                                 .ConfigureAwait(false);
                         }
                     }
@@ -403,18 +451,9 @@ namespace IslandOS.UI
             {
                 return 0;
             }
-            catch
-            {
-                return 1;
-            }
             finally
             {
-                Volatile.Write(ref isDisposingCts, true);
-                blockedEventChannel?.Writer.TryComplete();
                 engine?.Dispose();
-                eventServerStream?.Dispose();
-                serverStream?.Dispose();
-                parentProcess?.Dispose();
             }
         }
 
@@ -505,20 +544,54 @@ namespace IslandOS.UI
                 return false;
             }
 
-            try
+            if (OperatingSystem.IsWindows())
             {
-                _ = new SecurityIdentifier(sidString);
-                return true;
+                try
+                {
+                    _ = new SecurityIdentifier(sidString);
+                    return true;
+                }
+                catch (Exception ex) when (
+                    ex is ArgumentException ||
+                    ex is FormatException ||
+                    ex is PlatformNotSupportedException)
+                {
+                    return false;
+                }
             }
-            catch (Exception ex) when (
-                ex is ArgumentException ||
-                ex is FormatException ||
-                ex is PlatformNotSupportedException)
+
+            // Cross-platform strict SID syntax validation (S-1-<authority>(-<uint32>){1,15})
+            // so unit tests on non-Windows runners validate SIDs identically to Windows.
+            string[] parts = sidString.Split('-');
+            if (parts.Length < 4 || parts.Length > 18)
             {
                 return false;
             }
+
+            if (!string.Equals(parts[0], "S", StringComparison.Ordinal) ||
+                !string.Equals(parts[1], "1", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!ulong.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out ulong authority) ||
+                authority > 0xFFFFFFFFFFFFUL)
+            {
+                return false;
+            }
+
+            for (int i = 3; i < parts.Length; i++)
+            {
+                if (!uint.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
+        [SupportedOSPlatform("windows")]
         private static PipeSecurity BuildPipeSecurity(string userSidString)
         {
             PipeSecurity security = new PipeSecurity();
@@ -538,7 +611,7 @@ namespace IslandOS.UI
             return security;
         }
 
-        private static int CountAppliedExecutables(List<string> requestedPaths, List<string> skippedPaths)
+        internal static int CountAppliedExecutables(List<string> requestedPaths, List<string> skippedPaths)
         {
             if (requestedPaths == null || requestedPaths.Count == 0)
             {

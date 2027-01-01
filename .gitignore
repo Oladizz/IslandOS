@@ -3,6 +3,8 @@
 **/*.rs.bk
 
 # C# / .NET
+/IslandOS.AppCore/bin/
+/IslandOS.AppCore/obj/
 /IslandOS.UI/bin/
 /IslandOS.UI/obj/
 /IslandOS.Tests/bin/

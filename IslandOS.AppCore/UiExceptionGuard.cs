@@ -27,9 +27,7 @@ namespace IslandOS.UI
 
         private static void DefaultCrashLogger(string stage, Exception ex)
         {
-#if !ISLANDOS_NO_WINRT
-            App.WriteCrashLog(stage, ex);
-#endif
+            // Wired by IslandOS.UI App startup via UiExceptionGuard.CrashLogger = App.WriteCrashLog.
         }
 
         internal static void LogException(string stage, Exception ex, Action<string, Exception> logger = null)

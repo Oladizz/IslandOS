@@ -10,54 +10,15 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\IslandOS.UI\Accessibility\AccessibleStateFormatter.cs" Link="AccessibleStateFormatter.cs" />
-    <Compile Include="..\IslandOS.UI\AppLaunchPolicy.cs" Link="AppLaunchPolicy.cs" />
-    <Compile Include="..\IslandOS.UI\AppUpdateModels.cs" Link="AppUpdateModels.cs" />
-    <Compile Include="..\IslandOS.UI\AppUpdateService.cs" Link="AppUpdateService.cs" />
-    <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
-    <Compile Include="..\IslandOS.UI\CalendarCachePolicy.cs" Link="CalendarCachePolicy.cs" />
-    <Compile Include="..\IslandOS.UI\AudioCommandQueue.cs" Link="AudioCommandQueue.cs" />
+    <ProjectReference Include="..\IslandOS.AppCore\IslandOS.AppCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Include="..\IslandOS.UI\BatteryCuePolicy.cs" Link="BatteryCuePolicy.cs" />
-    <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
-    <Compile Include="..\IslandOS.UI\ClipboardCapturePolicy.cs" Link="ClipboardCapturePolicy.cs" />
-    <Compile Include="..\IslandOS.UI\ClipboardSecurityHelper.cs" Link="ClipboardSecurityHelper.cs" />
     <Compile Include="..\IslandOS.UI\ColorPickerLogic.cs" Link="ColorPickerLogic.cs" />
-    <Compile Include="..\IslandOS.UI\CollapsedShellStyleModels.cs" Link="CollapsedShellStyleModels.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardAppResolver.cs" Link="DataGuardAppResolver.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardBlockedEventBuffer.cs" Link="DataGuardBlockedEventBuffer.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardController.cs" Link="DataGuardController.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardStore.cs" Link="DataGuardStore.cs" />
-    <Compile Include="..\IslandOS.UI\DataGuardWfpEngine.cs" Link="DataGuardWfpEngine.cs" />
-    <Compile Include="..\IslandOS.UI\DesktopUtilityController.cs" Link="DesktopUtilityController.cs" />
-    <Compile Include="..\IslandOS.UI\FormInputValidator.cs" Link="FormInputValidator.cs" />
-    <Compile Include="..\IslandOS.UI\IdleMemoryHygiene.cs" Link="IdleMemoryHygiene.cs" />
-    <Compile Include="..\IslandOS.UI\GlobalHotkeyManager.cs" Link="GlobalHotkeyManager.cs" />
-    <Compile Include="..\IslandOS.UI\HardwareMonitorLifecycle.cs" Link="HardwareMonitorLifecycle.cs" />
-    <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
-    <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
-    <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
-    <Compile Include="..\IslandOS.UI\IslandOSJsonContext.cs" Link="IslandOSJsonContext.cs" />
-    <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
-    <Compile Include="..\IslandOS.UI\NativeInterop.cs" Link="NativeInterop.cs" />
-    <Compile Include="..\IslandOS.UI\NetworkEnumerationCoordinators.cs" Link="NetworkEnumerationCoordinators.cs" />
-    <Compile Include="..\IslandOS.UI\PersistenceModels.cs" Link="PersistenceModels.cs" />
-    <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
     <Compile Include="..\IslandOS.UI\RamAlertHysteresisPolicy.cs" Link="RamAlertHysteresisPolicy.cs" />
-    <Compile Include="..\IslandOS.UI\RecordingInteractionPolicy.cs" Link="RecordingInteractionPolicy.cs" />
-    <Compile Include="..\IslandOS.UI\ScreenRecorderController.cs" Link="ScreenRecorderController.cs" />
-    <Compile Include="..\IslandOS.UI\ScreenshotPathHelper.cs" Link="ScreenshotPathHelper.cs" />
-    <Compile Include="..\IslandOS.UI\ScreenRecorderModels.cs" Link="ScreenRecorderModels.cs" />
-    <Compile Include="..\IslandOS.UI\SingleInstanceLock.cs" Link="SingleInstanceLock.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
     <Compile Include="..\IslandOS.UI\TaskItem.cs" Link="TaskItem.cs" />
-    <Compile Include="..\IslandOS.UI\TinyAsrService.cs" Link="TinyAsrService.cs" />
-    <Compile Include="..\IslandOS.UI\TinyAsrPolicy.cs" Link="TinyAsrPolicy.cs" />
-    <Compile Include="..\IslandOS.UI\UiExceptionGuard.cs" Link="UiExceptionGuard.cs" />
-    <Compile Include="..\IslandOS.UI\VoiceAssistantModels.cs" Link="VoiceAssistantModels.cs" />
-    <Compile Include="..\IslandOS.UI\VoicePersonalization.cs" Link="VoicePersonalization.cs" />
-    <Compile Include="..\IslandOS.UI\WifiSessionModels.cs" Link="WifiSessionModels.cs" />
   </ItemGroup>
 
   <ItemGroup>
