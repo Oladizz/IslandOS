@@ -223,6 +223,7 @@ namespace IslandOS.Tests
             Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "PublishReadyToRun"));
             Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "PublishTrimmed"));
             Assert.Equal("partial", RepoTestHelper.RequireMsBuildProperty(csproj, "TrimMode"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "AllowUnsafeBlocks"));
             Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "BuiltInComInteropSupport"));
             Assert.Equal("false", RepoTestHelper.RequireMsBuildProperty(csproj, "JsonSerializerIsReflectionEnabledByDefault"));
             Assert.Contains("CA5392", RepoTestHelper.RequireMsBuildProperty(csproj, "WarningsAsErrors"));
