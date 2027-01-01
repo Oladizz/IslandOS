@@ -1461,18 +1461,20 @@ namespace IslandOS.UI
 
         private FrameworkElement GetCollapsedLayerElement(CollapsedLayerKind layerKind)
         {
-            return layerKind switch
+            FrameworkElement element = layerKind switch
             {
-                CollapsedLayerKind.Recording => CollapsedRecording ?? CollapsedDefaultState,
-                CollapsedLayerKind.VoiceListening => CollapsedVoiceListening ?? CollapsedDefaultState,
-                CollapsedLayerKind.OsdHud => CollapsedOsdHud ?? CollapsedDefaultState,
-                CollapsedLayerKind.DeviceAlert => CollapsedDeviceAlert ?? CollapsedDefaultState,
-                CollapsedLayerKind.BatteryAlert => CollapsedBattery ?? CollapsedDefaultState,
-                CollapsedLayerKind.ClipboardChip => CollapsedClipboardChip ?? CollapsedDefaultState,
-                CollapsedLayerKind.TopLine => CollapsedTopLine ?? CollapsedDefaultState,
-                CollapsedLayerKind.Media => CollapsedMedia ?? CollapsedDefaultState,
+                CollapsedLayerKind.Recording => CollapsedRecording,
+                CollapsedLayerKind.VoiceListening => CollapsedVoiceListening,
+                CollapsedLayerKind.OsdHud => CollapsedOsdHud,
+                CollapsedLayerKind.DeviceAlert => CollapsedDeviceAlert,
+                CollapsedLayerKind.BatteryAlert => CollapsedBattery,
+                CollapsedLayerKind.ClipboardChip => CollapsedClipboardChip,
+                CollapsedLayerKind.TopLine => CollapsedTopLine,
+                CollapsedLayerKind.Media => CollapsedMedia,
                 _ => CollapsedDefaultState
             };
+
+            return element ?? CollapsedDefaultState;
         }
 
         private void PreallocateLayerAnimation(FrameworkElement el)
