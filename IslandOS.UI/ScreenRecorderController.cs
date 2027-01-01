@@ -15,8 +15,6 @@ namespace IslandOS.UI
     {
         bool IsOpen { get; }
         Task<(bool Ok, string Error)> StartAsync();
-        void NudgePosition(int dxLogical, int dyLogical) { }
-        void ResetPosition() { }
     }
 
     /// <summary>
@@ -29,8 +27,8 @@ namespace IslandOS.UI
         private IRecorderCameraOverlay _activeOverlay;
         private IRecorderCameraOverlay _pendingOverlay;
 
-        public IRecorderCameraOverlay ActiveOverlay => _activeOverlay;
         public bool IsOpen => _activeOverlay != null && _activeOverlay.IsOpen;
+        public IRecorderCameraOverlay ActiveOverlay => _activeOverlay;
 
         public void InvalidateAndDispose()
         {

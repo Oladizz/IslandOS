@@ -28,6 +28,12 @@ namespace IslandOS.UI
         public int LaunchInstallAttempts { get; set; }
     }
 
+    [JsonSerializable(typeof(UpdateManifest))]
+    [JsonSerializable(typeof(PendingUpdateState))]
+    internal partial class AppUpdateJsonContext : JsonSerializerContext
+    {
+    }
+
     public enum UpdateStage
     {
         Idle = 0,
@@ -152,7 +158,7 @@ namespace IslandOS.UI
             UpdateManifest m;
             try
             {
-                m = JsonSerializer.Deserialize<UpdateManifest>(json);
+                m = JsonSerializer.Deserialize(json, AppUpdateJsonContext.Default.UpdateManifest);
             }
             catch (JsonException)
             {

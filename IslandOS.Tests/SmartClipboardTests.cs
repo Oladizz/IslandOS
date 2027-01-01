@@ -289,13 +289,9 @@ namespace IslandOS.Tests
             Assert.Contains("RegisterClipboardFormatListener();", mainWindowCs);
             Assert.Contains("UnregisterClipboardFormatListener();", mainWindowCs);
 
-            // IdleMaintenanceTimer_Tick must NOT poll clipboard sequence numbers
-            int tickIdx = mainWindowCs.IndexOf("private void IdleMaintenanceTimer_Tick(", StringComparison.Ordinal);
-            int crashIdx = mainWindowCs.IndexOf("internal void RunBestEffortCrashCleanup()", StringComparison.Ordinal);
-            Assert.True(tickIdx > 0 && crashIdx > tickIdx, "Expected IdleMaintenanceTimer_Tick method body.");
-            string idleMaintenanceBody = mainWindowCs.Substring(tickIdx, crashIdx - tickIdx);
-            Assert.DoesNotContain("GetClipboardSequenceNumber", idleMaintenanceBody);
-            Assert.DoesNotContain("CaptureCurrentClipboardAsync", idleMaintenanceBody);
+            // IdleMaintenanceTimer_Tick has been removed completely (replaced by native event subscriptions)
+            Assert.DoesNotContain("private void IdleMaintenanceTimer_Tick(", mainWindowCs);
+            Assert.DoesNotContain("_idleMaintenanceTimer", mainWindowCs);
 
             // Password-manager exclusion check stays active in CaptureCurrentClipboardAsync
             int captureIdx = mainWindowCs.IndexOf("private async Task CaptureCurrentClipboardAsync()", StringComparison.Ordinal);

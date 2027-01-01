@@ -11,6 +11,9 @@ namespace IslandOS.UI
     public static class MemoryOptimizer
     {
         public const long DefaultMinIntervalMs = 30_000;
+        public const long IdleSafetyNetMinIntervalMs = 5 * 60_000;
+        public const long DefaultIdleTrimWorkingSetThresholdBytes = 180L * 1024 * 1024;
+        public const int DefaultIdleTrimMemoryLoadThresholdPercent = 80;
         private static long _lastTrimTickMs;
 
         [DllImport("kernel32.dll")]
@@ -34,6 +37,47 @@ namespace IslandOS.UI
             if (lastTrimTickMs <= 0) return true;
             long elapsed = nowTickMs - lastTrimTickMs;
             return elapsed < 0 || elapsed >= minIntervalMs;
+        }
+
+        /// <summary>
+        /// Pure pressure-gated policy for idle working-set trimming.
+        /// With Windows App SDK 1.6 IL trimming reducing resident memory directly,
+        /// idle working-set page-out is only used as an optional safety net when the
+        /// process working set or overall system memory load exceeds thresholds.
+        /// </summary>
+        public static bool ShouldRunIdleSafetyNetTrim(
+            long workingSetBytes,
+            int systemMemoryLoadPercent,
+            long workingSetThresholdBytes = DefaultIdleTrimWorkingSetThresholdBytes,
+            int systemMemoryLoadThresholdPercent = DefaultIdleTrimMemoryLoadThresholdPercent)
+        {
+            bool exceedsWorkingSet = workingSetThresholdBytes > 0 && workingSetBytes >= workingSetThresholdBytes;
+            bool exceedsSystemLoad = systemMemoryLoadThresholdPercent > 0 && systemMemoryLoadPercent >= systemMemoryLoadThresholdPercent;
+            return exceedsWorkingSet || exceedsSystemLoad;
+        }
+
+        /// <summary>
+        /// Runs working-set trimming only if process or system memory pressure warrants it.
+        /// Returns true if a trim actually executed.
+        /// </summary>
+        public static bool TryTrimWorkingSetAsSafetyNet(
+            int systemMemoryLoadPercent,
+            bool triggerOptimizedGc = true,
+            long minIntervalMs = IdleSafetyNetMinIntervalMs,
+            long workingSetThresholdBytes = DefaultIdleTrimWorkingSetThresholdBytes,
+            int systemMemoryLoadThresholdPercent = DefaultIdleTrimMemoryLoadThresholdPercent)
+        {
+            long workingSetBytes = Environment.WorkingSet;
+            if (!ShouldRunIdleSafetyNetTrim(
+                workingSetBytes,
+                systemMemoryLoadPercent,
+                workingSetThresholdBytes,
+                systemMemoryLoadThresholdPercent))
+            {
+                return false;
+            }
+
+            return TrimWorkingSet(triggerOptimizedGc: triggerOptimizedGc, minIntervalMs: minIntervalMs);
         }
 
         /// <summary>

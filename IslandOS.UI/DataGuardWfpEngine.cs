@@ -96,6 +96,11 @@ namespace IslandOS.UI
         private int _disposedFlag;
         private bool _disposed;
 
+        /// <summary>
+        /// Raised on WFP event callbacks whenever a blocked executable passes cooldown coalescing.
+        /// </summary>
+        public event Action<DataGuardBlockedEvent> BlockedEventRecorded;
+
         public DataGuardWfpEngine()
         {
             if (!OperatingSystem.IsWindows())
@@ -937,7 +942,10 @@ namespace IslandOS.UI
 
                 DateTime nowUtc = DateTime.UtcNow;
                 _blockedEvents.RecordBlocked(dosPath, nowUtc);
-                _blockedEvents.TryRecord(dosPath, nowUtc, out _);
+                if (_blockedEvents.TryRecord(dosPath, nowUtc, out DataGuardBlockedEvent coalesced))
+                {
+                    BlockedEventRecorded?.Invoke(coalesced);
+                }
             }
             catch
             {

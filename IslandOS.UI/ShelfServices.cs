@@ -474,6 +474,7 @@ namespace IslandOS.UI
         public TItem AddTileItem => _addTileItem;
         public bool IsHydrated { get; private set; }
         public int FileCount => _files.Count;
+        public bool CanZipAll => _files.Count >= 2;
 
         public string StatusText => _files.Count == 0
             ? "Drop files here"

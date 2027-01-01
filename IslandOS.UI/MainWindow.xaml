@@ -35,23 +35,46 @@
             </tb:TaskbarIcon.ContextFlyout>
         </tb:TaskbarIcon>
 
-        <!-- MAIN DYNAMIC ISLAND PILL / SHELL (pitch black, zero border) -->
-        <Border x:Name="RootBorder"
-                Width="138"
-                Height="42"
-                Background="#000000"
-                BorderBrush="Transparent"
-                BorderThickness="0"
-                CornerRadius="8"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Top"
-                IsHitTestVisible="False">
-            <Border.RenderTransform>
-                <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
-            </Border.RenderTransform>
-        </Border>
+        <!-- DEDICATED GPU DROP SHADOW HOST (unclipped by ShellClipContainer so soft shadow renders in transparent canvas margin) -->
+        <Grid x:Name="ShellShadowHost"
+              HorizontalAlignment="Stretch"
+              VerticalAlignment="Stretch"
+              IsHitTestVisible="False"/>
 
-            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="8" HorizontalAlignment="Center" VerticalAlignment="Top">
+        <!-- GPU-CLIPPED SHELL CONTAINER (RootBorder + RootGrid clipped together by CompositionGeometricClip) -->
+        <Grid x:Name="ShellClipContainer"
+              HorizontalAlignment="Stretch"
+              VerticalAlignment="Stretch"
+              Background="Transparent">
+            <!-- MAIN DYNAMIC ISLAND PILL / SHELL (obsidian gradient + 1px top-lit rim stroke) -->
+            <Border x:Name="RootBorder"
+                    Width="138"
+                    Height="42"
+                    BorderThickness="1"
+                    CornerRadius="21"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    IsHitTestVisible="False">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#FF14161B" Offset="0"/>
+                        <GradientStop Color="#FF0A0B0E" Offset="0.45"/>
+                        <GradientStop Color="#FF050608" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#4DFFFFFF" Offset="0"/>
+                        <GradientStop Color="#24FFFFFF" Offset="0.35"/>
+                        <GradientStop Color="#14FFFFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="RootTransform" X="0" Y="0" />
+                </Border.RenderTransform>
+            </Border>
+
+            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="21" HorizontalAlignment="Center" VerticalAlignment="Top">
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, keyboard, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
@@ -250,6 +273,29 @@
                                     ToolTipService.ToolTip="Speak to type (Lola)"
                                     AutomationProperties.Name="Start voice typing">
                                 <FontIcon Glyph="&#xE720;" FontSize="10.5" Foreground="#22D3EE" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Button>
+
+                            <!-- Keep Awake Active Pill Badge -->
+                            <Button x:Name="CollapsedKeepAwakeIndicator"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Visibility="Collapsed"
+                                    Background="#33F59E0B"
+                                    BorderBrush="{StaticResource IslandAccentAmberBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="6,1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    Click="CollapsedKeepAwakeIndicator_Click"
+                                    ToolTipService.ToolTip="Keep Awake active — open System"
+                                    AutomationProperties.Name="Keep Awake active. Open System module">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon Glyph="&#xE706;" FontSize="10" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock x:Name="CollapsedKeepAwakeText" Text="Awake" Foreground="#FDE68A" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
                             </Button>
 
                             <!-- Ready App Update Pill Badge -->
@@ -1096,6 +1142,74 @@
                                           ToolTipService.ToolTip="{Binding ToolTipText}"
                                           DragStarting="ShelfCard_DragStarting"
                                           DropCompleted="ShelfCard_DropCompleted">
+                                        <Grid.ContextFlyout>
+                                            <MenuFlyout Opening="ShelfCardContextFlyout_Opening" Closed="WindowPopup_Closed">
+                                                <MenuFlyoutItem Text="Copy File Path"
+                                                                AutomationProperties.Name="Copy file path"
+                                                                Click="ShelfCardCopyPath_Click">
+                                                    <MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xE71B;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutItem.Icon>
+                                                </MenuFlyoutItem>
+                                                <MenuFlyoutItem Text="Reveal in Explorer"
+                                                                AutomationProperties.Name="Reveal in Explorer"
+                                                                Click="ShelfCardRevealInExplorer_Click">
+                                                    <MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xEC50;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutItem.Icon>
+                                                </MenuFlyoutItem>
+                                                <MenuFlyoutItem Text="Zip File"
+                                                                AutomationProperties.Name="Zip file"
+                                                                Click="ShelfCardZipFile_Click">
+                                                    <MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xF012;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutItem.Icon>
+                                                </MenuFlyoutItem>
+                                                <MenuFlyoutSeparator Tag="ImageAction"/>
+                                                <MenuFlyoutSubItem Text="Resize Image"
+                                                                   Tag="ImageAction"
+                                                                   AutomationProperties.Name="Resize image">
+                                                    <MenuFlyoutSubItem.Icon>
+                                                        <FontIcon Glyph="&#xE740;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutSubItem.Icon>
+                                                    <MenuFlyoutItem Text="50% Scale"
+                                                                    Tag="scale:50"
+                                                                    AutomationProperties.Name="Resize image to 50 percent"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                    <MenuFlyoutItem Text="1920 px wide"
+                                                                    Tag="width:1920"
+                                                                    AutomationProperties.Name="Resize image to 1920 pixels wide"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                    <MenuFlyoutItem Text="1280 px wide"
+                                                                    Tag="width:1280"
+                                                                    AutomationProperties.Name="Resize image to 1280 pixels wide"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                    <MenuFlyoutItem Text="800 px wide"
+                                                                    Tag="width:800"
+                                                                    AutomationProperties.Name="Resize image to 800 pixels wide"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                </MenuFlyoutSubItem>
+                                                <MenuFlyoutSubItem Text="Convert Format"
+                                                                   Tag="ImageAction"
+                                                                   AutomationProperties.Name="Convert image format">
+                                                    <MenuFlyoutSubItem.Icon>
+                                                        <FontIcon Glyph="&#xE8AB;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutSubItem.Icon>
+                                                    <MenuFlyoutItem Text="PNG (.png)"
+                                                                    Tag="png"
+                                                                    AutomationProperties.Name="Convert image to PNG"
+                                                                    Click="ShelfCardConvertImage_Click"/>
+                                                    <MenuFlyoutItem Text="JPEG (.jpg)"
+                                                                    Tag="jpg"
+                                                                    AutomationProperties.Name="Convert image to JPEG"
+                                                                    Click="ShelfCardConvertImage_Click"/>
+                                                    <MenuFlyoutItem Text="WebP (.webp)"
+                                                                    Tag="webp"
+                                                                    AutomationProperties.Name="Convert image to WebP"
+                                                                    Click="ShelfCardConvertImage_Click"/>
+                                                </MenuFlyoutSubItem>
+                                            </MenuFlyout>
+                                        </Grid.ContextFlyout>
                                         <Button Style="{StaticResource IslandCardButtonStyle}"
                                                 local:IslandStyling.SkipDepthStyling="True"
                                                 Background="#14161A"
@@ -1130,10 +1244,23 @@
                                             </Grid>
                                         </Button>
                                         <StackPanel Orientation="Horizontal"
-                                                    Spacing="4"
+                                                    Spacing="3"
                                                     HorizontalAlignment="Right"
                                                     VerticalAlignment="Top"
                                                     Margin="0,4,4,0">
+                                            <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
+                                                                           Click="ShelfCardOverflow_Click"
+                                                                           AccessibleName="{Binding MoreActionsAccessibleName}"
+                                                                           Glyph="&#xE712;"
+                                                                           GlyphSize="10"
+                                                                           GlyphForeground="#CBD5E1"
+                                                                           Background="#E0181A1F"
+                                                                           BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                                           BorderThickness="1"
+                                                                           CornerRadius="6"
+                                                                           Width="22"
+                                                                           Height="22"
+                                                                           Padding="0"/>
                                             <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
                                                                            Click="CopyShelfItem_Click"
                                                                            AccessibleName="{Binding CopyAccessibleName}"
@@ -1200,6 +1327,21 @@
                                     <TextBlock x:Name="ShelfStatusText" Text="Drop files here" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <controls:AccessibleIconButton x:Name="ZipAllShelfBtn"
+                                                                   Click="ZipAllShelf_Click"
+                                                                   AccessibleName="Zip all staged files"
+                                                                   Glyph="&#xF012;"
+                                                                   GlyphSize="12"
+                                                                   GlyphForeground="#CBD5E1"
+                                                                   Background="#181A1F"
+                                                                   BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                                   BorderThickness="1"
+                                                                   CornerRadius="6"
+                                                                   Width="28"
+                                                                   Height="28"
+                                                                   Padding="0"
+                                                                   IsEnabled="False"
+                                                                   AllowFocusWhenDisabled="True"/>
                                     <controls:AccessibleIconButton Click="AddFilesToShelf_Click" AccessibleName="Add files" Glyph="&#xE710;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                     <controls:AccessibleIconButton x:Name="ClearShelfBtn" Click="ClearShelf_Click" AccessibleName="Clear shelf" Glyph="&#xE74D;" GlyphSize="12" GlyphForeground="#8E95A2" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                 </StackPanel>
@@ -1483,6 +1625,84 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
+
+                            <!-- Desktop Utilities: Pin Active Window & Keep Awake -->
+                            <Border Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <ToggleButton x:Name="SysPinWindowBtn"
+                                                      Grid.Column="0"
+                                                      Style="{StaticResource IslandToggleChipStyle}"
+                                                      IsChecked="False"
+                                                      Click="SysPinWindowBtn_Click"
+                                                      HorizontalAlignment="Stretch"
+                                                      HorizontalContentAlignment="Center"
+                                                      Height="30"
+                                                      Padding="8,0"
+                                                      CornerRadius="6"
+                                                      Background="#181A1F"
+                                                      BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                      BorderThickness="1"
+                                                      ToolTipService.ToolTip="Pin or unpin the previous active window on top"
+                                                      AutomationProperties.Name="Pin active window on top">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <FontIcon x:Name="SysPinWindowIcon" Glyph="&#xE718;" FontSize="12" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock x:Name="SysPinWindowText" Text="Pin Window" Foreground="#E2E8F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </ToggleButton>
+
+                                        <ToggleButton x:Name="SysKeepAwakeBtn"
+                                                      Grid.Column="1"
+                                                      Style="{StaticResource IslandToggleChipStyle}"
+                                                      IsChecked="False"
+                                                      Click="SysKeepAwakeBtn_Click"
+                                                      HorizontalAlignment="Stretch"
+                                                      HorizontalContentAlignment="Center"
+                                                      Height="30"
+                                                      Padding="8,0"
+                                                      CornerRadius="6"
+                                                      Background="#181A1F"
+                                                      BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                      BorderThickness="1"
+                                                      ToolTipService.ToolTip="Prevent display and system sleep"
+                                                      AutomationProperties.Name="Toggle Keep Awake">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <FontIcon x:Name="SysKeepAwakeIcon" Glyph="&#xE706;" FontSize="12" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock x:Name="SysKeepAwakeText" Text="Keep Awake" Foreground="#E2E8F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </ToggleButton>
+                                    </Grid>
+
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock x:Name="SysUtilityStatusText"
+                                                   Grid.Column="0"
+                                                   Text="Pin keeps a window on top; Awake prevents sleep"
+                                                   Foreground="#8E95A2"
+                                                   FontSize="10.5"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   MaxLines="1"
+                                                   VerticalAlignment="Center"
+                                                   AutomationProperties.LiveSetting="Polite"/>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <Button x:Name="SysAwakePresetIndefBtn" Tag="Indefinite" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="∞" ToolTipService.ToolTip="Keep awake indefinitely" AutomationProperties.Name="Keep awake indefinitely"/>
+                                            <Button x:Name="SysAwakePreset30mBtn" Tag="30m" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="30m" ToolTipService.ToolTip="Keep awake for 30 minutes" AutomationProperties.Name="Keep awake for 30 minutes"/>
+                                            <Button x:Name="SysAwakePreset1hBtn" Tag="1h" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="1h" ToolTipService.ToolTip="Keep awake for 1 hour" AutomationProperties.Name="Keep awake for 1 hour"/>
+                                            <Button x:Name="SysAwakePreset2hBtn" Tag="2h" Click="SysAwakePreset_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="5" Height="22" Padding="6,0" FontSize="10.5" Foreground="#CBD5E1" Content="2h" ToolTipService.ToolTip="Keep awake for 2 hours" AutomationProperties.Name="Keep awake for 2 hours"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
 
                             <!-- Quick System Actions -->
                             <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
@@ -1788,7 +2008,7 @@
                                             <Button x:Name="RecordSourceMenuBtn" local:IslandStyling.SkipDepthStyling="True" Background="Transparent" Foreground="White" BorderThickness="0" CornerRadius="0,6,6,0" Width="24" Height="30" Padding="0" ToolTipService.ToolTip="Choose Screen or Window" AutomationProperties.Name="Choose recording source">
                                                 <FontIcon Glyph="&#xE70D;" FontSize="9.5" Foreground="White" AutomationProperties.AccessibilityView="Raw"/>
                                                 <Button.Flyout>
-                                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                    <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="WindowPopup_Opened" Closed="WindowPopup_Closed">
                                                         <ToggleMenuFlyoutItem x:Name="RecordModeMenuScreen" Text="Screen" IsChecked="True" Tag="FullScreen" Click="RecordModeMenu_Click"/>
                                                         <ToggleMenuFlyoutItem x:Name="RecordModeMenuWindow" Text="Window" IsChecked="False" Tag="Window" Click="RecordModeMenu_Click"/>
                                                     </MenuFlyout>
@@ -1805,7 +2025,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="0" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" CornerRadius="6" AutomationProperties.Name="Window to record" AutomationProperties.HelpText="Choose which open application window to capture when recording a window" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged"/>
+                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="0" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" CornerRadius="6" AutomationProperties.Name="Window to record" AutomationProperties.HelpText="Choose which open application window to capture when recording a window" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed"/>
                                 <Button x:Name="RecordRefreshWindowsBtn" Grid.Column="1" Click="RecordRefreshWindows_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0" ToolTipService.ToolTip="Refresh open windows" AutomationProperties.Name="Refresh open windows">
                                     <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#A1A1AA" AutomationProperties.AccessibilityView="Raw"/>
                                 </Button>
@@ -1830,7 +2050,7 @@
                                         <Button x:Name="RecordMicModeMenuBtn" local:IslandStyling.SkipDepthStyling="True" Background="Transparent" BorderThickness="0" CornerRadius="0,6,6,0" Width="22" Height="30" Padding="0" ToolTipService.ToolTip="Audio source (Both, System, Mic, Silent)" AutomationProperties.Name="Select audio mode">
                                             <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="#CBD5E1" AutomationProperties.AccessibilityView="Raw"/>
                                             <Button.Flyout>
-                                                <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                                <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="WindowPopup_Opened" Closed="WindowPopup_Closed">
                                                     <ToggleMenuFlyoutItem x:Name="RecordAudioMenuBoth" Text="Both (System + Mic)" IsChecked="True" Tag="Both" Click="RecordAudioModeMenu_Click"/>
                                                     <ToggleMenuFlyoutItem x:Name="RecordAudioMenuSysOnly" Text="System only" IsChecked="False" Tag="SystemOnly" Click="RecordAudioModeMenu_Click"/>
                                                     <ToggleMenuFlyoutItem x:Name="RecordAudioMenuMicOnly" Text="Mic only" IsChecked="False" Tag="MicOnly" Click="RecordAudioModeMenu_Click"/>
@@ -1969,7 +2189,7 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Voice typing" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
+                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed" SelectedIndex="0">
                                     <ComboBoxItem x:Name="VoiceTriggerHotkeyOnlyItem" Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
                                     <ComboBoxItem Content="Show mic when typing" Tag="SmartPillPrompt"/>
                                     <ComboBoxItem Content="Listen automatically when typing" Tag="AutoListenOnFocus"/>
@@ -2035,7 +2255,7 @@
 
                             <ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="8" Padding="0,0,2,0">
-                                    <!-- Collapsed Style: Floating Pill vs Minimal Adaptive Top Line -->
+                                    <!-- Collapsed Style: Floating Pill vs Top Bezel Notch vs Minimal Adaptive Top Line -->
                                     <Border Background="#14161A" BorderBrush="{StaticResource IslandCardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,9">
                                         <StackPanel Spacing="7">
                                             <TextBlock Text="Collapsed Style" Foreground="#F4F4F6" FontSize="13" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
@@ -2043,9 +2263,11 @@
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
                                                 <RadioButton x:Name="ShellStylePillBtn" Grid.Column="0" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="True" Click="ShellStyle_Click" Tag="FloatingPill" Content="Pill" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
-                                                <RadioButton x:Name="ShellStyleLineBtn" Grid.Column="1" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="False" Click="ShellStyle_Click" Tag="TopEdgeLine" Content="Top Line" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
+                                                <RadioButton x:Name="ShellStyleNotchBtn" Grid.Column="1" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="False" Click="ShellStyle_Click" Tag="TopBezelNotch" Content="Notch" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
+                                                <RadioButton x:Name="ShellStyleLineBtn" Grid.Column="2" GroupName="CollapsedShellStyleGroup" Style="{StaticResource IslandSegmentedRadioStyle}" IsChecked="False" Click="ShellStyle_Click" Tag="TopEdgeLine" Content="Top Line" HorizontalAlignment="Stretch" Height="30" FontSize="11.5"/>
                                             </Grid>
                                         </StackPanel>
                                     </Border>
@@ -2130,7 +2352,9 @@
                                                               CornerRadius="6"
                                                               AutomationProperties.Name="Display monitor"
                                                               AutomationProperties.HelpText="Choose which connected display hosts the island"
-                                                              SelectionChanged="DisplayMonitorCombo_SelectionChanged"/>
+                                                              SelectionChanged="DisplayMonitorCombo_SelectionChanged"
+                                                              DropDownOpened="WindowPopup_Opened"
+                                                              DropDownClosed="WindowPopup_Closed"/>
                                                 </Grid>
                                                 <Grid>
                                                     <TextBlock x:Name="PositionCoordsText" Text="Top Center" Foreground="#8E95A2" FontSize="11.5" VerticalAlignment="Center"/>
@@ -2266,5 +2490,6 @@
                 </Grid>
 
             </Grid>
+        </Grid>
     </Grid>
 </Window>

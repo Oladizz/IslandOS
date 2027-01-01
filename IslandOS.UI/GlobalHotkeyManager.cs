@@ -15,7 +15,9 @@ namespace IslandOS.UI
         RecordToggleCamera = 6,
         RecordToggleSystemAudio = 7,
         VoiceDictate = 8,
-        VoiceAssistant = 9
+        VoiceAssistant = 9,
+        PinActiveWindow = 10,
+        ToggleKeepAwake = 11
     }
 
     public enum HotkeyScope
@@ -244,6 +246,8 @@ namespace IslandOS.UI
             new HotkeyActionMetadata(HotkeyAction.RecordStartStop, "Start / Stop Recording", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x52),
             new HotkeyActionMetadata(HotkeyAction.VoiceDictate, "Voice Dictation", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x20),
             new HotkeyActionMetadata(HotkeyAction.VoiceAssistant, "Voice Assistant (Lola)", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x56),
+            new HotkeyActionMetadata(HotkeyAction.PinActiveWindow, "Pin / Unpin Active Window", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x54),
+            new HotkeyActionMetadata(HotkeyAction.ToggleKeepAwake, "Toggle Keep Awake", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x4B),
             new HotkeyActionMetadata(HotkeyAction.RecordPauseResume, "Pause / Resume Recording", HotkeyScope.RecordingSession, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x50),
             new HotkeyActionMetadata(HotkeyAction.RecordToggleMic, "Toggle Microphone", HotkeyScope.RecordingSession, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x4D),
             new HotkeyActionMetadata(HotkeyAction.RecordToggleNoiseCancellation, "Toggle Noise Cancellation", HotkeyScope.RecordingSession, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x4E),

@@ -809,7 +809,7 @@ namespace IslandOS.UI
                     : Path.Combine(updatesDir, "pending-update.json");
                 if (!File.Exists(path)) return null;
                 string json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<PendingUpdateState>(json);
+                return JsonSerializer.Deserialize(json, AppUpdateJsonContext.Default.PendingUpdateState);
             }
             catch
             {
@@ -825,7 +825,7 @@ namespace IslandOS.UI
                 Directory.CreateDirectory(dir);
                 string path = Path.Combine(dir, "pending-update.json");
                 string tmp = path + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(state));
+                File.WriteAllText(tmp, JsonSerializer.Serialize(state, AppUpdateJsonContext.Default.PendingUpdateState));
                 File.Move(tmp, path, overwrite: true);
             }
             catch { }

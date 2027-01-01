@@ -14,6 +14,16 @@ namespace IslandOS.UI
         int CornerDiameterPx);
 
     /// <summary>
+    /// Window-relative physical pixel rectangle passed to InputNonClientPointerSource.SetRegionRects
+    /// for NonClientRegionKind.Passthrough.
+    /// </summary>
+    internal readonly record struct PassthroughRegionRect(
+        int X,
+        int Y,
+        int Width,
+        int Height);
+
+    /// <summary>
     /// Visibility flags for persistent collapsed pill status badges rendered inside CollapsedStatusBadgeRail.
     /// </summary>
     internal readonly record struct CollapsedStatusBadgesState(
@@ -23,7 +33,8 @@ namespace IslandOS.UI
         bool ShowUpdateBadge,
         bool ShowPomodoroBadge,
         bool ShowTaskBadge,
-        bool ShowMeetingBadge = false)
+        bool ShowMeetingBadge = false,
+        bool ShowKeepAwakeBadge = false)
     {
         public static CollapsedStatusBadgesState None => default;
 
@@ -34,7 +45,8 @@ namespace IslandOS.UI
             + (ShowUpdateBadge ? 1 : 0)
             + (ShowPomodoroBadge ? 1 : 0)
             + (ShowTaskBadge ? 1 : 0)
-            + (ShowMeetingBadge ? 1 : 0);
+            + (ShowMeetingBadge ? 1 : 0)
+            + (ShowKeepAwakeBadge ? 1 : 0);
 
         public bool HasAnyVisible => VisibleCount > 0;
     }
@@ -105,14 +117,39 @@ namespace IslandOS.UI
     }
 
     /// <summary>
-    /// Logical DIP bounds for the GPU-composited rounded pill clip geometry inside the fixed canvas window.
+    /// Logical DIP bounds for the GPU-composited rounded pill or bezel-notch clip geometry inside the fixed canvas window.
     /// </summary>
     internal readonly record struct PillClipBounds(
         float LeftDip,
         float TopDip,
         float WidthDip,
         float HeightDip,
-        float CornerRadiusDip);
+        float CornerRadiusDip,
+        bool FlatTopCorners = false);
+
+    /// <summary>
+    /// Pure local-space path coordinates (0..WidthDip, 0..HeightDip) for a top-bezel-fused notch
+    /// with flat 90-degree top corners and smooth cubic-Bezier rounded bottom corners.
+    /// </summary>
+    internal readonly record struct BezelNotchPathGeometryData(
+        float WidthDip,
+        float HeightDip,
+        float BottomRadiusDip,
+        float RightEdgeEndY,
+        float BottomRightCp1X,
+        float BottomRightCp1Y,
+        float BottomRightCp2X,
+        float BottomRightCp2Y,
+        float BottomRightEndX,
+        float BottomRightEndY,
+        float BottomLeftStartX,
+        float BottomLeftStartY,
+        float BottomLeftCp1X,
+        float BottomLeftCp1Y,
+        float BottomLeftCp2X,
+        float BottomLeftCp2Y,
+        float BottomLeftEndX,
+        float BottomLeftEndY);
 
     /// <summary>
     /// Pure layout, multi-monitor clamping, cross-monitor drag, DPI scaling, GPU clip geometry, and hit-test math helpers
@@ -147,17 +184,106 @@ namespace IslandOS.UI
         public const double PomodoroBadgeWidthDip = 52;
         public const double TaskBadgeWidthDip = 46;
         public const double MeetingBadgeWidthDip = 58;
+        public const double KeepAwakeBadgeWidthDip = 58;
 
         public const double ExpandedTabLogicalWidthDip = 516;
-        public const double DefaultPillCornerRadiusDip = 8;
+        public const double CollapsedPillCornerRadiusDip = 21;
+        public const double NotificationCornerRadiusDip = 14;
+        public const double ExpandedCardCornerRadiusDip = 16;
+        public const double TopEdgeLineCornerRadiusDip = 4;
+        public const double DefaultPillCornerRadiusDip = CollapsedPillCornerRadiusDip;
+        public const double MaxShadowTopInsetDip = 8;
         public const double ExpandedHeightPaddingDip = 4;
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
 
+        private const float QuarterCircleBezierKappa = 0.55228475f;
+
         public static double GetExpandedTabLogicalWidth(string activeTab)
         {
             return ExpandedTabLogicalWidthDip;
+        }
+
+        public static double ComputeAdaptiveCornerRadius(
+            bool isExpanded,
+            bool isNotificationShowing,
+            bool isCollapsedTopLineActive,
+            double targetHeightDip)
+        {
+            if (isExpanded)
+            {
+                return ExpandedCardCornerRadiusDip;
+            }
+
+            if (isNotificationShowing)
+            {
+                return NotificationCornerRadiusDip;
+            }
+
+            if (isCollapsedTopLineActive)
+            {
+                return TopEdgeLineCornerRadiusDip;
+            }
+
+            double capsuleRadius = targetHeightDip / 2.0;
+            return Math.Clamp(capsuleRadius, MinPillRadiusDip, CollapsedPillCornerRadiusDip);
+        }
+
+        public static double ComputeEffectiveShellOffsetY(CollapsedShellStyle style, double customOffsetY)
+        {
+            if (style == CollapsedShellStyle.TopBezelNotch)
+            {
+                return 0;
+            }
+
+            if (style == CollapsedShellStyle.TopEdgeLine && Math.Abs(customOffsetY - 8) < 2)
+            {
+                return 0;
+            }
+
+            return customOffsetY;
+        }
+
+        public static double ComputeShellTopInsetDip(CollapsedShellStyle style, double customOffsetY)
+        {
+            if (style == CollapsedShellStyle.TopBezelNotch || style == CollapsedShellStyle.TopEdgeLine)
+            {
+                return 0;
+            }
+
+            return Math.Clamp(customOffsetY, 0, MaxShadowTopInsetDip);
+        }
+
+        public static BezelNotchPathGeometryData ComputeBezelNotchPathGeometry(
+            float widthDip,
+            float heightDip,
+            float bottomRadiusDip)
+        {
+            float w = MathF.Max(1f, widthDip);
+            float h = MathF.Max(1f, heightDip);
+            float r = Math.Clamp(bottomRadiusDip, 0f, MathF.Min(w / 2f, h));
+            float k = r * QuarterCircleBezierKappa;
+
+            return new BezelNotchPathGeometryData(
+                WidthDip: w,
+                HeightDip: h,
+                BottomRadiusDip: r,
+                RightEdgeEndY: h - r,
+                BottomRightCp1X: w,
+                BottomRightCp1Y: h - r + k,
+                BottomRightCp2X: w - r + k,
+                BottomRightCp2Y: h,
+                BottomRightEndX: w - r,
+                BottomRightEndY: h,
+                BottomLeftStartX: r,
+                BottomLeftStartY: h,
+                BottomLeftCp1X: r - k,
+                BottomLeftCp1Y: h,
+                BottomLeftCp2X: 0f,
+                BottomLeftCp2Y: h - r + k,
+                BottomLeftEndX: 0f,
+                BottomLeftEndY: h - r);
         }
 
         public const double BaseHoverMarginDip = 16.0;
@@ -525,6 +651,7 @@ namespace IslandOS.UI
             if (badges.ShowPomodoroBadge) width += PomodoroBadgeWidthDip;
             if (badges.ShowTaskBadge) width += TaskBadgeWidthDip;
             if (badges.ShowMeetingBadge) width += MeetingBadgeWidthDip;
+            if (badges.ShowKeepAwakeBadge) width += KeepAwakeBadgeWidthDip;
 
             width += (count - 1) * BadgeRailItemSpacingDip;
             return width;
@@ -619,19 +746,25 @@ namespace IslandOS.UI
             double heightDip,
             double radiusDip,
             double canvasLogicalW = DefaultCanvasLogicalWidth,
-            double canvasLogicalH = DefaultCanvasLogicalHeight)
+            double canvasLogicalH = DefaultCanvasLogicalHeight,
+            double topInsetDip = 0,
+            bool flatTopCorners = false)
         {
+            double safeTopInset = Math.Clamp(topInsetDip, 0, Math.Max(0, canvasLogicalH - MinPillHeightDip));
+            double maxHeight = Math.Max(MinPillHeightDip, canvasLogicalH - safeTopInset);
             double wDip = Math.Clamp(widthDip, MinPillWidthDip, canvasLogicalW);
-            double hDip = Math.Clamp(heightDip, MinPillHeightDip, canvasLogicalH);
-            double rDip = Math.Clamp(radiusDip, MinPillRadiusDip, Math.Min(wDip, hDip) / 2.0);
+            double hDip = Math.Clamp(heightDip, MinPillHeightDip, maxHeight);
+            double maxRadius = flatTopCorners ? Math.Min(wDip / 2.0, hDip) : Math.Min(wDip, hDip) / 2.0;
+            double rDip = Math.Clamp(radiusDip, MinPillRadiusDip, Math.Max(MinPillRadiusDip, maxRadius));
             double leftDip = (canvasLogicalW - wDip) / 2.0;
 
             return new PillClipBounds(
                 (float)leftDip,
-                0f,
+                (float)safeTopInset,
                 (float)wDip,
                 (float)hDip,
-                (float)rDip);
+                (float)rDip,
+                flatTopCorners);
         }
 
         public static bool ShouldUpdatePillClip(
@@ -639,7 +772,8 @@ namespace IslandOS.UI
             PillClipBounds previous,
             float epsilon = ClipDirtyEpsilonDip)
         {
-            return MathF.Abs(current.LeftDip - previous.LeftDip) > epsilon
+            return current.FlatTopCorners != previous.FlatTopCorners
+                || MathF.Abs(current.LeftDip - previous.LeftDip) > epsilon
                 || MathF.Abs(current.TopDip - previous.TopDip) > epsilon
                 || MathF.Abs(current.WidthDip - previous.WidthDip) > epsilon
                 || MathF.Abs(current.HeightDip - previous.HeightDip) > epsilon
@@ -672,11 +806,14 @@ namespace IslandOS.UI
             double dpiScale,
             int canvasWidthPx,
             double canvasLogicalW = DefaultCanvasLogicalWidth,
-            double canvasLogicalH = DefaultCanvasLogicalHeight)
+            double canvasLogicalH = DefaultCanvasLogicalHeight,
+            double topInsetDip = 0)
         {
             double scale = dpiScale > 0 ? dpiScale : 1.0;
+            double safeTopInset = Math.Clamp(topInsetDip, 0, Math.Max(0, canvasLogicalH - MinPillHeightDip));
+            double maxHeight = Math.Max(MinPillHeightDip, canvasLogicalH - safeTopInset);
             double wDip = Math.Clamp(widthDip, MinPillWidthDip, canvasLogicalW);
-            double hDip = Math.Clamp(heightDip, MinPillHeightDip, canvasLogicalH);
+            double hDip = Math.Clamp(heightDip, MinPillHeightDip, maxHeight);
             double rDip = Math.Clamp(radiusDip, MinPillRadiusDip, Math.Min(wDip, hDip) / 2.0);
 
             int pillW = Math.Max(80, (int)Math.Round(wDip * scale));
@@ -684,9 +821,97 @@ namespace IslandOS.UI
             int rPx = Math.Max(4, (int)Math.Round(rDip * 2 * scale));
 
             int leftInCanvas = (canvasWidthPx - pillW) / 2;
-            int topInCanvas = 0;
+            int topInCanvas = Math.Max(0, (int)Math.Round(safeTopInset * scale));
 
             return new PillRegionBounds(leftInCanvas, topInCanvas, pillW, pillH, rPx);
+        }
+
+        /// <summary>
+        /// Computes non-overlapping window-relative physical pixel rectangles covering all canvas space
+        /// outside the active pill rectangle for InputNonClientPointerSource NonClientRegionKind.Passthrough.
+        /// Returns an empty array when passthrough is disabled (dragging or open popups) or when the active
+        /// region covers the entire canvas.
+        /// </summary>
+        public static PassthroughRegionRect[] ComputePassthroughRects(
+            int canvasWidthPx,
+            int canvasHeightPx,
+            int activeLeftPx,
+            int activeTopPx,
+            int activeWidthPx,
+            int activeHeightPx,
+            bool allowPassthrough = true)
+        {
+            if (!allowPassthrough || canvasWidthPx <= 0 || canvasHeightPx <= 0)
+            {
+                return Array.Empty<PassthroughRegionRect>();
+            }
+
+            if (activeWidthPx <= 0 || activeHeightPx <= 0)
+            {
+                return new[] { new PassthroughRegionRect(0, 0, canvasWidthPx, canvasHeightPx) };
+            }
+
+            int left = Math.Clamp(activeLeftPx, 0, canvasWidthPx);
+            int right = Math.Clamp(activeLeftPx + activeWidthPx, left, canvasWidthPx);
+            int top = Math.Clamp(activeTopPx, 0, canvasHeightPx);
+            int bottom = Math.Clamp(activeTopPx + activeHeightPx, top, canvasHeightPx);
+
+            if (right <= left || bottom <= top)
+            {
+                return new[] { new PassthroughRegionRect(0, 0, canvasWidthPx, canvasHeightPx) };
+            }
+
+            var rects = new List<PassthroughRegionRect>(4);
+
+            // Top strip above the active pill
+            if (top > 0)
+            {
+                rects.Add(new PassthroughRegionRect(0, 0, canvasWidthPx, top));
+            }
+
+            // Bottom strip below the active pill
+            if (bottom < canvasHeightPx)
+            {
+                rects.Add(new PassthroughRegionRect(0, bottom, canvasWidthPx, canvasHeightPx - bottom));
+            }
+
+            // Left strip beside the active pill
+            int bandHeight = bottom - top;
+            if (left > 0 && bandHeight > 0)
+            {
+                rects.Add(new PassthroughRegionRect(0, top, left, bandHeight));
+            }
+
+            // Right strip beside the active pill
+            if (right < canvasWidthPx && bandHeight > 0)
+            {
+                rects.Add(new PassthroughRegionRect(right, top, canvasWidthPx - right, bandHeight));
+            }
+
+            return rects.Count == 0 ? Array.Empty<PassthroughRegionRect>() : rects.ToArray();
+        }
+
+        public static bool ArePassthroughRectsEqual(PassthroughRegionRect[] a, PassthroughRegionRect[] b)
+        {
+            if (ReferenceEquals(a, b))
+            {
+                return true;
+            }
+
+            if (a == null || b == null || a.Length != b.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         public static bool ShouldUpdateGdiRegion(

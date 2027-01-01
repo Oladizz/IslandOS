@@ -28,6 +28,7 @@
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardStore.cs" Link="DataGuardStore.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardWfpEngine.cs" Link="DataGuardWfpEngine.cs" />
+    <Compile Include="..\IslandOS.UI\DesktopUtilityController.cs" Link="DesktopUtilityController.cs" />
     <Compile Include="..\IslandOS.UI\FormInputValidator.cs" Link="FormInputValidator.cs" />
     <Compile Include="..\IslandOS.UI\IdleMemoryHygiene.cs" Link="IdleMemoryHygiene.cs" />
     <Compile Include="..\IslandOS.UI\GlobalHotkeyManager.cs" Link="GlobalHotkeyManager.cs" />
@@ -35,6 +36,7 @@
     <Compile Include="..\IslandOS.UI\IdleTimerPolicy.cs" Link="IdleTimerPolicy.cs" />
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
+    <Compile Include="..\IslandOS.UI\IslandOSJsonContext.cs" Link="IslandOSJsonContext.cs" />
     <Compile Include="..\IslandOS.UI\MemoryOptimizer.cs" Link="MemoryOptimizer.cs" />
     <Compile Include="..\IslandOS.UI\NativeInterop.cs" Link="NativeInterop.cs" />
     <Compile Include="..\IslandOS.UI\NetworkEnumerationCoordinators.cs" Link="NetworkEnumerationCoordinators.cs" />

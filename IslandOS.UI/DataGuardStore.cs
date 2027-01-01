@@ -3,11 +3,20 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
+    [JsonSourceGenerationOptions(
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(DataGuardSettings))]
+    internal partial class DataGuardStoreJsonContext : JsonSerializerContext
+    {
+    }
+
     /// <summary>
     /// Atomic JSON persistence for Data Guard allowlist preferences.
     /// </summary>
@@ -16,12 +25,6 @@ namespace IslandOS.UI
         private const long MaxSettingsFileBytes = 1024 * 1024;
 
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-
-        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNameCaseInsensitive = true
-        };
 
         private readonly AsyncJsonStore _jsonStore;
 
@@ -78,7 +81,7 @@ namespace IslandOS.UI
                     return new DataGuardSettings();
                 }
 
-                DataGuardSettings loaded = JsonSerializer.Deserialize<DataGuardSettings>(json, JsonOptions);
+                DataGuardSettings loaded = JsonSerializer.Deserialize(json, DataGuardStoreJsonContext.Default.DataGuardSettings);
                 if (loaded == null)
                 {
                     return new DataGuardSettings();
@@ -105,10 +108,10 @@ namespace IslandOS.UI
                 return await Task.Run(Load, cancellationToken).ConfigureAwait(false);
             }
 
-            DataGuardSettings loaded = await _jsonStore.ReadAsync<DataGuardSettings>(
+            DataGuardSettings loaded = await _jsonStore.ReadAsync(
                 FilePath,
+                DataGuardStoreJsonContext.Default.DataGuardSettings,
                 cancellationToken: cancellationToken,
-                serializerOptions: JsonOptions,
                 maxBytes: MaxSettingsFileBytes).ConfigureAwait(false);
 
             if (loaded == null)
@@ -130,7 +133,11 @@ namespace IslandOS.UI
                 return;
             }
 
-            _jsonStore.ScheduleSave(FilePath, snapshot, debounceDelay, JsonOptions);
+            _jsonStore.ScheduleSave(
+                FilePath,
+                snapshot,
+                DataGuardStoreJsonContext.Default.DataGuardSettings,
+                debounceDelay);
         }
 
         public void Save(DataGuardSettings settings)
@@ -146,7 +153,7 @@ namespace IslandOS.UI
             string tempPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                string json = JsonSerializer.Serialize(toWrite, JsonOptions);
+                string json = JsonSerializer.Serialize(toWrite, DataGuardStoreJsonContext.Default.DataGuardSettings);
                 File.WriteAllText(tempPath, json, Utf8NoBom);
                 File.Move(tempPath, FilePath, overwrite: true);
             }

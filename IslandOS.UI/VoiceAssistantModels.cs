@@ -51,7 +51,8 @@ namespace IslandOS.UI
         ShelfControl,
         OptimizeMemory,
         Help,
-        ActiveWindowAction
+        ActiveWindowAction,
+        KeepAwakeControl
     }
 
     public sealed class VoiceIntent
@@ -276,6 +277,51 @@ namespace IslandOS.UI
             {
                 return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "block", boolValue: false);
             }
+            if (lower == "pin this" || lower == "pin this window" || lower == "pin current window" ||
+                lower == "pin active window" || lower == "pin this app" || lower == "keep this window on top" ||
+                lower == "always on top")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "pin", boolValue: true);
+            }
+            if (lower == "unpin this" || lower == "unpin this window" || lower == "unpin current window" ||
+                lower == "unpin active window" || lower == "unpin this app")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "unpin", boolValue: false);
+            }
+            if (lower == "unpin all" || lower == "unpin all windows")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.ActiveWindowAction, raw, target: "unpin_all", boolValue: false);
+            }
+
+            // 1c. Keep Awake controls ("keep awake", "keep awake for 1 hour", "keep awake off", "allow sleep")
+            if (lower == "keep awake off" || lower == "turn off keep awake" || lower == "disable keep awake" ||
+                lower == "stop keep awake" || lower == "stay awake off" || lower == "turn off stay awake" ||
+                lower == "allow sleep" || lower == "allow pc to sleep" || lower == "normal sleep")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.KeepAwakeControl, raw, target: "off", boolValue: false);
+            }
+            if (lower.Contains("keep awake") || lower.Contains("stay awake") ||
+                lower.Contains("keep pc awake") || lower.Contains("keep screen awake") ||
+                lower.Contains("prevent sleep"))
+            {
+                bool? onOff = ParseOnOff(lower);
+                if (onOff == false)
+                {
+                    return VoiceIntent.Match(VoiceIntentKind.KeepAwakeControl, raw, target: "off", boolValue: false);
+                }
+
+                int? durationMinutes = null;
+                var m = NumberRegex.Match(lower);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int amount) && amount > 0)
+                {
+                    bool isHours = lower.Contains("hour") || lower.Contains(" hr") || Regex.IsMatch(lower, @"\b\d+\s*h\b");
+                    durationMinutes = isHours
+                        ? Math.Clamp(amount * 60, 1, 720)
+                        : Math.Clamp(amount, 1, 720);
+                }
+
+                return VoiceIntent.Match(VoiceIntentKind.KeepAwakeControl, raw, target: "on", numericValue: durationMinutes, boolValue: true);
+            }
 
             // 2. Lock screen
             if (lower == "lock screen" || lower == "lock laptop" || lower == "lock pc" || lower == "lock my pc")
@@ -314,10 +360,14 @@ namespace IslandOS.UI
             if (lower == "reset position" || lower == "center island" || lower == "reset island position")
                 return VoiceIntent.Match(VoiceIntentKind.IslandWindowControl, raw, target: "reset_position");
 
-            // 6. Shell style (Top Line vs Floating Pill)
+            // 6. Shell style (Top Line vs Bezel Notch vs Floating Pill)
             if (lower.Contains("top line") || lower.Contains("line mode") || lower == "use line")
             {
                 return VoiceIntent.Match(VoiceIntentKind.SetShellStyle, raw, target: "TopEdgeLine");
+            }
+            if (lower.Contains("bezel notch") || lower.Contains("notch mode") || lower == "use notch")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.SetShellStyle, raw, target: "TopBezelNotch");
             }
             if (lower.Contains("pill mode") || lower.Contains("floating pill") || lower == "use pill")
             {
