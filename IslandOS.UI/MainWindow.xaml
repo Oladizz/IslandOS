@@ -376,6 +376,75 @@
                                 </StackPanel>
                             </Button>
 
+                            <!-- Unified Active / Completed Download Progress Ring Pill Badge -->
+                            <Button x:Name="CollapsedDownloadIndicator"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Visibility="Collapsed"
+                                    Background="#3338BDF8"
+                                    BorderBrush="{StaticResource IslandAccentSkyBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="5,1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    Click="CollapsedDownloadIndicator_Click"
+                                    ToolTipService.ToolTip="Download in progress"
+                                    AutomationProperties.Name="Download in progress">
+                                <Button.ContextFlyout>
+                                    <MenuFlyout x:Name="CollapsedDownloadActionFlyout">
+                                        <MenuFlyoutItem x:Name="CollapsedDownloadOpenFileMenuItem"
+                                                        Text="Open file"
+                                                        Click="CollapsedDownloadOpenFile_Click"/>
+                                        <MenuFlyoutItem x:Name="CollapsedDownloadAddToShelfMenuItem"
+                                                        Text="Add to Shelf"
+                                                        Click="CollapsedDownloadAddToShelf_Click"/>
+                                        <MenuFlyoutItem x:Name="CollapsedDownloadRevealMenuItem"
+                                                        Text="Show in Explorer"
+                                                        Click="CollapsedDownloadReveal_Click"/>
+                                        <MenuFlyoutSeparator/>
+                                        <MenuFlyoutItem x:Name="CollapsedDownloadDismissMenuItem"
+                                                        Text="Dismiss"
+                                                        Click="CollapsedDownloadDismiss_Click"/>
+                                    </MenuFlyout>
+                                </Button.ContextFlyout>
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                        <ProgressRing x:Name="CollapsedDownloadProgressRing"
+                                                      Style="{StaticResource IslandProgressRingTrackStyle}"
+                                                      Width="14"
+                                                      Height="14"
+                                                      IsIndeterminate="True"
+                                                      IsActive="False"
+                                                      Minimum="0"
+                                                      Maximum="100"
+                                                      Value="0"
+                                                      Foreground="#38BDF8"
+                                                      AutomationProperties.AccessibilityView="Raw"/>
+                                        <FontIcon x:Name="CollapsedDownloadCompleteIcon"
+                                                  Glyph="&#xE73E;"
+                                                  FontSize="10.5"
+                                                  Foreground="#34D399"
+                                                  Visibility="Collapsed"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  AutomationProperties.AccessibilityView="Raw"/>
+                                    </Grid>
+                                    <TextBlock x:Name="CollapsedDownloadText"
+                                               Text=""
+                                               Foreground="#E0F2FE"
+                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                               FontSize="11"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center"
+                                               MaxWidth="54"
+                                               TextTrimming="CharacterEllipsis"
+                                               MaxLines="1"/>
+                                </StackPanel>
+                            </Button>
+
                             <!-- Ready App Update Pill Badge (Icon Only) -->
                             <Button x:Name="CollapsedUpdateIndicator"
                                     Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
@@ -2596,6 +2665,12 @@
                                                                  Title="Internal Alerts"
                                                                  IsOn="True"
                                                                  Toggled="InternalAlertsToggle_Toggled"/>
+
+                                    <controls:SettingsToggleCard x:Name="WatchDownloadsToggle"
+                                                                 Title="Watch Downloads Folder"
+                                                                 Subtitle="Show browser download progress and completion actions on the collapsed pill"
+                                                                 IsOn="True"
+                                                                 Toggled="WatchDownloadsToggle_Toggled"/>
 
                                     <!-- Auto Updates -->
                                     <controls:SettingsToggleCard x:Name="AutoUpdateToggle"
