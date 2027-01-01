@@ -749,9 +749,9 @@ namespace IslandOS.Tests
         [InlineData("Media", 392, true)]
         [InlineData("Pomodoro", 392, true)]
         [InlineData("Voice", 392, true)]
-        [InlineData("Clipboard", 456, false)]
-        [InlineData("Tasks", 456, false)]
-        [InlineData("Record", 456, false)]
+        [InlineData("Clipboard", 456, true)]
+        [InlineData("Tasks", 456, true)]
+        [InlineData("Record", 456, true)]
         [InlineData("System", 516, false)]
         [InlineData("Calendar", 516, false)]
         [InlineData("DataGuard", 516, false)]
@@ -767,6 +767,70 @@ namespace IslandOS.Tests
             Assert.Equal(expectedFoldOverflowTabs, layout.FoldOverflowTabs);
             Assert.Equal(expectedWidthDip, layout.ResolvedWidthDip);
             Assert.True(layout.ResolvedWidthDip >= layout.MinTopNavWidthDip);
+        }
+
+        [Fact]
+        public void ComputeTopNavMinLogicalWidth_AccountsForSelectedTabTextLabel()
+        {
+            double iconOnlyWidth = IslandLayoutMath.ComputeTopNavMinLogicalWidth(
+                foldOverflowTabs: true,
+                isOverflowTabActive: false,
+                isPositionUnlocked: false,
+                hasSelectedNavTabLabel: false);
+
+            double withSelectedLabelWidth = IslandLayoutMath.ComputeTopNavMinLogicalWidth(
+                foldOverflowTabs: true,
+                isOverflowTabActive: false,
+                isPositionUnlocked: false,
+                hasSelectedNavTabLabel: true);
+
+            Assert.Equal(IslandLayoutMath.TopNavSelectedTabExtraWidthDip, withSelectedLabelWidth - iconOnlyWidth);
+        }
+
+        [Fact]
+        public void MainWindowXamlAndCodeBehind_ShowSelectedTabLabelAndRemoveOutlineStrokes()
+        {
+            string repoRoot = FindRepoRoot();
+            XDocument doc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+            XElement rootBorder = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "RootBorder");
+            Assert.Equal("0", rootBorder.Attribute("BorderThickness")?.Value);
+            Assert.Equal("Transparent", rootBorder.Attribute("BorderBrush")?.Value);
+
+            XElement indicator = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "NavSelectionIndicator");
+            Assert.Equal("0", indicator.Attribute("BorderThickness")?.Value);
+            Assert.Equal("Transparent", indicator.Attribute("BorderBrush")?.Value);
+
+            foreach (string tabName in new[]
+            {
+                "SpotifyTab", "SystemTab", "DataGuardTab", "RecordTab", "VoiceTab",
+                "CalendarTab", "TasksTab", "ClipboardTab", "ShelfTab", "PomodoroTab",
+                "MoreTabsButton", "SettingsButton", "CloseButton"
+            })
+            {
+                XElement btn = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == tabName);
+                Assert.Equal("0", btn.Attribute("BorderThickness")?.Value);
+                Assert.Equal("Transparent", btn.Attribute("BorderBrush")?.Value);
+            }
+
+            // Default active tab (Media) shows its text label in XAML
+            XElement spotifyTabText = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "SpotifyTabText");
+            Assert.Equal("Visible", spotifyTabText.Attribute("Visibility")?.Value);
+
+            // IslandTabButtonStyle removes border stroke while preserving keyboard focus visuals
+            XDocument appDoc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "App.xaml"));
+            XElement tabStyle = appDoc.Descendants().First(e => e.Attribute(x + "Key")?.Value == "IslandTabButtonStyle");
+            var setters = tabStyle.Elements().Where(e => e.Name.LocalName == "Setter").ToList();
+            Assert.Contains(setters, s => s.Attribute("Property")?.Value == "BorderThickness" && s.Attribute("Value")?.Value == "0");
+            Assert.Contains(setters, s => s.Attribute("Property")?.Value == "BorderBrush" && s.Attribute("Value")?.Value == "Transparent");
+            Assert.Contains(setters, s => s.Attribute("Property")?.Value == "UseSystemFocusVisuals" && s.Attribute("Value")?.Value == "True");
+
+            // SelectTabUI shows text label on selected tab and collapses it on unselected tabs
+            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.Contains("tb.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;", codeBehind);
+            Assert.Contains("tab.Padding = isSelected ? new Thickness(8, 0, 8, 0) : new Thickness(0);", codeBehind);
+            Assert.Contains("tab.BorderThickness = new Thickness(0);", codeBehind);
         }
 
         [Fact]

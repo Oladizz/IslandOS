@@ -224,6 +224,7 @@ namespace IslandOS.UI
 
         public const double ExpandedContentHorizontalMarginDip = 28; // ExpandedContent Margin="14,12,14,14"
         public const double TopNavTabButtonWidthDip = 30;
+        public const double TopNavSelectedTabExtraWidthDip = 64; // Extra width for the active tab's text label + horizontal padding
         public const double TopNavTabSpacingDip = 4;
         public const int TopNavPrimaryTabCount = 5;
         public const int TopNavAllTabCount = 10;
@@ -263,8 +264,13 @@ namespace IslandOS.UI
         public static double ComputeTopNavMinLogicalWidth(
             bool foldOverflowTabs,
             bool isOverflowTabActive,
-            bool isPositionUnlocked)
+            bool isPositionUnlocked,
+            bool hasSelectedNavTabLabel = true)
         {
+            double selectedTabExtraWidth = (!isOverflowTabActive && hasSelectedNavTabLabel)
+                ? TopNavSelectedTabExtraWidthDip
+                : 0;
+
             double navStackWidth;
             if (foldOverflowTabs)
             {
@@ -272,12 +278,14 @@ namespace IslandOS.UI
                     ? TopNavMoreButtonActiveMaxWidthDip
                     : TopNavMoreButtonCollapsedWidthDip;
                 navStackWidth = (TopNavPrimaryTabCount * TopNavTabButtonWidthDip)
+                    + selectedTabExtraWidth
                     + (TopNavPrimaryTabCount * TopNavTabSpacingDip)
                     + moreButtonWidth;
             }
             else
             {
                 navStackWidth = (TopNavAllTabCount * TopNavTabButtonWidthDip)
+                    + selectedTabExtraWidth
                     + ((TopNavAllTabCount - 1) * TopNavTabSpacingDip);
             }
 
@@ -296,17 +304,20 @@ namespace IslandOS.UI
             bool isPositionUnlocked)
         {
             double tierWidth = GetExpandedTabLogicalWidth(activeTab);
+            bool hasSelectedNavTabLabel = !string.Equals(activeTab, "Settings", StringComparison.Ordinal);
             double unfoldedNavMinWidth = ComputeTopNavMinLogicalWidth(
                 foldOverflowTabs: false,
                 isOverflowTabActive: false,
-                isPositionUnlocked: isPositionUnlocked);
+                isPositionUnlocked: isPositionUnlocked,
+                hasSelectedNavTabLabel: hasSelectedNavTabLabel);
 
             bool foldOverflowTabs = focusUiMode || unfoldedNavMinWidth > tierWidth;
             bool isOverflowTabActive = foldOverflowTabs && MoreTabsStateHelper.IsOverflowTabTag(activeTab);
             double minTopNavWidth = ComputeTopNavMinLogicalWidth(
                 foldOverflowTabs,
                 isOverflowTabActive,
-                isPositionUnlocked);
+                isPositionUnlocked,
+                hasSelectedNavTabLabel: hasSelectedNavTabLabel && !isOverflowTabActive);
 
             double resolvedWidth = Math.Clamp(
                 Math.Max(tierWidth, minTopNavWidth),

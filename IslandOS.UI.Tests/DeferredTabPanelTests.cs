@@ -45,7 +45,7 @@ namespace IslandOS.UI.Tests
         }
 
         [Fact]
-        public void MainWindowXaml_DefersAllElevenTabPanelsAndKeepsEagerExpandedElementsMinimal()
+        public void MainWindowXaml_MountsAllElevenTabPanelsDirectlyInContentAreaWithoutXLoadFalse()
         {
             string xamlPath = Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml");
             var doc = XDocument.Load(xamlPath);
@@ -61,23 +61,28 @@ namespace IslandOS.UI.Tests
             var expectedPanels = DeferredTabPanelCoordinator.PanelMap.Values.ToHashSet(StringComparer.Ordinal);
             Assert.Equal(11, expectedPanels.Count);
 
-            var deferredPanels = contentArea.Elements()
-                .Where(e => string.Equals(e.Attribute(XamlNs + "Load")?.Value, "False", StringComparison.Ordinal))
+            // In WinUI 3, MainWindow is a <Window> (not a FrameworkElement); x:Load="False" on ContentArea panels
+            // prevented reliable realization via FindName, leaving tabs blank. All 11 panels must be mounted directly
+            // with Visibility="Collapsed" and lazily styled/hydrated on first visit via DeferredTabPanelCoordinator.
+            var mountedPanels = contentArea.Elements()
                 .Select(e => e.Attribute(XamlNs + "Name")?.Value)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Where(name => !string.IsNullOrWhiteSpace(name) && expectedPanels.Contains(name))
                 .ToHashSet(StringComparer.Ordinal);
 
-            Assert.Equal(11, deferredPanels.Count);
-            Assert.True(expectedPanels.SetEquals(deferredPanels),
-                "Expected all 11 ContentArea tab panels to be marked x:Load=\"False\".");
+            Assert.Equal(11, mountedPanels.Count);
+            Assert.True(expectedPanels.SetEquals(mountedPanels),
+                "Expected all 11 ContentArea tab panels to be mounted directly under ContentArea.");
 
-            int eagerContentAreaElements = CountEagerElements(contentArea);
-            Assert.Equal(1, eagerContentAreaElements);
+            var deferredPanels = contentArea.Elements()
+                .Where(e => string.Equals(e.Attribute(XamlNs + "Load")?.Value, "False", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.Attribute(XamlNs + "Name")?.Value)
+                .ToList();
+            Assert.Empty(deferredPanels);
 
-            int eagerExpandedElements = CountEagerElements(expandedContent);
-            Assert.True(
-                eagerExpandedElements <= 75,
-                $"Expected <= 75 eager XAML elements under ExpandedContent, but found {eagerExpandedElements}.");
+            var commandResultRow = expandedContent.Descendants()
+                .FirstOrDefault(e => e.Attribute(XamlNs + "Name")?.Value == "TopCommandResultRow");
+            Assert.NotNull(commandResultRow);
+            Assert.Null(commandResultRow.Attribute(XamlNs + "Load"));
         }
 
         [Fact]

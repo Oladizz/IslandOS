@@ -27,8 +27,8 @@
             <!-- Shared accessible WinUI 3 styles with high-contrast keyboard focus indicators -->
             <Style x:Key="IslandTabButtonStyle" TargetType="RadioButton">
                 <Setter Property="Background" Value="{StaticResource IslandUnselectedTabBackgroundBrush}" />
-                <Setter Property="BorderBrush" Value="{StaticResource IslandUnselectedTabBorderBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="CornerRadius" Value="6" />
                 <Setter Property="Padding" Value="8,0" />
                 <Setter Property="MinWidth" Value="30" />

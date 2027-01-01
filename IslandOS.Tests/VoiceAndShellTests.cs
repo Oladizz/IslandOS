@@ -398,10 +398,11 @@ namespace IslandOS.Tests
             XElement rootBorder = RepoTestHelper.RequireByXName(doc, "RootBorder", "Border");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "Width", "138");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
-            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "1");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "0");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderBrush", "Transparent");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "21");
             Assert.Contains(rootBorder.Elements(), e => e.Name.LocalName == "Border.Background");
-            Assert.Contains(rootBorder.Elements(), e => e.Name.LocalName == "Border.BorderBrush");
+            Assert.DoesNotContain(rootBorder.Elements(), e => e.Name.LocalName == "Border.BorderBrush");
 
             XElement rootGrid = RepoTestHelper.RequireByXName(doc, "RootGrid", "Grid");
             RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "21");
