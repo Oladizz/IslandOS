@@ -62,7 +62,6 @@ namespace IslandOS.UI
         private DispatcherTimer _pomodoroTimer;
         private DispatcherTimer _systemMetricsTimer;
         private DispatcherTimer _mediaTimelineTimer;
-        private DispatcherTimer _idleCarouselTimer;
         private DispatcherTimer _minuteClockTimer;
         private DispatcherTimer _postCollapseHygieneTimer;
         private DispatcherTimer _voiceIdleUnloadTimer;
@@ -241,14 +240,14 @@ namespace IslandOS.UI
         private const double CloseSpringDamping = 43.0; // Critically damped close (zero awkward bounce)
         private int _contentTransitionVersion = 0;
 
-        // Collapsed layers + idle carousel (Time -> Oladizz -> Metrics -> Battery) + live HUDs
+        // Collapsed layers + static idle clock with on-demand metrics/battery peek + live HUDs
         private readonly Dictionary<FrameworkElement, bool> _layerShown = new Dictionary<FrameworkElement, bool>();
         private readonly Dictionary<FrameworkElement, CachedLayerAnimation> _layerAnimations = new Dictionary<FrameworkElement, CachedLayerAnimation>();
         private FrameworkElement[] _collapsedLayers;
         private DispatcherCueTimer _ephemeralCueTimer;
         private EphemeralCueCoordinator _cueCoordinator;
-        private int _idleSlideIndex = 0;
         private FrameworkElement _currentIdleSlide;
+        private bool _isIdlePeekActive;
         private bool _wasWifiConnected = false;
         private string _lastWifiSsid = null;
         private bool _wasEthernetConnected = false;
@@ -1059,9 +1058,6 @@ namespace IslandOS.UI
                 _mediaTimelineTimer = new DispatcherTimer { Interval = IdleTimerPolicy.MediaTimelineInterval };
                 _mediaTimelineTimer.Tick += MediaTimelineTimer_Tick;
 
-                _idleCarouselTimer = new DispatcherTimer { Interval = IdleTimerPolicy.IdleCarouselInterval };
-                _idleCarouselTimer.Tick += IdleCarouselTimer_Tick;
-
                 _minuteClockTimer = new DispatcherTimer();
                 _minuteClockTimer.Tick += MinuteClockTimer_Tick;
 
@@ -1117,7 +1113,6 @@ namespace IslandOS.UI
                 }
                 PreallocateLayerAnimation(CollapsedStatusBadgeRail);
                 PreallocateLayerAnimation(TimeSlide);
-                PreallocateLayerAnimation(BrandSlide);
                 PreallocateLayerAnimation(MetricsSlide);
                 PreallocateLayerAnimation(BatterySlide);
                 _currentIdleSlide = TimeSlide;
@@ -1519,6 +1514,11 @@ namespace IslandOS.UI
 
             FrameworkElement activeLayer = GetCollapsedLayerElement(descriptor.Layer);
 
+            if (activeLayer != CollapsedDefaultState && _isIdlePeekActive)
+            {
+                ExitIdlePeek();
+            }
+
             if (_collapsedLayers != null)
             {
                 for (int i = 0; i < _collapsedLayers.Length; i++)
@@ -1580,16 +1580,18 @@ namespace IslandOS.UI
         {
             if (el == null) return;
             _layerShown[el] = el.Visibility == Visibility.Visible;
-            if (!_layerAnimations.ContainsKey(el))
+            if (IsSystemAnimationsEnabled() && !_layerAnimations.ContainsKey(el))
             {
                 _layerAnimations[el] = new CachedLayerAnimation(el, _layerShown);
             }
         }
 
         /// <summary>
-        /// GPU-composited fade + vertical slide for collapsed layers / carousel slides.
+        /// GPU-composited fade + vertical slide for collapsed layers / idle peek slides.
         /// Reuses pre-allocated Storyboard, DoubleAnimation, easing, and completion handlers
-        /// per element so layer switches allocate zero objects on the UI thread hot path.
+        /// per element so layer switches allocate zero objects on the UI thread hot path,
+        /// and swaps visibility/opacity directly without Storyboard allocation when Windows
+        /// reduced motion (UISettings.AnimationsEnabled == false) is active.
         /// </summary>
         private void AnimateLayer(FrameworkElement el, bool show, double offsetY)
         {
@@ -1600,6 +1602,21 @@ namespace IslandOS.UI
             }
             if (currentlyShown == show) return;
             _layerShown[el] = show;
+
+            if (!IsSystemAnimationsEnabled())
+            {
+                if (_layerAnimations.TryGetValue(el, out CachedLayerAnimation existing))
+                {
+                    existing.Storyboard.Stop();
+                }
+                if (el.RenderTransform is TranslateTransform transform)
+                {
+                    transform.Y = 0;
+                }
+                el.Opacity = show ? 1 : 0;
+                el.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
 
             if (!_layerAnimations.TryGetValue(el, out CachedLayerAnimation cached))
             {
@@ -1628,27 +1645,93 @@ namespace IslandOS.UI
             cached.Storyboard.Begin();
         }
 
-        private List<FrameworkElement> GetIdleSlides()
+        private bool CanPeekIdleMetrics()
         {
-            var slides = new List<FrameworkElement> { TimeSlide, BrandSlide };
-            if (_showIdleMetrics) slides.Add(MetricsSlide);
-            slides.Add(BatterySlide);
-            return slides;
+            return IdleTimerPolicy.CanPeekIdleMetrics(
+                expandOnClick: _expandOnClick,
+                showIdleMetrics: _showIdleMetrics,
+                isHidden: _isHidden,
+                isExpanded: _isExpanded,
+                isDraggingWindow: _isDraggingWindow,
+                isNotificationShowing: _isNotificationShowing,
+                isOsdHudActive: _isOsdHudActive,
+                isDeviceAlertActive: _isDeviceAlertActive,
+                isBatteryAlertActive: _isBatteryAlertActive,
+                isMediaActive: _isMediaActive,
+                isRecordingActive: _isRecordingActive,
+                isVoiceListeningActive: _isVoiceListeningActive,
+                isClipboardChipActive: _cueCoordinator?.ActiveCueKind == EphemeralCueKind.ClipboardChip,
+                isTopLineActive: IsCollapsedTopLineActive());
+        }
+
+        private void RefreshIdlePeekMetricsOnDemand()
+        {
+            if (!_showIdleMetrics || _hardwareMonitorsDisposed) return;
+
+            if (IdleTimerPolicy.ShouldRunIdleRamSampling(
+                _isHidden,
+                _isExpanded,
+                _activeTab,
+                _showIdleMetrics,
+                _ramAlertEnabled,
+                isPeekActive: _isIdlePeekActive))
+            {
+                try
+                {
+                    if (_metricsCollector != null)
+                    {
+                        var ram = _metricsCollector.CollectRamOnly();
+                        ApplyRamOnlySnapshot(ram, allowAlerts: false);
+                    }
+                }
+                catch { }
+            }
+
+            UpdateBatteryVisuals();
+        }
+
+        private void ShowIdleSlide(FrameworkElement target)
+        {
+            if (target == null || target == _currentIdleSlide) return;
+
+            AnimateLayer(_currentIdleSlide, false, 9);
+            AnimateLayer(target, true, 9);
+            _currentIdleSlide = target;
+        }
+
+        private void EnterIdlePeek(FrameworkElement initialSlide = null)
+        {
+            if (!CanPeekIdleMetrics()) return;
+
+            if (!_isIdlePeekActive)
+            {
+                _isIdlePeekActive = true;
+                RefreshIdlePeekMetricsOnDemand();
+            }
+
+            ShowIdleSlide(initialSlide ?? MetricsSlide);
+        }
+
+        private void ExitIdlePeek()
+        {
+            if (!_isIdlePeekActive && _currentIdleSlide == TimeSlide) return;
+
+            _isIdlePeekActive = false;
+            ShowIdleSlide(TimeSlide);
         }
 
         private void AdvanceIdleCarousel()
         {
-            if (_isExpanded || _isNotificationShowing || _isOsdHudActive || _isDeviceAlertActive || _isBatteryAlertActive || _isMediaActive)
+            if (!CanPeekIdleMetrics()) return;
+
+            if (!_isIdlePeekActive)
+            {
+                EnterIdlePeek(MetricsSlide);
                 return;
+            }
 
-            var slides = GetIdleSlides();
-            _idleSlideIndex = (_idleSlideIndex + 1) % slides.Count;
-            var next = slides[_idleSlideIndex];
-            if (next == _currentIdleSlide) return;
-
-            AnimateLayer(_currentIdleSlide, false, 9);
-            AnimateLayer(next, true, 9);
-            _currentIdleSlide = next;
+            FrameworkElement next = _currentIdleSlide == MetricsSlide ? BatterySlide : MetricsSlide;
+            ShowIdleSlide(next);
         }
 
         // ====================================================================
@@ -4102,6 +4185,11 @@ namespace IslandOS.UI
 
         private void RootLayout_LostFocus(object sender, RoutedEventArgs e)
         {
+            if (!_isExpanded && _isIdlePeekActive)
+            {
+                ExitIdlePeek();
+            }
+
             if (!_focusCoordinator.IsInputFocusPromoted ||
                 _focusCoordinator.ActivationSource != IslandActivationSource.TextInput)
             {
@@ -4194,6 +4282,23 @@ namespace IslandOS.UI
                 EndHotkeyCapture(demoteFocus: true);
                 e.Handled = true;
                 return;
+            }
+
+            if (!_isExpanded && CanPeekIdleMetrics())
+            {
+                if (e.Key == VirtualKey.Right || e.Key == VirtualKey.Left || e.Key == VirtualKey.Down || e.Key == VirtualKey.Up)
+                {
+                    AdvanceIdleCarousel();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == VirtualKey.Escape && _isIdlePeekActive)
+                {
+                    ExitIdlePeek();
+                    e.Handled = true;
+                    return;
+                }
             }
 
             if (e.Key == VirtualKey.Escape && TryHandleEscapeDismissal())
@@ -4647,6 +4752,7 @@ namespace IslandOS.UI
             bool focusCommandBar = false)
         {
             CancelPendingHoverExpand(recalculateSize: false);
+            ExitIdlePeek();
 
             if (!RecordingInteractionPolicy.CanExpandIsland(_isRecordingActive))
             {
@@ -4949,6 +5055,10 @@ namespace IslandOS.UI
                     RecalculateTargetSize();
                 }
             }
+            else if (CanPeekIdleMetrics())
+            {
+                EnterIdlePeek(MetricsSlide);
+            }
         }
 
         private void Island_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -5015,6 +5125,7 @@ namespace IslandOS.UI
         {
             _cueCoordinator?.SetPointerHovered(false);
             CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+            ExitIdlePeek();
 
             if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || HasOpenPopups()) return;
             if (Environment.TickCount64 - _lastExpandTick <= 300) return;
@@ -5052,6 +5163,7 @@ namespace IslandOS.UI
             if (!props.IsLeftButtonPressed) return;
 
             CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+            ExitIdlePeek();
 
             if (GetCursorPos(out POINT pt))
             {
@@ -5440,6 +5552,11 @@ namespace IslandOS.UI
                 ShowOsdHud("Brightness", next, false);
                 SyncBrightnessSliderUI(next);
                 QueueBrightnessWrite(next);
+                e.Handled = true;
+            }
+            else if (!_isOsdHudActive && CanPeekIdleMetrics())
+            {
+                AdvanceIdleCarousel();
                 e.Handled = true;
             }
             else if (_isOsdHudActive || _expandOnClick)
@@ -6786,6 +6903,10 @@ namespace IslandOS.UI
             {
                 CancelPendingHoverExpand(recalculateSize: !_isExpanded);
             }
+            else
+            {
+                ExitIdlePeek();
+            }
             SaveSettings();
         }
 
@@ -6895,6 +7016,10 @@ namespace IslandOS.UI
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
             _showIdleMetrics = IdleMetricsToggle.IsOn;
+            if (!_showIdleMetrics)
+            {
+                ExitIdlePeek();
+            }
             SaveSettings();
             SyncActiveTimers();
         }
@@ -8582,15 +8707,6 @@ namespace IslandOS.UI
                 else if (!runTimeline && _mediaTimelineTimer.IsEnabled) _mediaTimelineTimer.Stop();
             }
 
-            if (_idleCarouselTimer != null)
-            {
-                bool runCarousel = IdleTimerPolicy.ShouldRunIdleCarouselTimer(
-                    _isHidden, _isExpanded, _isNotificationShowing, _isOsdHudActive,
-                    _isDeviceAlertActive, _isBatteryAlertActive, _isMediaActive);
-                if (runCarousel && !_idleCarouselTimer.IsEnabled) _idleCarouselTimer.Start();
-                else if (!runCarousel && _idleCarouselTimer.IsEnabled) _idleCarouselTimer.Stop();
-            }
-
             if (_minuteClockTimer != null)
             {
                 bool runClock = IdleTimerPolicy.ShouldRunMinuteClockTimer(_isHidden);
@@ -8679,19 +8795,6 @@ namespace IslandOS.UI
             }
 
             UpdateTimeline(_currentSession);
-        }
-
-        private void IdleCarouselTimer_Tick(object sender, object e)
-        {
-            if (!IdleTimerPolicy.ShouldRunIdleCarouselTimer(
-                _isHidden, _isExpanded, _isNotificationShowing, _isOsdHudActive,
-                _isDeviceAlertActive, _isBatteryAlertActive, _isMediaActive))
-            {
-                _idleCarouselTimer?.Stop();
-                return;
-            }
-
-            AdvanceIdleCarousel();
         }
 
         private void MinuteClockTimer_Tick(object sender, object e)
@@ -8998,7 +9101,6 @@ namespace IslandOS.UI
 
             try { _systemMetricsTimer?.Stop(); } catch { }
             try { _mediaTimelineTimer?.Stop(); } catch { }
-            try { _idleCarouselTimer?.Stop(); } catch { }
             try { _minuteClockTimer?.Stop(); } catch { }
             try { _postCollapseHygieneTimer?.Stop(); } catch { }
             try { _voiceIdleUnloadTimer?.Stop(); } catch { }

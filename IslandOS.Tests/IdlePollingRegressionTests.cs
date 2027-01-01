@@ -63,9 +63,9 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void IdleCarouselTimer_PausesWheneverHigherPriorityLayerIsActive()
+        public void IdleCarouselTimer_IsRetiredInCollapsedIdleAndAllHigherPriorityStates()
         {
-            Assert.True(IdleTimerPolicy.ShouldRunIdleCarouselTimer(false, false, false, false, false, false, false));
+            Assert.False(IdleTimerPolicy.ShouldRunIdleCarouselTimer(false, false, false, false, false, false, false));
             Assert.False(IdleTimerPolicy.ShouldRunIdleCarouselTimer(false, true, false, false, false, false, false));
             Assert.False(IdleTimerPolicy.ShouldRunIdleCarouselTimer(false, false, true, false, false, false, false));
             Assert.False(IdleTimerPolicy.ShouldRunIdleCarouselTimer(false, false, false, true, false, false, false));
@@ -75,13 +75,55 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void IdleRamSampling_RunsOnlyWhenNeededAndNotOnSystemTab()
+        public void IdleRamSampling_RunsOnlyForRamAlertsOrActivePeekAndNotOnSystemTab()
         {
-            Assert.True(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: true, ramAlertEnabled: false));
-            Assert.True(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: false, ramAlertEnabled: true));
+            // During passive idle (no peek), ShowIdleMetrics alone must NOT poll RAM.
+            Assert.False(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: true, ramAlertEnabled: false));
             Assert.False(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: false, ramAlertEnabled: false));
+
+            // High-RAM alerts still sample when enabled.
+            Assert.True(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: false, ramAlertEnabled: true));
+
+            // Active peek samples RAM only when ShowIdleMetrics is enabled (or ramAlertEnabled is true).
+            Assert.True(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: true, ramAlertEnabled: false, isPeekActive: true));
+            Assert.False(IdleTimerPolicy.ShouldRunIdleRamSampling(false, false, "Media", showIdleMetrics: false, ramAlertEnabled: false, isPeekActive: true));
+
             // When System tab is open, 1s full collector already updates RAM.
-            Assert.False(IdleTimerPolicy.ShouldRunIdleRamSampling(false, true, "System", showIdleMetrics: true, ramAlertEnabled: true));
+            Assert.False(IdleTimerPolicy.ShouldRunIdleRamSampling(false, true, "System", showIdleMetrics: true, ramAlertEnabled: true, isPeekActive: true));
+        }
+
+        [Fact]
+        public void CanPeekIdleMetrics_RequiresExpandOnClickShowIdleMetricsAndNoHigherPriorityLayer()
+        {
+            Assert.True(IdleTimerPolicy.CanPeekIdleMetrics(
+                expandOnClick: true,
+                showIdleMetrics: true,
+                isHidden: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isNotificationShowing: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                isBatteryAlertActive: false,
+                isMediaActive: false));
+
+            // Must NOT hijack hover-to-expand when ExpandOnClick is false.
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(false, true, false, false, false, false, false, false, false, false));
+            // Respects PersistedSettings.ShowIdleMetrics.
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, false, false, false, false, false, false, false, false, false));
+            // Suppressed when hidden, expanded, dragging, or any higher-priority collapsed layer is active.
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, true, false, false, false, false, false, false, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, true, false, false, false, false, false, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, true, false, false, false, false, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, true, false, false, false, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, true, false, false, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, true, false, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, false, true, false));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, false, false, true));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, false, false, false, isRecordingActive: true));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, false, false, false, isVoiceListeningActive: true));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, false, false, false, isClipboardChipActive: true));
+            Assert.False(IdleTimerPolicy.CanPeekIdleMetrics(true, true, false, false, false, false, false, false, false, false, isTopLineActive: true));
         }
 
         [Fact]
@@ -102,6 +144,7 @@ namespace IslandOS.Tests
         {
             const int sessionSeconds = 300; // 5 minutes
             int fullSystemMetricsPolls = 0;
+            int idleCarouselWakeups = 0;
             int ramOnlyProbes = 0;
             int minuteClockWakeups = 0;
             int maintenanceWakeups = 0;
@@ -117,6 +160,18 @@ namespace IslandOS.Tests
                 if (IdleTimerPolicy.ShouldRunSystemMetricsTimer(isHidden, isExpanded, activeTab))
                 {
                     fullSystemMetricsPolls++;
+                }
+
+                if (sec % 3 == 0 && IdleTimerPolicy.ShouldRunIdleCarouselTimer(
+                    isHidden: isHidden,
+                    isExpanded: isExpanded,
+                    isNotificationShowing: false,
+                    isOsdHudActive: false,
+                    isDeviceAlertActive: false,
+                    isBatteryAlertActive: false,
+                    isMediaActive: false))
+                {
+                    idleCarouselWakeups++;
                 }
 
                 if (IdleTimerPolicy.ShouldRunMinuteClockTimer(isHidden) && sec % 60 == 0)
@@ -135,13 +190,47 @@ namespace IslandOS.Tests
             }
 
             Assert.Equal(0, fullSystemMetricsPolls);
+            Assert.Equal(0, idleCarouselWakeups);
             Assert.Equal(30, ramOnlyProbes);
             Assert.Equal(5, minuteClockWakeups);
             Assert.Equal(30, maintenanceWakeups);
 
-            double backgroundWakeupsPerMinute = (minuteClockWakeups + maintenanceWakeups) / 5.0;
+            double backgroundWakeupsPerMinute = (minuteClockWakeups + maintenanceWakeups + idleCarouselWakeups) / 5.0;
             Assert.True(backgroundWakeupsPerMinute < 12.0,
                 $"Expected fewer than 12 background UI timer wakeups/min, got {backgroundWakeupsPerMinute:F1}/min.");
+        }
+
+        [Fact]
+        public void StaticIdlePill_RemovesBrandSlideAndIdleCarouselTimerAndGuardsReducedMotion()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // 1. BrandSlide ("Oladizz") is removed from collapsed IdleCarousel and code-behind registration.
+            Assert.DoesNotContain("x:Name=\"BrandSlide\"", mainWindowXaml, StringComparison.Ordinal);
+            Assert.DoesNotContain("Text=\"Oladizz\"", mainWindowXaml, StringComparison.Ordinal);
+            Assert.DoesNotContain("BrandSlide", mainWindowCs, StringComparison.Ordinal);
+
+            // 2. Perpetual _idleCarouselTimer is retired from MainWindow.xaml.cs.
+            Assert.DoesNotContain("_idleCarouselTimer", mainWindowCs, StringComparison.Ordinal);
+            Assert.DoesNotContain("IdleCarouselTimer_Tick", mainWindowCs, StringComparison.Ordinal);
+
+            // 3. AnimateLayer checks Windows reduced-motion (IsSystemAnimationsEnabled) before touching Storyboard/_layerAnimations.
+            int animateIdx = mainWindowCs.IndexOf("private void AnimateLayer(", StringComparison.Ordinal);
+            Assert.True(animateIdx > 0, "Expected AnimateLayer method in MainWindow.xaml.cs.");
+            string animateSnippet = mainWindowCs.Substring(animateIdx, Math.Min(1600, mainWindowCs.Length - animateIdx));
+            int reducedMotionIdx = animateSnippet.IndexOf("if (!IsSystemAnimationsEnabled())", StringComparison.Ordinal);
+            int createCachedIdx = animateSnippet.IndexOf("new CachedLayerAnimation(", StringComparison.Ordinal);
+            Assert.True(reducedMotionIdx > 0, "AnimateLayer must check IsSystemAnimationsEnabled() for reduced motion.");
+            Assert.True(createCachedIdx > reducedMotionIdx, "AnimateLayer must bypass CachedLayerAnimation/Storyboard creation when reduced motion is active.");
+            Assert.Contains("el.Opacity = show ? 1 : 0;", animateSnippet, StringComparison.Ordinal);
+            Assert.Contains("el.Visibility = show ? Visibility.Visible : Visibility.Collapsed;", animateSnippet, StringComparison.Ordinal);
+
+            // 4. Hover, scroll, and keyboard peek wiring preserves hover-to-expand and restores TimeSlide on exit.
+            Assert.Contains("EnterIdlePeek(MetricsSlide);", mainWindowCs, StringComparison.Ordinal);
+            Assert.Contains("ExitIdlePeek();", mainWindowCs, StringComparison.Ordinal);
+            Assert.Contains("IdleTimerPolicy.CanPeekIdleMetrics(", mainWindowCs, StringComparison.Ordinal);
         }
 
         [Fact]
