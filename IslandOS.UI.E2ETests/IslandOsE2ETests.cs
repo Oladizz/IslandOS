@@ -765,9 +765,10 @@ namespace IslandOS.UI.E2ETests
             else
             {
                 Rectangle rect = collapsedBtn.BoundingRectangle;
-                hoverTarget = rect.Width > 0 && rect.Height > 0
-                    ? new Point(rect.Left + rect.Width / 2, rect.Top + Math.Max(2, rect.Height / 2))
-                    : HumanInputHelper.GetClickableCenter(collapsedBtn);
+                Rectangle winRect = mainWindow.BoundingRectangle;
+                hoverTarget = winRect.Width > 0 && winRect.Height > 0
+                    ? new Point(winRect.Left + winRect.Width / 2, winRect.Top + 4)
+                    : new Point(rect.Left + rect.Width / 2, rect.Top + 4);
             }
 
             _output.WriteLine($"Hovering CollapsedExpandButton ({label}) at {hoverTarget}...");

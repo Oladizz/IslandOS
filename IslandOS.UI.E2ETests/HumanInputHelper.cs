@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Conditions;
@@ -22,9 +23,112 @@ namespace IslandOS.UI.E2ETests
         public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
         public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
 
+        private const int SM_XVIRTUALSCREEN = 76;
+        private const int SM_YVIRTUALSCREEN = 77;
+        private const int SM_CXVIRTUALSCREEN = 78;
+        private const int SM_CYVIRTUALSCREEN = 79;
+
+        private const uint INPUT_MOUSE = 0;
+        private const uint MOUSEEVENTF_MOVE = 0x0001;
+        private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+        private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public InputUnion U;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)]
+            public MOUSEINPUT mi;
+            [FieldOffset(0)]
+            public KEYBDINPUT ki;
+            [FieldOffset(0)]
+            public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
+        }
+
+        private static void MoveCursorWithSendInput(int x, int y)
+        {
+            int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (vWidth <= 0) vWidth = 1024;
+            if (vHeight <= 0) vHeight = 768;
+
+            int dx = Math.Clamp((int)Math.Round(((x - vLeft) * 65535.0) / Math.Max(1, vWidth - 1)), 0, 65535);
+            int dy = Math.Clamp((int)Math.Round(((y - vTop) * 65535.0) / Math.Max(1, vHeight - 1)), 0, 65535);
+
+            var inputs = new[]
+            {
+                new INPUT
+                {
+                    type = INPUT_MOUSE,
+                    U = new InputUnion
+                    {
+                        mi = new MOUSEINPUT
+                        {
+                            dx = dx,
+                            dy = dy,
+                            mouseData = 0,
+                            dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                            time = 0,
+                            dwExtraInfo = IntPtr.Zero
+                        }
+                    }
+                }
+            };
+
+            if (SendInput(1, inputs, Marshal.SizeOf<INPUT>()) == 0)
+            {
+                Mouse.Position = new Point(x, y);
+            }
+        }
+
         public static void SmoothMoveTo(Point target, int totalDurationMs = 135)
         {
             Point start = Mouse.Position;
+            int prevX = start.X;
+            int prevY = start.Y;
             int durationMs = Math.Max(20, totalDurationMs);
             var sw = Stopwatch.StartNew();
 
@@ -35,7 +139,12 @@ namespace IslandOS.UI.E2ETests
                 double eased = t * t * (3.0 - 2.0 * t);
                 int x = (int)Math.Round(start.X + (target.X - start.X) * eased);
                 int y = (int)Math.Round(start.Y + (target.Y - start.Y) * eased);
-                Mouse.Position = new Point(x, y);
+                if (x != prevX || y != prevY)
+                {
+                    MoveCursorWithSendInput(x, y);
+                    prevX = x;
+                    prevY = y;
+                }
 
                 if (t >= 1.0)
                 {
@@ -45,7 +154,7 @@ namespace IslandOS.UI.E2ETests
                 Thread.Sleep(10);
             }
 
-            Mouse.Position = target;
+            MoveCursorWithSendInput(target.X, target.Y);
             Thread.Sleep(20);
         }
 
@@ -73,7 +182,7 @@ namespace IslandOS.UI.E2ETests
 
         public static void ClickAt(Point target, int hoverBeforeClickMs = 45, int holdMs = 45, int settleAfterMs = 0)
         {
-            Mouse.Position = target;
+            MoveCursorWithSendInput(target.X, target.Y);
             if (hoverBeforeClickMs > 0)
             {
                 Thread.Sleep(hoverBeforeClickMs);
