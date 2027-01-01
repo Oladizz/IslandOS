@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
@@ -130,7 +131,9 @@ namespace IslandOS.UI
             using CancellationTokenSource shutdownCts = new CancellationTokenSource();
             Process parentProcess = null;
             NamedPipeServerStream serverStream = null;
+            NamedPipeServerStream eventServerStream = null;
             DataGuardWfpEngine engine = null;
+            Channel<DataGuardBlockedEvent> blockedEventChannel = null;
             bool isDisposingCts = false;
 
             try
@@ -177,6 +180,26 @@ namespace IslandOS.UI
                     inBufferSize: 0,
                     outBufferSize: 0,
                     pipeSecurity);
+
+                string eventPipeName = DataGuardPipeProtocol.GetEventPipeName(pipeName);
+                eventServerStream = NamedPipeServerStreamAcl.Create(
+                    eventPipeName,
+                    PipeDirection.InOut,
+                    maxNumberOfServerInstances: 1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+                    inBufferSize: 0,
+                    outBufferSize: 0,
+                    pipeSecurity);
+
+                blockedEventChannel = Channel.CreateBounded<DataGuardBlockedEvent>(new BoundedChannelOptions(64)
+                {
+                    FullMode = BoundedChannelFullMode.DropOldest,
+                    SingleReader = true,
+                    SingleWriter = false
+                });
+
+                _ = RunEventPushServerAsync(eventServerStream, blockedEventChannel.Reader, parentPid, shutdownCts.Token);
 
                 using (CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownCts.Token))
                 {
@@ -318,6 +341,14 @@ namespace IslandOS.UI
                             if (engine == null)
                             {
                                 engine = new DataGuardWfpEngine();
+                                ChannelWriter<DataGuardBlockedEvent> eventWriter = blockedEventChannel.Writer;
+                                engine.BlockedEventRecorded += evt =>
+                                {
+                                    if (evt != null)
+                                    {
+                                        eventWriter.TryWrite(evt);
+                                    }
+                                };
                             }
 
                             (int ruleCount, List<string> skippedPaths) =
@@ -379,9 +410,64 @@ namespace IslandOS.UI
             finally
             {
                 Volatile.Write(ref isDisposingCts, true);
+                blockedEventChannel?.Writer.TryComplete();
                 engine?.Dispose();
+                eventServerStream?.Dispose();
                 serverStream?.Dispose();
                 parentProcess?.Dispose();
+            }
+        }
+
+        private static async Task RunEventPushServerAsync(
+            NamedPipeServerStream eventServerStream,
+            ChannelReader<DataGuardBlockedEvent> reader,
+            int parentPid,
+            CancellationToken ct)
+        {
+            try
+            {
+                using (CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    connectCts.CancelAfter(ConnectTimeout);
+                    await eventServerStream.WaitForConnectionAsync(connectCts.Token).ConfigureAwait(false);
+                }
+
+                if (!GetNamedPipeClientProcessId(eventServerStream.SafePipeHandle, out uint clientPid) ||
+                    clientPid != unchecked((uint)parentPid))
+                {
+                    try { eventServerStream.Disconnect(); } catch { }
+                    return;
+                }
+
+                await foreach (DataGuardBlockedEvent evt in reader.ReadAllAsync(ct).ConfigureAwait(false))
+                {
+                    if (!eventServerStream.IsConnected || ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    var pushFrame = new DataGuardResponse
+                    {
+                        Ok = true,
+                        IsActive = true,
+                        BlockedEvents = new List<DataGuardBlockedEvent>(1) { evt }
+                    };
+
+                    await DataGuardPipeProtocol
+                        .WriteMessageAsync(eventServerStream, pushFrame, ct)
+                        .ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (
+                ex is EndOfStreamException ||
+                ex is IOException ||
+                ex is OperationCanceledException ||
+                ex is ObjectDisposedException ||
+                ex is InvalidDataException)
+            {
+            }
+            catch
+            {
             }
         }
 

@@ -84,6 +84,33 @@ namespace IslandOS.UI
             }
         }
 
+        internal static void RaiseSafely(
+            string eventName,
+            Action handler,
+            Action<string, Exception> logger = null)
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            foreach (Delegate subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((Action)subscriber)();
+                }
+                catch (OperationCanceledException)
+                {
+                    // Normal cancellation.
+                }
+                catch (Exception ex)
+                {
+                    LogException($"{eventName} subscriber failed", ex, logger);
+                }
+            }
+        }
+
         internal static void RaiseSafely<T>(
             string eventName,
             Action<T> handler,

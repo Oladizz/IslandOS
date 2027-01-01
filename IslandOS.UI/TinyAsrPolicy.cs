@@ -11,6 +11,10 @@ namespace IslandOS.UI
         public const int EditPasswordStyleFlag = 0x0020; // ES_PASSWORD
         public const int ClassNameStackBufferLength = 128;
 
+        // UI Automation ControlType IDs (from UIAutomationClient.h)
+        public const int UiaControlTypeEdit = 50004;
+        public const int UiaControlTypeDocument = 50030;
+
         /// <summary>
         /// TinyAsrService uses Lazy&lt;HttpClient&gt; and does not force native model loads during construction.
         /// </summary>
@@ -64,6 +68,47 @@ namespace IslandOS.UI
             }
 
             return hasCaret;
+        }
+
+        /// <summary>
+        /// Classifies whether a UI Automation focused element represents an editable,
+        /// non-password text input across Chromium, Electron, WinUI 3, and Win32 applications.
+        /// Inspects ControlType.Edit, ControlType.Document, TextPattern, and ValuePattern (IsReadOnly == false).
+        /// </summary>
+        public static bool IsEditableUiaControl(
+            int controlTypeId,
+            bool isPassword,
+            bool isEnabled,
+            bool hasTextPattern,
+            bool hasValuePattern,
+            bool isValueReadOnly)
+        {
+            if (!isEnabled || isPassword)
+            {
+                return false;
+            }
+
+            if (hasValuePattern && isValueReadOnly)
+            {
+                return false;
+            }
+
+            if (controlTypeId == UiaControlTypeEdit)
+            {
+                return true;
+            }
+
+            if (controlTypeId == UiaControlTypeDocument)
+            {
+                return hasTextPattern || hasValuePattern;
+            }
+
+            if (hasValuePattern)
+            {
+                return true;
+            }
+
+            return false;
         }
     }
 }

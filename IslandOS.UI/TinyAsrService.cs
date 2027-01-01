@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -655,14 +657,45 @@ namespace IslandOS.UI
         }
 
         /// <summary>
-        /// Lightweight check whether an external window currently has a non-password editable text caret focused.
-        /// Used for Smart Pill Mic Prompt and Auto-Listen on Text Focus modes.
+        /// Inspects whether an external window currently has a non-password editable text input focused.
+        /// Prefers UI Automation (ControlType.Edit, ControlType.Document, TextPattern, ValuePattern with IsReadOnly == false)
+        /// for Chromium, Electron, and WinUI 3 apps, falling back to Win32 GetGUIThreadInfo/GetClassName.
         /// </summary>
         public static (bool IsTextFieldFocused, IntPtr FocusedWindow) DetectExternalTextInputFocus(IntPtr islandHwnd)
         {
             try
             {
                 IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == islandHwnd) return (false, IntPtr.Zero);
+
+                if (OperatingSystem.IsWindows() &&
+                    ExternalTextFocusMonitor.TryInspectCurrentFocusViaUia(islandHwnd, fg, out bool uiaEditable, out IntPtr uiaHwnd))
+                {
+                    if (uiaEditable)
+                    {
+                        return (true, uiaHwnd != IntPtr.Zero ? uiaHwnd : fg);
+                    }
+
+                    // Fall through to Win32 fallback only if UIA could not resolve a valid element;
+                    // if UIA affirmatively classified a non-editable control (e.g. password/read-only/button), trust it.
+                    return (false, IntPtr.Zero);
+                }
+
+                return DetectExternalTextInputWin32Fallback(islandHwnd, fg);
+            }
+            catch
+            {
+                return (false, IntPtr.Zero);
+            }
+        }
+
+        internal static (bool IsTextFieldFocused, IntPtr FocusedWindow) DetectExternalTextInputWin32Fallback(
+            IntPtr islandHwnd,
+            IntPtr foregroundHwnd)
+        {
+            try
+            {
+                IntPtr fg = foregroundHwnd != IntPtr.Zero ? foregroundHwnd : GetForegroundWindow();
                 if (fg == IntPtr.Zero || fg == islandHwnd) return (false, IntPtr.Zero);
 
                 uint tid = GetWindowThreadProcessId(fg, out _);
@@ -866,6 +899,661 @@ namespace IslandOS.UI
                 Interlocked.Exchange(ref _lastActivityTick, 0);
             }
             try { _downloadGate.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Event-driven external text-input focus monitor backed by Windows UI Automation
+    /// (<c>IUIAutomation.AddFocusChangedEventHandler</c>) running on a dedicated MTA background thread
+    /// with strict timeouts so hung third-party applications never block the WinUI UI thread.
+    /// </summary>
+    public sealed class ExternalTextFocusMonitor : IDisposable
+    {
+        private static readonly Guid CLSID_CUIAutomation = new Guid("ff48dba4-60ef-4201-aa87-54103eef594e");
+
+        private const int UIA_ProcessIdPropertyId = 30002;
+        private const int UIA_ControlTypePropertyId = 30003;
+        private const int UIA_IsEnabledPropertyId = 30010;
+        private const int UIA_IsPasswordPropertyId = 30019;
+        private const int UIA_NativeWindowHandlePropertyId = 30020;
+        private const int UIA_IsTextPatternAvailablePropertyId = 30040;
+        private const int UIA_IsValuePatternAvailablePropertyId = 30043;
+        private const int UIA_ValueIsReadOnlyPropertyId = 30046;
+        private const int InspectionTimeoutMs = 250;
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetForegroundWindow();
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UiaPoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [ComImport]
+        [Guid("c270f6b5-5c69-4290-9745-7a7c97169468")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomationFocusChangedEventHandler
+        {
+            [PreserveSig]
+            int HandleFocusChangedEvent(IUIAutomationElement sender);
+        }
+
+        [ComImport]
+        [Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomationCacheRequest
+        {
+            [PreserveSig] int AddProperty(int propertyId);
+            [PreserveSig] int AddPattern(int patternId);
+            [PreserveSig] int Clone(out IUIAutomationCacheRequest clonedRequest);
+            [PreserveSig] int get_TreeScope(out int scope);
+            [PreserveSig] int put_TreeScope(int scope);
+            [PreserveSig] int get_TreeFilter(out IntPtr filter);
+            [PreserveSig] int put_TreeFilter(IntPtr filter);
+            [PreserveSig] int get_AutomationElementMode(out int mode);
+            [PreserveSig] int put_AutomationElementMode(int mode);
+        }
+
+        [ComImport]
+        [Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomationElement
+        {
+            [PreserveSig] int SetFocus();
+            [PreserveSig] int GetRuntimeId(out IntPtr runtimeId);
+            [PreserveSig] int FindFirst(int scope, IntPtr condition, out IUIAutomationElement found);
+            [PreserveSig] int FindAll(int scope, IntPtr condition, out IntPtr found);
+            [PreserveSig] int FindFirstBuildCache(int scope, IntPtr condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement found);
+            [PreserveSig] int FindAllBuildCache(int scope, IntPtr condition, IUIAutomationCacheRequest cacheRequest, out IntPtr found);
+            [PreserveSig] int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement updatedElement);
+            [PreserveSig] int GetCurrentPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+            [PreserveSig] int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+            [PreserveSig] int GetCachedPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+            [PreserveSig] int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+        }
+
+        [ComImport]
+        [Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomation
+        {
+            [PreserveSig] int CompareElements(IUIAutomationElement el1, IUIAutomationElement el2, out int areSame);
+            [PreserveSig] int CompareRuntimeIds(IntPtr runtimeId1, IntPtr runtimeId2, out int areSame);
+            [PreserveSig] int GetRootElement(out IUIAutomationElement root);
+            [PreserveSig] int ElementFromHandle(IntPtr hwnd, out IUIAutomationElement element);
+            [PreserveSig] int ElementFromPoint(UiaPoint pt, out IUIAutomationElement element);
+            [PreserveSig] int GetFocusedElement(out IUIAutomationElement element);
+            [PreserveSig] int GetRootElementBuildCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement root);
+            [PreserveSig] int ElementFromHandleBuildCache(IntPtr hwnd, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+            [PreserveSig] int ElementFromPointBuildCache(UiaPoint pt, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+            [PreserveSig] int GetFocusedElementBuildCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+            [PreserveSig] int CreateTreeWalker(IntPtr pCondition, out IntPtr walker);
+            [PreserveSig] int get_ControlViewWalker(out IntPtr walker);
+            [PreserveSig] int get_ContentViewWalker(out IntPtr walker);
+            [PreserveSig] int get_RawViewWalker(out IntPtr walker);
+            [PreserveSig] int get_RawViewCondition(out IntPtr condition);
+            [PreserveSig] int get_ControlViewCondition(out IntPtr condition);
+            [PreserveSig] int get_ContentViewCondition(out IntPtr condition);
+            [PreserveSig] int CreateCacheRequest(out IUIAutomationCacheRequest cacheRequest);
+            [PreserveSig] int CreateTrueCondition(out IntPtr newCondition);
+            [PreserveSig] int CreateFalseCondition(out IntPtr newCondition);
+            [PreserveSig] int CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IntPtr newCondition);
+            [PreserveSig] int CreatePropertyConditionEx(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, int flags, out IntPtr newCondition);
+            [PreserveSig] int CreateAndCondition(IntPtr condition1, IntPtr condition2, out IntPtr newCondition);
+            [PreserveSig] int CreateAndConditionFromArray(IntPtr conditions, out IntPtr newCondition);
+            [PreserveSig] int CreateAndConditionFromNativeArray(IntPtr conditions, int conditionCount, out IntPtr newCondition);
+            [PreserveSig] int CreateOrCondition(IntPtr condition1, IntPtr condition2, out IntPtr newCondition);
+            [PreserveSig] int CreateOrConditionFromArray(IntPtr conditions, out IntPtr newCondition);
+            [PreserveSig] int CreateOrConditionFromNativeArray(IntPtr conditions, int conditionCount, out IntPtr newCondition);
+            [PreserveSig] int CreateNotCondition(IntPtr condition, out IntPtr newCondition);
+            [PreserveSig] int AddAutomationEventHandler(int eventId, IUIAutomationElement element, int scope, IUIAutomationCacheRequest cacheRequest, IntPtr handler);
+            [PreserveSig] int RemoveAutomationEventHandler(int eventId, IUIAutomationElement element, IntPtr handler);
+            [PreserveSig] int AddPropertyChangedEventHandlerNativeArray(IUIAutomationElement element, int scope, IUIAutomationCacheRequest cacheRequest, IntPtr handler, IntPtr propertyArray, int propertyCount);
+            [PreserveSig] int AddPropertyChangedEventHandler(IUIAutomationElement element, int scope, IUIAutomationCacheRequest cacheRequest, IntPtr handler, IntPtr propertyArray);
+            [PreserveSig] int RemovePropertyChangedEventHandler(IUIAutomationElement element, IntPtr handler);
+            [PreserveSig] int AddStructureChangedEventHandler(IUIAutomationElement element, int scope, IUIAutomationCacheRequest cacheRequest, IntPtr handler);
+            [PreserveSig] int RemoveStructureChangedEventHandler(IUIAutomationElement element, IntPtr handler);
+            [PreserveSig] int AddFocusChangedEventHandler(IUIAutomationCacheRequest cacheRequest, IUIAutomationFocusChangedEventHandler handler);
+            [PreserveSig] int RemoveFocusChangedEventHandler(IUIAutomationFocusChangedEventHandler handler);
+            [PreserveSig] int RemoveAllEventHandlers();
+        }
+
+        [ComVisible(true)]
+        private sealed class FocusChangedHandlerSink : IUIAutomationFocusChangedEventHandler
+        {
+            private readonly ExternalTextFocusMonitor _owner;
+
+            public FocusChangedHandlerSink(ExternalTextFocusMonitor owner)
+            {
+                _owner = owner;
+            }
+
+            public int HandleFocusChangedEvent(IUIAutomationElement sender)
+            {
+                try
+                {
+                    _owner.HandleFocusEventOffThread(sender);
+                }
+                catch
+                {
+                    // Never allow managed exceptions to escape back into native UIA COM callbacks.
+                }
+                return 0;
+            }
+        }
+
+        private readonly object _sync = new object();
+        private readonly MonitorLifecycleState _lifecycle = new MonitorLifecycleState();
+        private readonly int _ownProcessId = Environment.ProcessId;
+
+        private BlockingCollection<Action> _queue;
+        private Thread _workerThread;
+        private IUIAutomation _automation;
+        private IUIAutomationCacheRequest _cacheRequest;
+        private FocusChangedHandlerSink _handlerSink;
+        private IntPtr _islandHwnd;
+        private bool _lastFocused;
+        private IntPtr _lastFocusedHwnd;
+        private int _disposed;
+
+        /// <summary>
+        /// Raised on a background thread whenever external editable text-input focus changes.
+        /// </summary>
+        public event Action<bool, IntPtr> FocusChanged;
+
+        public bool IsRunning => _lifecycle.IsRunning;
+
+        public void Start(IntPtr islandHwnd)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            lock (_sync)
+            {
+                _islandHwnd = islandHwnd;
+                if (!_lifecycle.TryStart())
+                {
+                    return;
+                }
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    return;
+                }
+
+                EnsureWorkerStartedLocked();
+                TryEnqueueLocked(StartOnMtaWorker);
+            }
+        }
+
+        public void Stop()
+        {
+            lock (_sync)
+            {
+                if (!_lifecycle.TryStop())
+                {
+                    return;
+                }
+
+                _lastFocused = false;
+                _lastFocusedHwnd = IntPtr.Zero;
+
+                if (OperatingSystem.IsWindows() && _queue != null)
+                {
+                    TryEnqueueLocked(StopOnMtaWorker);
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            BlockingCollection<Action> queueToComplete;
+            Thread threadToJoin;
+
+            lock (_sync)
+            {
+                _lifecycle.TryStop();
+                _lastFocused = false;
+                _lastFocusedHwnd = IntPtr.Zero;
+
+                if (OperatingSystem.IsWindows() && _queue != null)
+                {
+                    TryEnqueueLocked(StopOnMtaWorker);
+                }
+
+                queueToComplete = _queue;
+                _queue = null;
+                threadToJoin = _workerThread;
+                _workerThread = null;
+            }
+
+            try { queueToComplete?.CompleteAdding(); } catch { }
+            try { threadToJoin?.Join(500); } catch { }
+            try { queueToComplete?.Dispose(); } catch { }
+        }
+
+        private void EnsureWorkerStartedLocked()
+        {
+            if (_workerThread != null && _workerThread.IsAlive && _queue != null)
+            {
+                return;
+            }
+
+            var queue = new BlockingCollection<Action>(boundedCapacity: 64);
+            _queue = queue;
+            _workerThread = new Thread(() => RunMtaWorkerLoop(queue))
+            {
+                IsBackground = true,
+                Name = "IslandOS.UiaTextFocusMtaWorker"
+            };
+            if (OperatingSystem.IsWindows())
+            {
+                _workerThread.SetApartmentState(ApartmentState.MTA);
+            }
+            _workerThread.Start();
+        }
+
+        private void TryEnqueueLocked(Action work)
+        {
+            try
+            {
+                _queue?.TryAdd(work);
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private void RunMtaWorkerLoop(BlockingCollection<Action> queue)
+        {
+            try
+            {
+                foreach (Action work in queue.GetConsumingEnumerable())
+                {
+                    try
+                    {
+                        work();
+                    }
+                    catch
+                    {
+                        // Keep MTA worker alive across transient COM failures.
+                    }
+                }
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+            finally
+            {
+                StopOnMtaWorker();
+            }
+        }
+
+        [UnconditionalSuppressMessage(
+            "Trimming",
+            "IL2072",
+            Justification = "UI Automation CUIAutomation is activated from its Windows COM CLSID with BuiltInComInteropSupport=true; all managed COM interfaces and callback sinks are preserved via DynamicDependency.")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomation))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomationElement))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomationCacheRequest))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomationFocusChangedEventHandler))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(FocusChangedHandlerSink))]
+        private static IUIAutomation CreateAutomationInstance()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            try
+            {
+                Type uiaType = Type.GetTypeFromCLSID(CLSID_CUIAutomation);
+                if (uiaType == null) return null;
+                return Activator.CreateInstance(uiaType) as IUIAutomation;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static IUIAutomationCacheRequest CreateFocusCacheRequest(IUIAutomation automation)
+        {
+            if (automation == null) return null;
+            if (automation.CreateCacheRequest(out IUIAutomationCacheRequest req) != 0 || req == null)
+            {
+                return null;
+            }
+
+            req.AddProperty(UIA_ProcessIdPropertyId);
+            req.AddProperty(UIA_ControlTypePropertyId);
+            req.AddProperty(UIA_IsEnabledPropertyId);
+            req.AddProperty(UIA_IsPasswordPropertyId);
+            req.AddProperty(UIA_NativeWindowHandlePropertyId);
+            req.AddProperty(UIA_IsTextPatternAvailablePropertyId);
+            req.AddProperty(UIA_IsValuePatternAvailablePropertyId);
+            req.AddProperty(UIA_ValueIsReadOnlyPropertyId);
+            return req;
+        }
+
+        private void StartOnMtaWorker()
+        {
+            if (!OperatingSystem.IsWindows() || !_lifecycle.IsRunning || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_automation == null)
+                {
+                    _automation = CreateAutomationInstance();
+                    if (_automation == null)
+                    {
+                        return;
+                    }
+                }
+
+                _cacheRequest ??= CreateFocusCacheRequest(_automation);
+                if (_handlerSink == null)
+                {
+                    _handlerSink = new FocusChangedHandlerSink(this);
+                    int hr = _automation.AddFocusChangedEventHandler(_cacheRequest, _handlerSink);
+                    if (hr != 0)
+                    {
+                        _handlerSink = null;
+                        return;
+                    }
+                }
+
+                // Perform one initial bounded snapshot of the currently focused element on startup.
+                InspectCurrentFocusWithTimeout();
+            }
+            catch
+            {
+                StopOnMtaWorker();
+            }
+        }
+
+        private void StopOnMtaWorker()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            if (_automation != null && _handlerSink != null)
+            {
+                try { _automation.RemoveFocusChangedEventHandler(_handlerSink); } catch { }
+            }
+            _handlerSink = null;
+
+            SafeReleaseCom(_cacheRequest);
+            _cacheRequest = null;
+
+            SafeReleaseCom(_automation);
+            _automation = null;
+        }
+
+        private void HandleFocusEventOffThread(IUIAutomationElement sender)
+        {
+            if (!_lifecycle.IsRunning || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            IntPtr islandHwnd;
+            lock (_sync)
+            {
+                islandHwnd = _islandHwnd;
+            }
+
+            // Evaluate with a strict timeout so a hung third-party provider cannot stall the monitor.
+            var inspectTask = Task.Run(() => EvaluateElementFocus(sender, islandHwnd, _ownProcessId));
+            if (!inspectTask.Wait(InspectionTimeoutMs))
+            {
+                return;
+            }
+
+            var (isFocused, focusHwnd) = inspectTask.Result;
+            PublishFocusStateIfChanged(isFocused, focusHwnd);
+        }
+
+        private void InspectCurrentFocusWithTimeout()
+        {
+            if (_automation == null || !_lifecycle.IsRunning) return;
+
+            IntPtr islandHwnd;
+            lock (_sync)
+            {
+                islandHwnd = _islandHwnd;
+            }
+
+            var inspectTask = Task.Run(() =>
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == islandHwnd)
+                {
+                    return (false, IntPtr.Zero);
+                }
+
+                if (_automation != null &&
+                    _cacheRequest != null &&
+                    _automation.GetFocusedElementBuildCache(_cacheRequest, out IUIAutomationElement focused) == 0 &&
+                    focused != null)
+                {
+                    try
+                    {
+                        return EvaluateElementFocus(focused, islandHwnd, _ownProcessId);
+                    }
+                    finally
+                    {
+                        SafeReleaseCom(focused);
+                    }
+                }
+
+                return TinyAsrService.DetectExternalTextInputWin32Fallback(islandHwnd, fg);
+            });
+
+            if (inspectTask.Wait(InspectionTimeoutMs))
+            {
+                var (isFocused, focusHwnd) = inspectTask.Result;
+                PublishFocusStateIfChanged(isFocused, focusHwnd);
+            }
+        }
+
+        private void PublishFocusStateIfChanged(bool isFocused, IntPtr focusHwnd)
+        {
+            bool changed;
+            lock (_sync)
+            {
+                if (!_lifecycle.IsRunning || Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                changed = isFocused != _lastFocused || (isFocused && focusHwnd != _lastFocusedHwnd);
+                _lastFocused = isFocused;
+                _lastFocusedHwnd = isFocused ? focusHwnd : IntPtr.Zero;
+            }
+
+            if (changed)
+            {
+                UiExceptionGuard.RaiseSafely("ExternalTextFocusMonitor.FocusChanged", FocusChanged, isFocused, focusHwnd);
+            }
+        }
+
+        internal static bool TryInspectCurrentFocusViaUia(
+            IntPtr islandHwnd,
+            IntPtr foregroundHwnd,
+            out bool isEditable,
+            out IntPtr focusedHwnd)
+        {
+            isEditable = false;
+            focusedHwnd = IntPtr.Zero;
+
+            if (!OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
+            int ownPid = Environment.ProcessId;
+            var task = Task.Run(() =>
+            {
+                IUIAutomation automation = null;
+                IUIAutomationCacheRequest cacheReq = null;
+                IUIAutomationElement focused = null;
+                try
+                {
+                    automation = CreateAutomationInstance();
+                    if (automation == null) return (Resolved: false, Editable: false, Hwnd: IntPtr.Zero);
+
+                    cacheReq = CreateFocusCacheRequest(automation);
+                    int hr = cacheReq != null
+                        ? automation.GetFocusedElementBuildCache(cacheReq, out focused)
+                        : automation.GetFocusedElement(out focused);
+
+                    if (hr != 0 || focused == null)
+                    {
+                        return (Resolved: false, Editable: false, Hwnd: IntPtr.Zero);
+                    }
+
+                    var result = EvaluateElementFocus(focused, islandHwnd, ownPid, foregroundHwnd);
+                    return (Resolved: true, Editable: result.IsFocused, Hwnd: result.FocusedHwnd);
+                }
+                catch
+                {
+                    return (Resolved: false, Editable: false, Hwnd: IntPtr.Zero);
+                }
+                finally
+                {
+                    SafeReleaseCom(focused);
+                    SafeReleaseCom(cacheReq);
+                    SafeReleaseCom(automation);
+                }
+            });
+
+            if (!task.Wait(InspectionTimeoutMs))
+            {
+                return false;
+            }
+
+            var res = task.Result;
+            if (!res.Resolved)
+            {
+                return false;
+            }
+
+            isEditable = res.Editable;
+            focusedHwnd = res.Hwnd;
+            return true;
+        }
+
+        private static (bool IsFocused, IntPtr FocusedHwnd) EvaluateElementFocus(
+            IUIAutomationElement element,
+            IntPtr islandHwnd,
+            int ownProcessId,
+            IntPtr knownForegroundHwnd = default)
+        {
+            if (element == null)
+            {
+                return (false, IntPtr.Zero);
+            }
+
+            try
+            {
+                int pid = ReadIntProperty(element, UIA_ProcessIdPropertyId, defaultValue: 0);
+                if (pid == ownProcessId)
+                {
+                    return (false, IntPtr.Zero);
+                }
+
+                IntPtr nativeHwnd = ReadHwndProperty(element, UIA_NativeWindowHandlePropertyId);
+                IntPtr fg = knownForegroundHwnd != IntPtr.Zero ? knownForegroundHwnd : GetForegroundWindow();
+                if (nativeHwnd == islandHwnd || (nativeHwnd == IntPtr.Zero && (fg == IntPtr.Zero || fg == islandHwnd)))
+                {
+                    return (false, IntPtr.Zero);
+                }
+
+                int controlTypeId = ReadIntProperty(element, UIA_ControlTypePropertyId, defaultValue: 0);
+                bool isEnabled = ReadBoolProperty(element, UIA_IsEnabledPropertyId, defaultValue: true);
+                bool isPassword = ReadBoolProperty(element, UIA_IsPasswordPropertyId, defaultValue: false);
+                bool hasTextPattern = ReadBoolProperty(element, UIA_IsTextPatternAvailablePropertyId, defaultValue: false);
+                bool hasValuePattern = ReadBoolProperty(element, UIA_IsValuePatternAvailablePropertyId, defaultValue: false);
+                bool isValueReadOnly = hasValuePattern && ReadBoolProperty(element, UIA_ValueIsReadOnlyPropertyId, defaultValue: false);
+
+                if (TinyAsrPolicy.IsEditableUiaControl(
+                        controlTypeId,
+                        isPassword,
+                        isEnabled,
+                        hasTextPattern,
+                        hasValuePattern,
+                        isValueReadOnly))
+                {
+                    IntPtr targetHwnd = nativeHwnd != IntPtr.Zero ? nativeHwnd : fg;
+                    return (true, targetHwnd);
+                }
+
+                return (false, IntPtr.Zero);
+            }
+            catch
+            {
+                return (false, IntPtr.Zero);
+            }
+        }
+
+        private static object ReadPropertyCore(IUIAutomationElement element, int propertyId)
+        {
+            if (element.GetCachedPropertyValue(propertyId, out object cached) == 0 && cached != null)
+            {
+                return cached;
+            }
+
+            if (element.GetCurrentPropertyValue(propertyId, out object current) == 0)
+            {
+                return current;
+            }
+
+            return null;
+        }
+
+        private static int ReadIntProperty(IUIAutomationElement element, int propertyId, int defaultValue)
+        {
+            object val = ReadPropertyCore(element, propertyId);
+            return val is int i ? i : defaultValue;
+        }
+
+        private static bool ReadBoolProperty(IUIAutomationElement element, int propertyId, bool defaultValue)
+        {
+            object val = ReadPropertyCore(element, propertyId);
+            return val is bool b ? b : defaultValue;
+        }
+
+        private static IntPtr ReadHwndProperty(IUIAutomationElement element, int propertyId)
+        {
+            object val = ReadPropertyCore(element, propertyId);
+            if (val is IntPtr ptr) return ptr;
+            if (val is int i) return new IntPtr(i);
+            if (val is long l) return new IntPtr(l);
+            return IntPtr.Zero;
+        }
+
+        private static void SafeReleaseCom(object comObj)
+        {
+            if (comObj == null || !OperatingSystem.IsWindows()) return;
+            try
+            {
+                if (Marshal.IsComObject(comObj))
+                {
+                    Marshal.ReleaseComObject(comObj);
+                }
+            }
+            catch { }
         }
     }
 }
