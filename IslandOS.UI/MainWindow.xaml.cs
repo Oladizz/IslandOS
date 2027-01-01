@@ -593,6 +593,7 @@ namespace IslandOS.UI
         private int _tabPanelTransitionVersion;
         private FrameworkElement _activeVisiblePanel;
         private FrameworkElement _outgoingFadingPanel;
+        private bool _pendingExpandedResizeAfterTabFade;
         private bool _hasPositionedNavIndicator;
         private bool _effectiveFoldOverflowTabs = true;
         private bool? _lastRenderedVolumeMuted;
@@ -3349,14 +3350,21 @@ namespace IslandOS.UI
         {
             if (_outgoingFadingPanel != null && _outgoingFadingPanel.Visibility == Visibility.Visible)
             {
+                _pendingExpandedResizeAfterTabFade = true;
                 return;
             }
 
+            _pendingExpandedResizeAfterTabFade = false;
+            ApplyExpandedContentSizeChanged(e.NewSize.Height);
+        }
+
+        private void ApplyExpandedContentSizeChanged(double newHeight)
+        {
             double verticalMargin = ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom;
             if (IslandLayoutMath.ShouldApplyExpandedSizeChanged(
                     _isExpanded,
                     ExpandedContent.Visibility == Visibility.Visible,
-                    e.NewSize.Height,
+                    newHeight,
                     verticalMargin,
                     _targetHeight,
                     out double newTargetHeight))
@@ -3503,7 +3511,11 @@ namespace IslandOS.UI
                 var root = this.Content?.XamlRoot;
                 return root != null && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count > 0;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.HasOpenPopups failed", ex);
+                return false;
+            }
         }
 
         private void RecalculateTargetSize(bool immediate = false)
@@ -4879,7 +4891,6 @@ namespace IslandOS.UI
                     else
                     {
                         _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
-                        UpdateWindowSwitcherVisibility(isExpanded: true);
                         this.Activate();
                         DispatcherQueue.TryEnqueue(() =>
                         {
@@ -4902,15 +4913,11 @@ namespace IslandOS.UI
             ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
             CollapsedContent.Visibility = Visibility.Collapsed;
 
-            bool expandedWasVisible = ExpandedContent.Visibility == Visibility.Visible;
-            if (!expandedWasVisible)
-            {
-                PrepareColdStartContentVisual(
-                    ExpandedContent,
-                    ContentFadePolicy.DefaultExpandedColdStartOffsetY,
-                    IsSystemAnimationsEnabled());
-                ExpandedContent.Visibility = Visibility.Visible;
-            }
+            PrepareColdStartContentVisual(
+                ExpandedContent,
+                ContentFadePolicy.DefaultExpandedColdStartOffsetY,
+                IsSystemAnimationsEnabled());
+            ExpandedContent.Visibility = Visibility.Visible;
 
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
@@ -4937,7 +4944,6 @@ namespace IslandOS.UI
                 else
                 {
                     _focusCoordinator.PromoteInputFocus(_hwnd, activationSource);
-                    UpdateWindowSwitcherVisibility(isExpanded: true);
                     this.Activate();
                     DispatcherQueue.TryEnqueue(() =>
                     {
@@ -4949,7 +4955,7 @@ namespace IslandOS.UI
             AnimateContentFade(
                 ExpandedContent,
                 show: true,
-                wasVisible: expandedWasVisible,
+                wasVisible: false,
                 durationMs: 210,
                 delayMs: 35,
                 coldStartOffsetY: ContentFadePolicy.DefaultExpandedColdStartOffsetY,
@@ -6458,7 +6464,10 @@ namespace IslandOS.UI
                     btn.Translation = new System.Numerics.Vector3(0, 0, 0);
                 };
             }
-            catch { }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.StyleButtonWithDepthAndNoise failed", ex);
+            }
         }
 
         private Windows.UI.Color GetModuleAccentColor(string tag)
@@ -6712,6 +6721,8 @@ namespace IslandOS.UI
         private void FinalizeOutgoingTabPanelTransition()
         {
             _tabPanelTransitionVersion++;
+            bool hadPendingResize = _pendingExpandedResizeAfterTabFade;
+            _pendingExpandedResizeAfterTabFade = false;
             if (_outgoingFadingPanel != null)
             {
                 FrameworkElement outgoing = _outgoingFadingPanel;
@@ -6722,6 +6733,11 @@ namespace IslandOS.UI
                 {
                     outgoing.Visibility = Visibility.Collapsed;
                 }
+            }
+
+            if (hadPendingResize && _isExpanded)
+            {
+                RecalculateTargetSize();
             }
         }
 
@@ -6863,7 +6879,8 @@ namespace IslandOS.UI
                 int capturedVersion = transitionVersion;
                 batch.Completed += (_, _) =>
                 {
-                    try { batch.Dispose(); } catch { }
+                    try { batch.Dispose(); }
+                    catch (Exception ex) { ReportUiCompositionFailure("MainWindow.TransitionModulePanels batch.Dispose failed", ex); }
 
                     if (capturedIncoming == _activeVisiblePanel)
                     {
@@ -6880,9 +6897,24 @@ namespace IslandOS.UI
                     if (_tabPanelTransitionVersion == capturedVersion && _outgoingFadingPanel == capturedOutgoing)
                     {
                         _outgoingFadingPanel = null;
+                        bool hadPendingResize = _pendingExpandedResizeAfterTabFade;
+                        _pendingExpandedResizeAfterTabFade = false;
                         if (_isExpanded)
                         {
                             RecalculateTargetSize();
+                            if (hadPendingResize)
+                            {
+                                DispatcherQueue.TryEnqueue(() =>
+                                {
+                                    if (_isExpanded &&
+                                        ExpandedContent != null &&
+                                        ExpandedContent.Visibility == Visibility.Visible &&
+                                        (_outgoingFadingPanel == null || _outgoingFadingPanel.Visibility != Visibility.Visible))
+                                    {
+                                        ApplyExpandedContentSizeChanged(ExpandedContent.ActualHeight);
+                                    }
+                                });
+                            }
                         }
                     }
                 };

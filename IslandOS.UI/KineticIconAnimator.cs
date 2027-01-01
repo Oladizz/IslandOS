@@ -49,8 +49,9 @@ namespace IslandOS.UI
             {
                 return new UISettings();
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.TryCreateUISettings failed", ex);
                 return null;
             }
         }
@@ -61,8 +62,9 @@ namespace IslandOS.UI
             {
                 return s_uiSettings?.AnimationsEnabled ?? true;
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.IsAnimationsEnabled failed", ex);
                 return true;
             }
         }

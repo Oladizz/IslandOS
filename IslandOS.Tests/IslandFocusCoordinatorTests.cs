@@ -345,5 +345,38 @@ namespace IslandOS.Tests
 
             Assert.Equal(expectedPause, coordinator.ShouldPauseNotificationAutoHide(isHovered, isFocused));
         }
+
+        [Fact]
+        public void InteropFailures_LogExceptionsInsteadOfSwallowingSilently()
+        {
+            var logged = new List<(string Stage, Exception Ex)>();
+            var islandHwnd = new IntPtr(0x2002);
+            var externalHwnd = new IntPtr(0x1001);
+            bool throwForeground = true;
+
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => throwForeground ? throw new InvalidOperationException("fg boom") : externalHwnd,
+                isWindow: _ => throw new InvalidOperationException("isWindow boom"),
+                setForegroundWindow: _ => throw new InvalidOperationException("setFg boom"),
+                getWindowLong: (_, _) => throw new InvalidOperationException("getStyle boom"),
+                setWindowLong: (_, _, s) => s,
+                applyFrameChange: _ => true,
+                errorLogger: (stage, ex) => logged.Add((stage, ex)));
+
+            coordinator.CapturePreviousForegroundWindow(islandHwnd);
+            Assert.False(coordinator.IsIslandForeground(islandHwnd));
+            Assert.False(coordinator.TryActivateIslandWindow(islandHwnd));
+            coordinator.ApplyNonActivatingStyle(islandHwnd);
+
+            throwForeground = false;
+            coordinator.CapturePreviousForegroundWindow(islandHwnd);
+            Assert.False(coordinator.TryRestorePreviousForegroundWindow(islandHwnd, restorePreviousFocus: true));
+
+            Assert.Contains(logged, entry => entry.Stage.Contains("CapturePreviousForegroundWindow") && entry.Ex.Message == "fg boom");
+            Assert.Contains(logged, entry => entry.Stage.Contains("IsIslandForeground") && entry.Ex.Message == "fg boom");
+            Assert.Contains(logged, entry => entry.Stage.Contains("TryActivateIslandWindow") && entry.Ex.Message == "setFg boom");
+            Assert.Contains(logged, entry => entry.Stage.Contains("SetNoActivateStyle") && entry.Ex.Message == "getStyle boom");
+            Assert.Contains(logged, entry => entry.Stage.Contains("TryRestorePreviousForegroundWindow") && entry.Ex.Message == "isWindow boom");
+        }
     }
 }
