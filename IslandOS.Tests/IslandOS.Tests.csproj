@@ -17,6 +17,7 @@
     <Compile Include="..\IslandOS.UI\AsyncJsonStore.cs" Link="AsyncJsonStore.cs" />
     <Compile Include="..\IslandOS.UI\CalendarCachePolicy.cs" Link="CalendarCachePolicy.cs" />
     <Compile Include="..\IslandOS.UI\AudioCommandQueue.cs" Link="AudioCommandQueue.cs" />
+    <Compile Include="..\IslandOS.UI\BatteryCuePolicy.cs" Link="BatteryCuePolicy.cs" />
     <Compile Include="..\IslandOS.UI\CalendarMeetingHelper.cs" Link="CalendarMeetingHelper.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardCapturePolicy.cs" Link="ClipboardCapturePolicy.cs" />
     <Compile Include="..\IslandOS.UI\ClipboardSecurityHelper.cs" Link="ClipboardSecurityHelper.cs" />
@@ -43,6 +44,7 @@
     <Compile Include="..\IslandOS.UI\NetworkEnumerationCoordinators.cs" Link="NetworkEnumerationCoordinators.cs" />
     <Compile Include="..\IslandOS.UI\PersistenceModels.cs" Link="PersistenceModels.cs" />
     <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
+    <Compile Include="..\IslandOS.UI\RamAlertHysteresisPolicy.cs" Link="RamAlertHysteresisPolicy.cs" />
     <Compile Include="..\IslandOS.UI\RecordingInteractionPolicy.cs" Link="RecordingInteractionPolicy.cs" />
     <Compile Include="..\IslandOS.UI\ScreenRecorderController.cs" Link="ScreenRecorderController.cs" />
     <Compile Include="..\IslandOS.UI\ScreenshotPathHelper.cs" Link="ScreenshotPathHelper.cs" />
