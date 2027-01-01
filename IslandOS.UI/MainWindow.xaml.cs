@@ -2888,7 +2888,19 @@ namespace IslandOS.UI
                 {
                     if (!_focusCoordinator.ShouldAllowMouseActivation())
                     {
-                        return (IntPtr)MA_NOACTIVATE;
+                        if (_isExpanded && GetCursorPos(out POINT clickPt))
+                        {
+                            var textInput = FindEditableTextInputAtScreenPoint(clickPt.X, clickPt.Y);
+                            if (textInput != null)
+                            {
+                                PromoteInputFocusForTextInput(textInput);
+                            }
+                        }
+
+                        if (!_focusCoordinator.ShouldAllowMouseActivation())
+                        {
+                            return (IntPtr)MA_NOACTIVATE;
+                        }
                     }
                 }
                 else if (uMsg == WM_NCHITTEST)
@@ -2932,6 +2944,7 @@ namespace IslandOS.UI
                             }
                             else if (hotkeyAction == HotkeyAction.VoiceDictate || hotkeyAction == HotkeyAction.VoiceAssistant)
                             {
+                                _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
                                 DispatcherQueue.TryEnqueue(() => HandleVoiceHotkey((int)hotkeyAction));
                             }
                             else
@@ -4191,11 +4204,34 @@ namespace IslandOS.UI
             return null;
         }
 
+        private Control FindEditableTextInputAtScreenPoint(int screenX, int screenY)
+        {
+            if (!_isExpanded || RootLayout == null || _hwnd == IntPtr.Zero) return null;
+            try
+            {
+                double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale > 0 ? _dpiScale : GetDpiScale());
+                double dipX = (screenX - _canvasX) / scale;
+                double dipY = (screenY - _canvasY) / scale;
+                var elements = VisualTreeHelper.FindElementsInHostCoordinates(new Windows.Foundation.Point(dipX, dipY), RootLayout);
+                if (elements == null) return null;
+                foreach (var el in elements)
+                {
+                    var textInput = FindEditableTextInputAncestor(el);
+                    if (textInput != null && textInput.Visibility == Visibility.Visible && textInput.IsEnabled)
+                    {
+                        return textInput;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
         private void PromoteInputFocusForTextInput(Control textInput)
         {
             if (_hwnd == IntPtr.Zero) return;
 
-            _suppressTextInputBlurDemote = false;
+            _suppressTextInputBlurDemote = true;
             var source = _focusCoordinator.ActivationSource == IslandActivationSource.KeyboardHotkey
                 ? IslandActivationSource.KeyboardHotkey
                 : IslandActivationSource.TextInput;
@@ -4209,10 +4245,26 @@ namespace IslandOS.UI
 
             if (textInput != null)
             {
+                try { textInput.Focus(FocusState.Programmatic); } catch { }
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    try { textInput.Focus(FocusState.Programmatic); } catch { }
+                    try
+                    {
+                        if (_isExpanded && !IsEditableTextInputFocused())
+                        {
+                            textInput.Focus(FocusState.Programmatic);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        _suppressTextInputBlurDemote = false;
+                    }
                 });
+            }
+            else
+            {
+                _suppressTextInputBlurDemote = false;
             }
         }
 
@@ -17739,6 +17791,8 @@ namespace IslandOS.UI
 
         private void InitializeVoiceAndShellTimers()
         {
+            if (_tinyAsrService != null || _hardwareMonitorsDisposed) return;
+
             _tinyAsrService = new TinyAsrService
             {
                 NoiseCancellationEnabled = _voiceNoiseCancellationEnabled
@@ -18385,10 +18439,22 @@ namespace IslandOS.UI
             }
         }
 
+        private bool EnsureVoiceServiceInitialized()
+        {
+            if (_hardwareMonitorsDisposed) return false;
+            if (_tinyAsrService == null)
+            {
+                InitializeVoiceAndShellTimers();
+            }
+            return _tinyAsrService != null;
+        }
+
         private void HandleVoiceHotkey(int hotkeyId)
         {
             RunUiAction(nameof(HandleVoiceHotkey), async () =>
             {
+                if (!EnsureVoiceServiceInitialized()) return;
+
                 if (_isRecordingActive)
                 {
                     ShowNotificationBanner("VOICE PAUSED", "Recording active", "Stop screen recording to use live dictation", "\uE720", "Voice");
@@ -18437,7 +18503,7 @@ namespace IslandOS.UI
         {
             RunUiAction(nameof(VoiceDownloadModel_Click), async () =>
             {
-                if (_tinyAsrService == null) return;
+                if (!EnsureVoiceServiceInitialized()) return;
                 var result = await _tinyAsrService.EnsureModelsReadyAsync();
                 if (_tinyAsrService.IsLoaded)
                 {
@@ -18818,7 +18884,7 @@ namespace IslandOS.UI
                     }
                     else
                     {
-                        ApplyTopCommandEvaluation(CommandBarEvaluator.Evaluate(currentText));
+                        ApplyTopCommandEvaluation(CommandBarEvaluator.Evaluate(currentText, _voiceProfile));
                     }
                 };
             }
@@ -18832,7 +18898,7 @@ namespace IslandOS.UI
             _commandFeedbackTimer?.Stop();
             _isCommandFeedbackShowing = false;
             string text = VoiceAssistantCommandBox?.Text ?? "";
-            ApplyTopCommandEvaluation(CommandBarEvaluator.Evaluate(text));
+            ApplyTopCommandEvaluation(CommandBarEvaluator.Evaluate(text, _voiceProfile));
         }
 
         private async Task ExecuteTopCommandPrimaryActionAsync()
@@ -18842,7 +18908,7 @@ namespace IslandOS.UI
             string raw = VoiceAssistantCommandBox.Text ?? "";
             if (string.IsNullOrWhiteSpace(raw)) return;
 
-            var eval = CommandBarEvaluator.Evaluate(raw);
+            var eval = CommandBarEvaluator.Evaluate(raw, _voiceProfile);
             _lastCommandEvaluation = eval;
 
             if (eval.CanCopy)
@@ -18872,42 +18938,84 @@ namespace IslandOS.UI
             string reply = await ExecuteVoiceAssistantCommandAsync(raw);
             if (_isExpanded && !string.IsNullOrWhiteSpace(reply))
             {
+                ShowTopCommandReplyFeedback(reply);
+            }
+        }
+
+        private void ShowTopCommandReplyFeedback(string reply)
+        {
+            if (string.IsNullOrWhiteSpace(reply)) return;
+
+            if (reply.StartsWith("Command failed:", StringComparison.OrdinalIgnoreCase) ||
+                reply.StartsWith("Couldn't find", StringComparison.OrdinalIgnoreCase) ||
+                reply.StartsWith("Could not ", StringComparison.OrdinalIgnoreCase) ||
+                reply.StartsWith("Failed to ", StringComparison.OrdinalIgnoreCase) ||
+                reply.StartsWith("Screenshot failed:", StringComparison.OrdinalIgnoreCase) ||
+                reply.StartsWith("Blocked unsafe", StringComparison.OrdinalIgnoreCase))
+            {
+                ShowTopCommandFeedback("ERROR", reply, 0xEF, 0x44, 0x44);
+            }
+            else if (reply.StartsWith("Heard \"", StringComparison.OrdinalIgnoreCase) ||
+                     reply.StartsWith("Did you mean", StringComparison.OrdinalIgnoreCase) ||
+                     reply.StartsWith("No speech", StringComparison.OrdinalIgnoreCase))
+            {
+                ShowTopCommandFeedback("INFO", reply, 0xFB, 0xBF, 0x24);
+            }
+            else
+            {
                 ShowTopCommandFeedback("DONE", reply, 0x34, 0xD3, 0x99);
+            }
+        }
+
+        private void VoiceAssistantCommandBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Enter && VoiceAssistantCommandBox != null)
+            {
+                e.Handled = true;
+                RunUiAction(nameof(VoiceAssistantCommandBox_PreviewKeyDown), ExecuteTopCommandPrimaryActionAsync);
             }
         }
 
         private void VoiceAssistantCommandBox_KeyDown(object sender, KeyRoutedEventArgs e)
         {
-            RunUiAction(nameof(VoiceAssistantCommandBox_KeyDown), async () =>
+            if (e.Key == VirtualKey.Escape)
             {
-                if (e.Key == VirtualKey.Escape)
-                {
-                    if (VoiceAssistantCommandBox != null && !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text))
-                    {
-                        e.Handled = true;
-                        VoiceAssistantCommandBox.Text = "";
-                        HideTopCommandResultRow();
-                    }
-                    return;
-                }
-
-                if (e.Key == VirtualKey.Enter && VoiceAssistantCommandBox != null)
+                if (VoiceAssistantCommandBox != null && !string.IsNullOrEmpty(VoiceAssistantCommandBox.Text))
                 {
                     e.Handled = true;
-                    await ExecuteTopCommandPrimaryActionAsync();
+                    VoiceAssistantCommandBox.Text = "";
+                    HideTopCommandResultRow();
                 }
-            });
+                return;
+            }
+
+            if (e.Key == VirtualKey.Enter && !e.Handled && VoiceAssistantCommandBox != null)
+            {
+                e.Handled = true;
+                RunUiAction(nameof(VoiceAssistantCommandBox_KeyDown), ExecuteTopCommandPrimaryActionAsync);
+            }
         }
 
         private void TopCommandResultRow_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
             e.Handled = true;
-            RunUiAction(nameof(TopCommandResultRow_PointerPressed), ExecuteTopCommandPrimaryActionAsync);
+            _suppressTextInputBlurDemote = true;
+            RunUiAction(nameof(TopCommandResultRow_PointerPressed), async () =>
+            {
+                try
+                {
+                    await ExecuteTopCommandPrimaryActionAsync();
+                }
+                finally
+                {
+                    _suppressTextInputBlurDemote = false;
+                }
+            });
         }
 
         private async Task StartVoiceListeningAsync(bool assistantMode, bool autoStopOnSilence)
         {
-            if (_tinyAsrService == null) return;
+            if (!EnsureVoiceServiceInitialized()) return;
 
             if (_pendingVoiceStopTask != null)
             {
@@ -18927,6 +19035,11 @@ namespace IslandOS.UI
             {
                 VoicePillLiveText.Text = string.Empty;
                 VoicePillLiveText.Visibility = Visibility.Collapsed;
+            }
+
+            if (VoiceLiveMeterLabel != null)
+            {
+                VoiceLiveMeterLabel.Text = assistantMode ? "Listening for command..." : "Listening...";
             }
 
             if (VoicePillModeIcon != null)
@@ -18984,6 +19097,9 @@ namespace IslandOS.UI
         }
 
         private Task StopVoiceListeningAndFinalizeAsync()
+            => StopVoiceListeningAndFinalizeAsync(completionStatusOverride: null);
+
+        private Task StopVoiceListeningAndFinalizeAsync(string completionStatusOverride)
         {
             if (_pendingVoiceStopTask != null)
             {
@@ -19005,7 +19121,9 @@ namespace IslandOS.UI
             TouchVoiceModelActivity();
             _voicePollTimer?.Stop();
 
-            Task<string> stopTask = _tinyAsrService.StopListeningAsync();
+            Task<string> stopTask = string.IsNullOrWhiteSpace(completionStatusOverride)
+                ? _tinyAsrService.StopListeningAsync()
+                : _tinyAsrService.StopListeningAsync(completionStatusOverride);
             UpdateVoiceUi(service.GetSnapshot());
             UpdateCollapsedState();
             RecalculateTargetSize();
@@ -19016,7 +19134,8 @@ namespace IslandOS.UI
                 stopTask,
                 stopGeneration,
                 wasAssistant,
-                capturedAssistantBuffer);
+                capturedAssistantBuffer,
+                hasNativeError: !string.IsNullOrWhiteSpace(completionStatusOverride));
 
             if (!finalizeTask.IsCompleted)
             {
@@ -19031,7 +19150,8 @@ namespace IslandOS.UI
             Task<string> stopTask,
             long stopGeneration,
             bool wasAssistant,
-            string capturedAssistantBuffer)
+            string capturedAssistantBuffer,
+            bool hasNativeError = false)
         {
             try
             {
@@ -19052,14 +19172,35 @@ namespace IslandOS.UI
                     string fullCmd = $"{capturedAssistantBuffer} {tail}".Trim();
                     if (!string.IsNullOrWhiteSpace(fullCmd))
                     {
-                        _ = ExecuteVoiceAssistantCommandAsync(fullCmd);
+                        RunUiAction(nameof(ExecuteVoiceAssistantCommandAsync), async () =>
+                        {
+                            string reply = await ExecuteVoiceAssistantCommandAsync(fullCmd);
+                            if (_isExpanded && !string.IsNullOrWhiteSpace(reply) &&
+                                !string.Equals(_activeTab, "Voice", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ShowTopCommandReplyFeedback(reply);
+                            }
+                        });
+                    }
+                    else if (!hasNativeError)
+                    {
+                        const string noSpeechMsg = "No speech detected. Check your microphone and try again.";
+                        SetVoiceTranscript(noSpeechMsg);
+                        if (_isExpanded && !string.Equals(_activeTab, "Voice", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ShowTopCommandFeedback("INFO", noSpeechMsg, 0xFB, 0xBF, 0x24);
+                        }
+                        else if (!_isExpanded)
+                        {
+                            ShowNotificationBanner("LOLA", "No speech detected", "Check your microphone and try again", "\uE720", "Voice");
+                        }
                     }
                 }
                 else if (!string.IsNullOrWhiteSpace(tail))
                 {
                     if (VoiceIntentParser.HasWakePrefix(tail))
                     {
-                        _ = ExecuteVoiceAssistantCommandAsync(tail);
+                        RunUiAction(nameof(ExecuteVoiceAssistantCommandAsync), () => ExecuteVoiceAssistantCommandAsync(tail));
                     }
                     else
                     {
@@ -19095,7 +19236,7 @@ namespace IslandOS.UI
                 }
                 else if (VoiceIntentParser.HasWakePrefix(committed))
                 {
-                    _ = ExecuteVoiceAssistantCommandAsync(committed);
+                    RunUiAction(nameof(ExecuteVoiceAssistantCommandAsync), () => ExecuteVoiceAssistantCommandAsync(committed));
                 }
                 else
                 {
@@ -19105,10 +19246,11 @@ namespace IslandOS.UI
                 }
             }
 
+            string transcript = SemanticCuePolicy.ResolveVoicePillTranscript(partial, committed);
+            bool hasTranscript = !string.IsNullOrWhiteSpace(transcript);
+
             if (VoicePillLiveText != null)
             {
-                string transcript = SemanticCuePolicy.ResolveVoicePillTranscript(partial, committed);
-                bool hasTranscript = !string.IsNullOrWhiteSpace(transcript);
                 Visibility nextVisibility = hasTranscript ? Visibility.Visible : Visibility.Collapsed;
                 bool visibilityChanged = VoicePillLiveText.Visibility != nextVisibility;
                 VoicePillLiveText.Text = transcript;
@@ -19117,21 +19259,23 @@ namespace IslandOS.UI
                 {
                     RecalculateTargetSize();
                 }
-                if (VoiceLiveMeterLabel != null)
-                {
-                    VoiceLiveMeterLabel.Text = hasTranscript
-                        ? transcript
-                        : (_tinyAsrService.IsAssistantMode ? "Listening for command..." : "Listening...");
-                }
+            }
+
+            if (VoiceLiveMeterLabel != null)
+            {
+                VoiceLiveMeterLabel.Text = hasTranscript
+                    ? transcript
+                    : (_tinyAsrService.IsAssistantMode ? "Listening for command..." : "Listening...");
             }
 
             if (eouTriggered || !isActive)
             {
                 string nativeErr = !isActive && !eouTriggered ? NativeInterop.GetAsrLastError() : "";
+                string statusOverride = !string.IsNullOrWhiteSpace(nativeErr) ? $"Mic error: {nativeErr}" : null;
                 _voicePollTimer?.Stop();
                 RunUiAction(nameof(VoicePollTimer_Tick), async () =>
                 {
-                    await StopVoiceListeningAndFinalizeAsync();
+                    await StopVoiceListeningAndFinalizeAsync(statusOverride);
                     if (_hardwareMonitorsDisposed) return;
                     if (!string.IsNullOrWhiteSpace(nativeErr))
                     {
@@ -19300,6 +19444,33 @@ namespace IslandOS.UI
 
             if (!intent.IsMatched)
             {
+                if (depth == 0)
+                {
+                    var eval = CommandBarEvaluator.Evaluate(trimmed);
+                    if (eval.CanCopy)
+                    {
+                        try
+                        {
+                            var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                            dp.SetText(eval.CopyText);
+                            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                        }
+                        catch { }
+
+                        reply = $"{eval.DisplayText} (copied)";
+                        SetVoiceTranscript(reply);
+                        if (!_isExpanded) ShowNotificationBanner("LOLA", rawTrimmed, eval.DisplayText, "\uE720", "Voice");
+                        return reply;
+                    }
+                    if (eval.Kind == CommandBarResultKind.Unsupported)
+                    {
+                        reply = eval.DisplayText;
+                        SetVoiceTranscript(reply);
+                        if (!_isExpanded) ShowNotificationBanner("LOLA", rawTrimmed, eval.DisplayText, "\uE720", "Voice");
+                        return reply;
+                    }
+                }
+
                 reply = $"Heard \"{rawTrimmed}\" — try: record this, allow this, study mode, take a screenshot, or \"help\".";
                 SetVoiceTranscript(reply);
                 if (!_isExpanded) ShowNotificationBanner("LOLA", "Command not matched", rawTrimmed, "\uE720", "Voice");

@@ -972,6 +972,7 @@
                                  AutomationProperties.Name="Command and calculator bar"
                                  AutomationProperties.HelpText="Type math, unit or timezone conversions, or a command, then press Enter to copy or run"
                                  TextChanged="VoiceAssistantCommandBox_TextChanged"
+                                 PreviewKeyDown="VoiceAssistantCommandBox_PreviewKeyDown"
                                  KeyDown="VoiceAssistantCommandBox_KeyDown"/>
                         <Border x:Name="TopCommandResultRow"
                                 Visibility="Collapsed"

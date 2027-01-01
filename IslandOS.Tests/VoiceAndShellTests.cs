@@ -1178,5 +1178,42 @@ namespace IslandOS.Tests
             Assert.DoesNotContain("new PropertyMetadata(11.5,", semanticCueSource, StringComparison.Ordinal);
             Assert.DoesNotContain("CornerRadius(1.5)", semanticCueSource, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public async Task TinyAsrService_StopListeningAsync_PreservesCompletionStatusOverride()
+        {
+            var bridge = new FakeTinyAsrNativeBridge();
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_ErrStatus_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => 10_000,
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            string lastPublishedStatus = null;
+            service.StatusChanged += snap => lastPublishedStatus = snap.StatusMessage;
+
+            Assert.True((await service.StartListeningAsync(assistantMode: true, autoStopOnSilence: true)).Ok);
+
+            const string micErr = "Mic error: Microphone capture error: device invalidated";
+            await service.StopListeningAsync(micErr);
+
+            Assert.Equal(micErr, service.GetSnapshot().StatusMessage);
+            Assert.Equal(micErr, lastPublishedStatus);
+        }
+
+        [Fact]
+        public void MainWindow_WiresVoiceInitializationHotkeyCaptureAndCommandBarPreviewKeyDown()
+        {
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
+            XElement commandBox = RepoTestHelper.RequireByXName(doc, "VoiceAssistantCommandBox", "TextBox");
+            RepoTestHelper.AssertAttributeEquals(commandBox, "PreviewKeyDown", "VoiceAssistantCommandBox_PreviewKeyDown");
+
+            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.Contains("EnsureVoiceServiceInitialized()", codeBehind, StringComparison.Ordinal);
+            Assert.Contains("FindEditableTextInputAtScreenPoint(", codeBehind, StringComparison.Ordinal);
+            Assert.Contains("VoiceAssistantCommandBox_PreviewKeyDown(", codeBehind, StringComparison.Ordinal);
+            Assert.Contains("CommandBarEvaluator.Evaluate(trimmed)", codeBehind, StringComparison.Ordinal);
+        }
     }
 }

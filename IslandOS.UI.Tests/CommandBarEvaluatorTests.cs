@@ -241,5 +241,29 @@ namespace IslandOS.UI.Tests
             Assert.Contains("CommandBarEvaluator.Evaluate(", source, StringComparison.Ordinal);
             Assert.Contains("focusCommandBar: true", source, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public void Evaluate_WithVoiceProfile_ResolvesBuiltInMacrosCustomAliasesAndCorrections()
+        {
+            var profile = VoiceProfile.CreateDefault();
+            VoicePersonalizer.RecordRule(profile, "my browser", "open chrome");
+            VoicePersonalizer.RecordRule(profile, "kilo meters", "km");
+
+            var macroEval = CommandBarEvaluator.Evaluate("study mode", profile);
+            Assert.Equal(CommandBarResultKind.Command, macroEval.Kind);
+            Assert.Equal("CMD", macroEval.CategoryBadge);
+            Assert.Equal("Enter to run", macroEval.ActionHint);
+            Assert.Contains("Study Mode", macroEval.DisplayText, StringComparison.OrdinalIgnoreCase);
+
+            var aliasEval = CommandBarEvaluator.Evaluate("my browser", profile);
+            Assert.Equal(CommandBarResultKind.Command, aliasEval.Kind);
+            Assert.Equal("CMD", aliasEval.CategoryBadge);
+            Assert.True(aliasEval.CanExecute);
+            Assert.Equal(VoiceIntentKind.OpenApp, aliasEval.MatchedIntent.Kind);
+
+            var correctedEval = CommandBarEvaluator.Evaluate("10 kilo meters to miles", profile);
+            Assert.Equal(CommandBarResultKind.UnitConversion, correctedEval.Kind);
+            Assert.True(correctedEval.CanCopy);
+        }
     }
 }

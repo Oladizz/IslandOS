@@ -345,5 +345,83 @@ namespace IslandOS.Tests
 
             Assert.Equal(expectedPause, coordinator.ShouldPauseNotificationAutoHide(isHovered, isFocused));
         }
+
+        [Fact]
+        public void TryActivateIslandWindow_FallsBackToAttachThreadInputAndDetaches_WhenDirectSetForegroundFails()
+        {
+            var externalHwnd = new IntPtr(0x1001);
+            var islandHwnd = new IntPtr(0x2002);
+            IntPtr currentForeground = externalHwnd;
+            int setForegroundAttempts = 0;
+            int bringToTopCalls = 0;
+            var attachCalls = new List<(uint FgThread, uint CurThread, bool Attach)>();
+
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => currentForeground,
+                isWindow: _ => true,
+                setForegroundWindow: hwnd =>
+                {
+                    setForegroundAttempts++;
+                    // First attempt blocked by Windows foreground lock; second succeeds while attached.
+                    if (setForegroundAttempts == 1)
+                    {
+                        return false;
+                    }
+                    currentForeground = hwnd;
+                    return true;
+                },
+                getWindowLong: (_, _) => IslandFocusCoordinator.WsExNoActivate,
+                setWindowLong: (_, _, style) => style,
+                applyFrameChange: _ => true,
+                getWindowThreadId: hwnd => hwnd == externalHwnd ? 111u : 222u,
+                getCurrentThreadId: () => 222u,
+                attachThreadInput: (fgTid, curTid, attach) =>
+                {
+                    attachCalls.Add((fgTid, curTid, attach));
+                    return true;
+                },
+                bringWindowToTop: hwnd =>
+                {
+                    if (hwnd == islandHwnd) bringToTopCalls++;
+                    return true;
+                });
+
+            bool activated = coordinator.PromoteInputFocus(islandHwnd, IslandActivationSource.TextInput);
+
+            Assert.True(activated);
+            Assert.Equal(islandHwnd, currentForeground);
+            Assert.Equal(2, setForegroundAttempts);
+            Assert.Equal(1, bringToTopCalls);
+            Assert.Equal(new[] { (111u, 222u, true), (111u, 222u, false) }, attachCalls);
+        }
+
+        [Fact]
+        public void TryActivateIslandWindow_DetachesThreadInputEvenWhenRetryFails()
+        {
+            var externalHwnd = new IntPtr(0x1001);
+            var islandHwnd = new IntPtr(0x2002);
+            var attachCalls = new List<bool>();
+
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => externalHwnd,
+                isWindow: _ => true,
+                setForegroundWindow: _ => false,
+                getWindowLong: (_, _) => IslandFocusCoordinator.WsExNoActivate,
+                setWindowLong: (_, _, style) => style,
+                applyFrameChange: _ => true,
+                getWindowThreadId: _ => 500u,
+                getCurrentThreadId: () => 600u,
+                attachThreadInput: (_, _, attach) =>
+                {
+                    attachCalls.Add(attach);
+                    return true;
+                },
+                bringWindowToTop: _ => true);
+
+            bool activated = coordinator.TryActivateIslandWindow(islandHwnd);
+
+            Assert.False(activated);
+            Assert.Equal(new[] { true, false }, attachCalls);
+        }
     }
 }
