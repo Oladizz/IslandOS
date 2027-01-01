@@ -160,6 +160,26 @@ namespace IslandOS.UI
         float BottomLeftEndY);
 
     /// <summary>
+    /// Deterministic expanded-shell width tier, minimum TopNav bar width, resolved shell width,
+    /// and whether secondary tabs must fold into MoreTabsButton to avoid crowding or clipping.
+    /// </summary>
+    internal readonly record struct ExpandedTabLayoutSpec(
+        double TierWidthDip,
+        double MinTopNavWidthDip,
+        double ResolvedWidthDip,
+        bool FoldOverflowTabs);
+
+    /// <summary>
+    /// Pure transition specification for crossfading outgoing and incoming expanded module panels
+    /// over 140ms with a subtle 4px horizontal slide.
+    /// </summary>
+    internal readonly record struct TabCrossfadeSpec(
+        bool Animate,
+        int DurationMs,
+        float IncomingStartOffsetXDip,
+        float OutgoingEndOffsetXDip);
+
+    /// <summary>
     /// Pure layout, multi-monitor clamping, cross-monitor drag, DPI scaling, GPU clip geometry, and hit-test math helpers
     /// decoupled from WinUI / Win32 APIs for unit testability.
     /// </summary>
@@ -197,7 +217,25 @@ namespace IslandOS.UI
         public const double PrivacyDotBadgeWidthDip = 12;
         public const double LowBatteryBadgeWidthDip = 54;
 
-        public const double ExpandedTabLogicalWidthDip = 516;
+        public const double ExpandedCompactTabLogicalWidthDip = 392;
+        public const double ExpandedMediumTabLogicalWidthDip = 456;
+        public const double ExpandedWideTabLogicalWidthDip = 516;
+        public const double ExpandedTabLogicalWidthDip = ExpandedWideTabLogicalWidthDip;
+
+        public const double ExpandedContentHorizontalMarginDip = 28; // ExpandedContent Margin="14,12,14,14"
+        public const double TopNavTabButtonWidthDip = 30;
+        public const double TopNavTabSpacingDip = 4;
+        public const int TopNavPrimaryTabCount = 5;
+        public const int TopNavAllTabCount = 10;
+        public const double TopNavMoreButtonCollapsedWidthDip = 30;
+        public const double TopNavMoreButtonActiveMaxWidthDip = 112;
+        public const double TopNavRightControlsBaseWidthDip = 73; // 8 left margin + 30 Settings + 5 spacing + 30 Close
+        public const double TopNavDragUnlockBadgeExtraWidthDip = 69; // 64 Move badge + 5 spacing
+        public const double TopNavSafetyBufferDip = 8;
+
+        public const int TabCrossfadeDurationMs = 140;
+        public const float TabCrossfadeSlideDistanceDip = 4.0f;
+
         public const double CollapsedPillCornerRadiusDip = 21;
         public const double NotificationCornerRadiusDip = 14;
         public const double ExpandedCardCornerRadiusDip = 16;
@@ -213,7 +251,130 @@ namespace IslandOS.UI
 
         public static double GetExpandedTabLogicalWidth(string activeTab)
         {
-            return ExpandedTabLogicalWidthDip;
+            return activeTab switch
+            {
+                "Media" or "Pomodoro" or "Voice" => ExpandedCompactTabLogicalWidthDip,
+                "Clipboard" or "Tasks" or "Record" => ExpandedMediumTabLogicalWidthDip,
+                "System" or "Calendar" or "DataGuard" or "Shelf" or "Settings" => ExpandedWideTabLogicalWidthDip,
+                _ => ExpandedWideTabLogicalWidthDip
+            };
+        }
+
+        public static double ComputeTopNavMinLogicalWidth(
+            bool foldOverflowTabs,
+            bool isOverflowTabActive,
+            bool isPositionUnlocked)
+        {
+            double navStackWidth;
+            if (foldOverflowTabs)
+            {
+                double moreButtonWidth = isOverflowTabActive
+                    ? TopNavMoreButtonActiveMaxWidthDip
+                    : TopNavMoreButtonCollapsedWidthDip;
+                navStackWidth = (TopNavPrimaryTabCount * TopNavTabButtonWidthDip)
+                    + (TopNavPrimaryTabCount * TopNavTabSpacingDip)
+                    + moreButtonWidth;
+            }
+            else
+            {
+                navStackWidth = (TopNavAllTabCount * TopNavTabButtonWidthDip)
+                    + ((TopNavAllTabCount - 1) * TopNavTabSpacingDip);
+            }
+
+            double rightControlsWidth = TopNavRightControlsBaseWidthDip
+                + (isPositionUnlocked ? TopNavDragUnlockBadgeExtraWidthDip : 0);
+
+            return ExpandedContentHorizontalMarginDip
+                + navStackWidth
+                + TopNavSafetyBufferDip
+                + rightControlsWidth;
+        }
+
+        public static ExpandedTabLayoutSpec ResolveExpandedTabLayout(
+            string activeTab,
+            bool focusUiMode,
+            bool isPositionUnlocked)
+        {
+            double tierWidth = GetExpandedTabLogicalWidth(activeTab);
+            double unfoldedNavMinWidth = ComputeTopNavMinLogicalWidth(
+                foldOverflowTabs: false,
+                isOverflowTabActive: false,
+                isPositionUnlocked: isPositionUnlocked);
+
+            bool foldOverflowTabs = focusUiMode || unfoldedNavMinWidth > tierWidth;
+            bool isOverflowTabActive = foldOverflowTabs && MoreTabsStateHelper.IsOverflowTabTag(activeTab);
+            double minTopNavWidth = ComputeTopNavMinLogicalWidth(
+                foldOverflowTabs,
+                isOverflowTabActive,
+                isPositionUnlocked);
+
+            double resolvedWidth = Math.Clamp(
+                Math.Max(tierWidth, minTopNavWidth),
+                MinPillWidthDip,
+                DefaultCanvasLogicalWidth);
+
+            return new ExpandedTabLayoutSpec(
+                TierWidthDip: tierWidth,
+                MinTopNavWidthDip: minTopNavWidth,
+                ResolvedWidthDip: resolvedWidth,
+                FoldOverflowTabs: foldOverflowTabs);
+        }
+
+        public static int GetModuleTabOrderIndex(string tag)
+        {
+            return tag switch
+            {
+                "Media" => 0,
+                "System" => 1,
+                "DataGuard" => 2,
+                "Record" => 3,
+                "Voice" => 4,
+                "Calendar" => 5,
+                "Tasks" => 6,
+                "Clipboard" => 7,
+                "Shelf" => 8,
+                "Pomodoro" => 9,
+                "Settings" => 10,
+                _ => -1
+            };
+        }
+
+        public static TabCrossfadeSpec ResolveTabCrossfade(
+            string outgoingTab,
+            string incomingTab,
+            bool isExpanded,
+            bool animationsEnabled)
+        {
+            if (!isExpanded
+                || !animationsEnabled
+                || string.IsNullOrWhiteSpace(outgoingTab)
+                || string.IsNullOrWhiteSpace(incomingTab)
+                || string.Equals(outgoingTab, incomingTab, StringComparison.Ordinal))
+            {
+                return new TabCrossfadeSpec(
+                    Animate: false,
+                    DurationMs: 0,
+                    IncomingStartOffsetXDip: 0f,
+                    OutgoingEndOffsetXDip: 0f);
+            }
+
+            int outgoingIndex = GetModuleTabOrderIndex(outgoingTab);
+            int incomingIndex = GetModuleTabOrderIndex(incomingTab);
+            bool movingForward = outgoingIndex < 0 || incomingIndex < 0 || incomingIndex >= outgoingIndex;
+            float incomingStartX = movingForward ? TabCrossfadeSlideDistanceDip : -TabCrossfadeSlideDistanceDip;
+            float outgoingEndX = -incomingStartX;
+
+            return new TabCrossfadeSpec(
+                Animate: true,
+                DurationMs: TabCrossfadeDurationMs,
+                IncomingStartOffsetXDip: incomingStartX,
+                OutgoingEndOffsetXDip: outgoingEndX);
+        }
+
+        public static double ComputeFallbackNavIndicatorOffsetX(int visibleButtonIndex)
+        {
+            int safeIndex = Math.Max(0, visibleButtonIndex);
+            return safeIndex * (TopNavTabButtonWidthDip + TopNavTabSpacingDip);
         }
 
         public static double ComputeAdaptiveCornerRadius(

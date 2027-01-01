@@ -701,5 +701,155 @@ namespace IslandOS.Tests
             Assert.Equal(0f, notch.BottomLeftEndX, precision: 3);
             Assert.Equal(21f, notch.BottomLeftEndY, precision: 3);
         }
+
+        [Theory]
+        [InlineData("Media", 392)]
+        [InlineData("Pomodoro", 392)]
+        [InlineData("Voice", 392)]
+        [InlineData("Clipboard", 456)]
+        [InlineData("Tasks", 456)]
+        [InlineData("Record", 456)]
+        [InlineData("System", 516)]
+        [InlineData("Calendar", 516)]
+        [InlineData("DataGuard", 516)]
+        [InlineData("Shelf", 516)]
+        [InlineData("Settings", 516)]
+        [InlineData("UnknownModule", 516)]
+        [InlineData("", 516)]
+        [InlineData(null, 516)]
+        public void GetExpandedTabLogicalWidth_ReturnsExpectedTierForEachModule(string activeTab, double expectedWidthDip)
+        {
+            Assert.Equal(expectedWidthDip, IslandLayoutMath.GetExpandedTabLogicalWidth(activeTab));
+        }
+
+        [Theory]
+        [InlineData("Media", 392)]
+        [InlineData("Pomodoro", 392)]
+        [InlineData("Voice", 392)]
+        [InlineData("Clipboard", 456)]
+        [InlineData("Tasks", 456)]
+        [InlineData("Record", 456)]
+        [InlineData("System", 516)]
+        [InlineData("Calendar", 516)]
+        [InlineData("DataGuard", 516)]
+        [InlineData("Shelf", 516)]
+        [InlineData("Settings", 516)]
+        public void ResolveExpandedTabLayout_FocusUiOn_UsesExactModuleWidthTiers(string activeTab, double expectedWidthDip)
+        {
+            var layout = IslandLayoutMath.ResolveExpandedTabLayout(activeTab, focusUiMode: true, isPositionUnlocked: false);
+
+            Assert.True(layout.FoldOverflowTabs);
+            Assert.Equal(expectedWidthDip, layout.TierWidthDip);
+            Assert.Equal(expectedWidthDip, layout.ResolvedWidthDip);
+            Assert.True(layout.ResolvedWidthDip >= layout.MinTopNavWidthDip);
+        }
+
+        [Theory]
+        [InlineData("Media", 392, true)]
+        [InlineData("Pomodoro", 392, true)]
+        [InlineData("Voice", 392, true)]
+        [InlineData("Clipboard", 456, false)]
+        [InlineData("Tasks", 456, false)]
+        [InlineData("Record", 456, false)]
+        [InlineData("System", 516, false)]
+        [InlineData("Calendar", 516, false)]
+        [InlineData("DataGuard", 516, false)]
+        [InlineData("Shelf", 516, false)]
+        [InlineData("Settings", 516, false)]
+        public void ResolveExpandedTabLayout_FocusUiOff_AutoFoldsCompactModulesAndKeepsWideTiersUnfolded(
+            string activeTab,
+            double expectedWidthDip,
+            bool expectedFoldOverflowTabs)
+        {
+            var layout = IslandLayoutMath.ResolveExpandedTabLayout(activeTab, focusUiMode: false, isPositionUnlocked: false);
+
+            Assert.Equal(expectedFoldOverflowTabs, layout.FoldOverflowTabs);
+            Assert.Equal(expectedWidthDip, layout.ResolvedWidthDip);
+            Assert.True(layout.ResolvedWidthDip >= layout.MinTopNavWidthDip);
+        }
+
+        [Fact]
+        public void ResolveExpandedTabLayout_ClampsToMinTopNavWidthWhenPositionUnlockedAndOverflowActive()
+        {
+            // When position is unlocked (Move badge visible) and Pomodoro is active inside MoreTabsButton,
+            // the 392 DIP compact tier clamps up to fit the visible TopNav bar without clipping.
+            var layout = IslandLayoutMath.ResolveExpandedTabLayout("Pomodoro", focusUiMode: true, isPositionUnlocked: true);
+
+            Assert.True(layout.FoldOverflowTabs);
+            Assert.Equal(392, layout.TierWidthDip);
+            Assert.True(layout.MinTopNavWidthDip > 392);
+            Assert.Equal(layout.MinTopNavWidthDip, layout.ResolvedWidthDip);
+            Assert.True(layout.ResolvedWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
+        }
+
+        [Fact]
+        public void ResolveTabCrossfade_Uses140msAnd4pxDirectionalSlide()
+        {
+            var forward = IslandLayoutMath.ResolveTabCrossfade("Media", "System", isExpanded: true, animationsEnabled: true);
+            Assert.True(forward.Animate);
+            Assert.Equal(140, forward.DurationMs);
+            Assert.Equal(4.0f, forward.IncomingStartOffsetXDip);
+            Assert.Equal(-4.0f, forward.OutgoingEndOffsetXDip);
+
+            var backward = IslandLayoutMath.ResolveTabCrossfade("Settings", "Media", isExpanded: true, animationsEnabled: true);
+            Assert.True(backward.Animate);
+            Assert.Equal(140, backward.DurationMs);
+            Assert.Equal(-4.0f, backward.IncomingStartOffsetXDip);
+            Assert.Equal(4.0f, backward.OutgoingEndOffsetXDip);
+
+            // Collapsed, same-tab, or reduced-motion switches skip crossfade animation.
+            Assert.False(IslandLayoutMath.ResolveTabCrossfade("Media", "System", isExpanded: false, animationsEnabled: true).Animate);
+            Assert.False(IslandLayoutMath.ResolveTabCrossfade("Media", "Media", isExpanded: true, animationsEnabled: true).Animate);
+            Assert.False(IslandLayoutMath.ResolveTabCrossfade("Media", "System", isExpanded: true, animationsEnabled: false).Animate);
+        }
+
+        [Fact]
+        public void ComputeFallbackNavIndicatorOffsetX_ComputesDeterministicTabSlots()
+        {
+            Assert.Equal(0, IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(0));
+            Assert.Equal(34, IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(1));
+            Assert.Equal(170, IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(5));
+            Assert.Equal(0, IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(-2));
+        }
+
+        [Fact]
+        public void MainWindowXamlAndCodeBehind_HostSlidingNavIndicatorAndCompactTextTrimming()
+        {
+            string repoRoot = FindRepoRoot();
+            XDocument doc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+            XElement navHost = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "NavHost");
+            var hostChildren = navHost.Elements().Select(e => e.Attribute(x + "Name")?.Value).ToList();
+            int indicatorIdx = hostChildren.IndexOf("NavSelectionIndicator");
+            int navStackIdx = hostChildren.IndexOf("NavStack");
+            Assert.True(indicatorIdx >= 0 && navStackIdx > indicatorIdx, "NavSelectionIndicator must sit behind NavStack inside NavHost.");
+
+            // Compact module TextBlocks trim gracefully with CharacterEllipsis at 392 DIPs.
+            foreach (string textBlockName in new[]
+            {
+                "MediaTitleText",
+                "MediaArtistText",
+                "MediaSourceStatusText",
+                "PreferredMusicAppText",
+                "TimerStatus",
+                "TimerEtaText",
+                "VoiceStatusText",
+                "VoiceLiveMeterLabel",
+                "VoicePersonalizeMetaText"
+            })
+            {
+                XElement tb = doc.Descendants().FirstOrDefault(e => e.Attribute(x + "Name")?.Value == textBlockName);
+                Assert.NotNull(tb);
+                Assert.Equal("CharacterEllipsis", tb.Attribute("TextTrimming")?.Value);
+            }
+
+            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.Contains("EnsureTabPanelRealized(tag);", codeBehind);
+            Assert.Contains("IslandLayoutMath.ResolveExpandedTabLayout(", codeBehind);
+            Assert.Contains("TransitionModulePanels(previousTab, tag);", codeBehind);
+            Assert.Contains("UpdateNavSelectionIndicator(", codeBehind);
+            Assert.DoesNotContain("tab.Padding = new Thickness(10, 0, 10, 0);", codeBehind);
+        }
     }
 }

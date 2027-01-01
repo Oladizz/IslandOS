@@ -723,14 +723,26 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Left Module Tabs (4-token category colors, crisp 30px square/rectangular geometry) -->
-                        <StackPanel x:Name="NavStack" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Spacing="4">
-                            <RadioButton x:Name="SpotifyTab" GroupName="ModuleTabs" IsChecked="True" Style="{StaticResource IslandTabButtonStyle}" Background="#1E3127" BorderBrush="{StaticResource IslandAccentEmeraldBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10,0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" AutomationProperties.Name="Media" ToolTipService.ToolTip="Media">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE189;" FontSize="14" Foreground="#1DB954" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                    <TextBlock x:Name="SpotifyTabText" Text="Media" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Visible"/>
-                                </StackPanel>
-                            </RadioButton>
+                        <!-- Left Module Tabs (4-token category colors, crisp 30px square/rectangular geometry + shared sliding selection indicator) -->
+                        <Grid x:Name="NavHost" Grid.Column="0" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <Border x:Name="NavSelectionIndicator"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Width="30"
+                                    Height="30"
+                                    CornerRadius="6"
+                                    Background="#1E3127"
+                                    BorderBrush="{StaticResource IslandAccentEmeraldBorderBrush}"
+                                    BorderThickness="1"
+                                    IsHitTestVisible="False"
+                                    AutomationProperties.AccessibilityView="Raw"/>
+                            <StackPanel x:Name="NavStack" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Spacing="4">
+                                <RadioButton x:Name="SpotifyTab" GroupName="ModuleTabs" IsChecked="True" Style="{StaticResource IslandTabButtonStyle}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Media" AutomationProperties.Name="Media" ToolTipService.ToolTip="Media">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE189;" FontSize="14" Foreground="#1DB954" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="SpotifyTabText" Text="Media" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    </StackPanel>
+                                </RadioButton>
 
                             <RadioButton x:Name="SystemTab" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderThickness="1" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="System" AutomationProperties.Name="System" ToolTipService.ToolTip="System">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
@@ -841,7 +853,8 @@
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
-                        </StackPanel>
+                            </StackPanel>
+                        </Grid>
 
                         <!-- Right Utility Buttons (Unlocked Drag Badge, Settings & Collapse) -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,0,0">
@@ -931,7 +944,7 @@
                                     <Button x:Name="PreferredMusicAppBtn" Click="PreferredMusicApp_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Height="26" Padding="8,0" HorizontalAlignment="Right" ToolTipService.ToolTip="Switch default music app">
                                         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                             <FontIcon Glyph="&#xE8D6;" FontSize="10.5" Foreground="#1DB954" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                            <TextBlock x:Name="PreferredMusicAppText" Text="Spotify" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="PreferredMusicAppText" Text="Spotify" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
                                     <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Right">
@@ -1507,7 +1520,7 @@
                                         </Border>
 
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
+                                            <TextBlock x:Name="TimerStatus" Text="Ready" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
                                             <StackPanel x:Name="PomodoroSessionsPanel" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                                 <Border x:Name="PomoDot0" Style="{StaticResource IslandPomodoroSessionRingStyle}"/>
                                                 <Border x:Name="PomoDot1" Style="{StaticResource IslandPomodoroSessionRingStyle}"/>
@@ -1529,7 +1542,7 @@
                                             <ProgressRing x:Name="FocusProgressRing" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="100" Width="120" Height="120" Foreground="#F59E0B"/>
                                             <StackPanel Spacing="1" HorizontalAlignment="Center" VerticalAlignment="Center">
                                                 <TextBlock x:Name="TimerText" Text="25:00" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="27" FontWeight="Bold" HorizontalAlignment="Center"/>
-                                                <TextBlock x:Name="TimerEtaText" Text="25 min" Foreground="#8E95A2" FontSize="11" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="TimerEtaText" Text="25 min" Foreground="#8E95A2" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1" HorizontalAlignment="Center"/>
                                             </StackPanel>
                                         </Grid>
 
@@ -2292,7 +2305,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                                     <TextBlock Text="Lola" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
-                                    <TextBlock x:Name="VoiceStatusText" Text="34 MB offline voice model" Foreground="#8E95A2" FontSize="11.5" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="VoiceStatusText" Text="34 MB offline voice model" Foreground="#8E95A2" FontSize="11.5" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                     <ToggleButton x:Name="VoiceNoiseCancelBtn" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="VoiceNoiseCancel_Click" Height="30" Padding="9,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="{StaticResource IslandAccentSkyBorderBrush}" BorderThickness="1" ToolTipService.ToolTip="Voice noise cancellation: On" AutomationProperties.Name="Voice noise cancellation: On">
@@ -2315,7 +2328,7 @@
                                         <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar4" ScaleY="0.32" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
                                         <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePanelBar5" ScaleY="0.20" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
                                     </StackPanel>
-                                    <TextBlock x:Name="VoiceLiveMeterLabel" Text="Listening..." Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="VoiceLiveMeterLabel" Text="Listening..." Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Border>
 
@@ -2352,7 +2365,7 @@
                                 <StackPanel Spacing="7">
                                     <Grid>
                                         <TextBlock Text="Personalize" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <TextBlock x:Name="VoicePersonalizeMetaText" Text="2 macros · 0 rules" Foreground="#8E95A2" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="VoicePersonalizeMetaText" Text="2 macros · 0 rules" Foreground="#8E95A2" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                     </Grid>
                                     <Grid ColumnSpacing="5">
                                         <Grid.ColumnDefinitions>
