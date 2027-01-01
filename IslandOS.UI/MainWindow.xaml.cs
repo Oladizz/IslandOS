@@ -424,6 +424,8 @@ namespace IslandOS.UI
         private DispatcherTimer _micMeterTimer;
         private VoiceTriggerMode _voiceTriggerMode = VoiceTriggerMode.HotkeyOnly;
         private bool _isVoiceListeningActive = false;
+        private long _voiceSessionGeneration = 0;
+        private Task _pendingVoiceStopTask = null;
         private bool _voiceNoiseCancellationEnabled = true;
         private VoiceProfileStore _voiceProfileStore;
         private VoiceProfile _voiceProfile = VoiceProfile.CreateDefault();
@@ -8060,6 +8062,8 @@ namespace IslandOS.UI
                 _topLineContrastTimer?.Stop();
                 _micMeterTimer?.Stop();
                 PlaySoundFile(null, IntPtr.Zero, 0);
+                _voiceSessionGeneration++;
+                _pendingVoiceStopTask = null;
                 _tinyAsrService?.Dispose();
                 _tinyAsrService = null;
                 _isVoiceListeningActive = false;
@@ -16253,7 +16257,7 @@ namespace IslandOS.UI
                     // Ctrl+Shift+Space: Toggle Voice Typing (Dictation)
                     if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == false)
                     {
-                        StopVoiceListeningAndFinalize();
+                        await StopVoiceListeningAndFinalizeAsync();
                     }
                     else
                     {
@@ -16265,7 +16269,7 @@ namespace IslandOS.UI
                     // Ctrl+Shift+V: Toggle Siri-like Voice Assistant
                     if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == true)
                     {
-                        StopVoiceListeningAndFinalize();
+                        await StopVoiceListeningAndFinalizeAsync();
                     }
                     else
                     {
@@ -16348,7 +16352,7 @@ namespace IslandOS.UI
             {
                 if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == false)
                 {
-                    StopVoiceListeningAndFinalize();
+                    await StopVoiceListeningAndFinalizeAsync();
                     return;
                 }
                 await StartVoiceListeningAsync(assistantMode: false, autoStopOnSilence: false);
@@ -16361,7 +16365,7 @@ namespace IslandOS.UI
             {
                 if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == true)
                 {
-                    StopVoiceListeningAndFinalize();
+                    await StopVoiceListeningAndFinalizeAsync();
                     return;
                 }
                 await StartVoiceListeningAsync(assistantMode: true, autoStopOnSilence: true);
@@ -16375,7 +16379,7 @@ namespace IslandOS.UI
 
         private void VoicePillStop_Click(object sender, RoutedEventArgs e)
         {
-            StopVoiceListeningAndFinalize();
+            RunUiAction(nameof(VoicePillStop_Click), StopVoiceListeningAndFinalizeAsync);
         }
 
         private void SetVoiceCommandOpen(bool open)
@@ -16561,11 +16565,18 @@ namespace IslandOS.UI
         {
             if (_tinyAsrService == null) return;
 
-            if (_isVoiceListeningActive)
+            if (_pendingVoiceStopTask != null)
             {
-                StopVoiceListeningAndFinalize();
+                await _pendingVoiceStopTask;
+            }
+            else if (_isVoiceListeningActive)
+            {
+                await StopVoiceListeningAndFinalizeAsync();
             }
 
+            if (_hardwareMonitorsDisposed || _tinyAsrService == null) return;
+
+            long startGeneration = ++_voiceSessionGeneration;
             _assistantTranscriptBuffer = "";
 
             if (VoicePillLiveText != null)
@@ -16598,6 +16609,11 @@ namespace IslandOS.UI
             }
 
             var (ok, message) = await _tinyAsrService.StartListeningAsync(assistantMode, autoStopOnSilence);
+            if (_hardwareMonitorsDisposed || _tinyAsrService == null || startGeneration != _voiceSessionGeneration)
+            {
+                return;
+            }
+
             if (!ok)
             {
                 if (_tinyAsrService.IsLoaded)
@@ -16618,42 +16634,95 @@ namespace IslandOS.UI
             SyncVoiceAndTopLineTimers();
         }
 
-        private void StopVoiceListeningAndFinalize()
+        private Task StopVoiceListeningAndFinalizeAsync()
         {
-            if (_tinyAsrService == null || !_isVoiceListeningActive) return;
+            if (_pendingVoiceStopTask != null)
+            {
+                return _pendingVoiceStopTask;
+            }
 
-            bool wasAssistant = _tinyAsrService.IsAssistantMode;
+            if (_tinyAsrService == null || !_isVoiceListeningActive)
+            {
+                return Task.CompletedTask;
+            }
+
+            var service = _tinyAsrService;
+            long stopGeneration = _voiceSessionGeneration;
+            bool wasAssistant = service.IsAssistantMode;
+            string capturedAssistantBuffer = _assistantTranscriptBuffer;
+            _assistantTranscriptBuffer = "";
+
             _isVoiceListeningActive = false;
             TouchVoiceModelActivity();
             _voicePollTimer?.Stop();
 
-            string tail = _tinyAsrService.StopListening();
-            UpdateVoiceUi(_tinyAsrService.GetSnapshot());
+            Task<string> stopTask = _tinyAsrService.StopListeningAsync();
+            UpdateVoiceUi(service.GetSnapshot());
             UpdateCollapsedState();
             RecalculateTargetSize();
             SyncVoiceAndTopLineTimers();
 
-            if (wasAssistant)
+            Task finalizeTask = FinalizeVoiceListeningAfterStopAsync(
+                service,
+                stopTask,
+                stopGeneration,
+                wasAssistant,
+                capturedAssistantBuffer);
+
+            if (!finalizeTask.IsCompleted)
             {
-                string fullCmd = $"{_assistantTranscriptBuffer} {tail}".Trim();
-                _assistantTranscriptBuffer = "";
-                if (!string.IsNullOrWhiteSpace(fullCmd))
+                _pendingVoiceStopTask = finalizeTask;
+            }
+
+            return finalizeTask;
+        }
+
+        private async Task FinalizeVoiceListeningAfterStopAsync(
+            TinyAsrService service,
+            Task<string> stopTask,
+            long stopGeneration,
+            bool wasAssistant,
+            string capturedAssistantBuffer)
+        {
+            try
+            {
+                string tail = await stopTask;
+                if (_hardwareMonitorsDisposed || _tinyAsrService != service || stopGeneration != _voiceSessionGeneration)
                 {
-                    _ = ExecuteVoiceAssistantCommandAsync(fullCmd);
+                    return;
+                }
+
+                TouchVoiceModelActivity();
+                UpdateVoiceUi(service.GetSnapshot());
+                UpdateCollapsedState();
+                RecalculateTargetSize();
+                SyncVoiceAndTopLineTimers();
+
+                if (wasAssistant)
+                {
+                    string fullCmd = $"{capturedAssistantBuffer} {tail}".Trim();
+                    if (!string.IsNullOrWhiteSpace(fullCmd))
+                    {
+                        _ = ExecuteVoiceAssistantCommandAsync(fullCmd);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(tail))
+                {
+                    if (VoiceIntentParser.HasWakePrefix(tail))
+                    {
+                        _ = ExecuteVoiceAssistantCommandAsync(tail);
+                    }
+                    else
+                    {
+                        string correctedTail = VoicePersonalizer.ApplyCorrections(tail, _voiceProfile);
+                        TinyAsrService.TypeTextIntoFocusedWindow(correctedTail);
+                        SetVoiceTranscript($"Typed: \"{correctedTail}\"");
+                    }
                 }
             }
-            else if (!string.IsNullOrWhiteSpace(tail))
+            finally
             {
-                if (VoiceIntentParser.HasWakePrefix(tail))
-                {
-                    _ = ExecuteVoiceAssistantCommandAsync(tail);
-                }
-                else
-                {
-                    string correctedTail = VoicePersonalizer.ApplyCorrections(tail, _voiceProfile);
-                    TinyAsrService.TypeTextIntoFocusedWindow(correctedTail);
-                    SetVoiceTranscript($"Typed: \"{correctedTail}\"");
-                }
+                _pendingVoiceStopTask = null;
             }
         }
 
@@ -16701,13 +16770,18 @@ namespace IslandOS.UI
             if (eouTriggered || !isActive)
             {
                 string nativeErr = !isActive && !eouTriggered ? NativeInterop.GetAsrLastError() : "";
-                StopVoiceListeningAndFinalize();
-                if (!string.IsNullOrWhiteSpace(nativeErr))
+                _voicePollTimer?.Stop();
+                RunUiAction(nameof(VoicePollTimer_Tick), async () =>
                 {
-                    SetVoiceTranscript($"Mic error: {nativeErr}");
-                    if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
-                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720", "Voice");
-                }
+                    await StopVoiceListeningAndFinalizeAsync();
+                    if (_hardwareMonitorsDisposed) return;
+                    if (!string.IsNullOrWhiteSpace(nativeErr))
+                    {
+                        SetVoiceTranscript($"Mic error: {nativeErr}");
+                        if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
+                        ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720", "Voice");
+                    }
+                });
             }
         }
 
