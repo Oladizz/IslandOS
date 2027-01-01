@@ -670,6 +670,7 @@ namespace IslandOS.UI
 
         // Data Persistence Paths & Async Store
         private readonly AsyncJsonStore _jsonStore = new AsyncJsonStore();
+        private readonly LazyStoreHydrationCoordinator _storeHydration = new LazyStoreHydrationCoordinator();
         private string _appDataDir;
         private string _localAppDataDir;
         private string _clipboardImagesDir;
@@ -1205,18 +1206,66 @@ namespace IslandOS.UI
                     catch { }
                 });
 
+                // Keep the 6 secondary JSON stores (tasks.json, clipboard.json, shelf.json,
+                // calendar.json, media_history.json, wifi_session.json) unloaded while collapsed
+                // and idle; each store hydrates lazily on first tab open or background write.
                 await Task.WhenAll(
                     ensureDirsTask,
-                    LoadTasksAsync(),
-                    LoadClipboardHistoryAsync(),
-                    LoadShelfAsync(),
-                    LoadCalendarDataAsync(),
-                    LoadMediaHistoryAsync(),
-                    LoadWifiSessionAsync(),
                     LoadDataGuardSettingsAsync());
             }
             catch { }
         }
+
+        private Task EnqueueOnUiThreadAsync(Action action)
+        {
+            if (action == null) return Task.CompletedTask;
+            var dispatcher = DispatcherQueue;
+            if (dispatcher == null) return Task.CompletedTask;
+            if (dispatcher.HasThreadAccess)
+            {
+                try { action(); } catch { }
+                return Task.CompletedTask;
+            }
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool enqueued = dispatcher.TryEnqueue(() =>
+            {
+                try
+                {
+                    action();
+                }
+                catch { }
+                finally
+                {
+                    tcs.TrySetResult(true);
+                }
+            });
+
+            if (!enqueued)
+            {
+                tcs.TrySetResult(false);
+            }
+
+            return tcs.Task;
+        }
+
+        private Task EnsureTasksStoreHydratedAsync() =>
+            _storeHydration.EnsureHydratedAsync(SecondaryStoreKind.Tasks, LoadTasksAsync);
+
+        private Task EnsureClipboardStoreHydratedAsync() =>
+            _storeHydration.EnsureHydratedAsync(SecondaryStoreKind.Clipboard, LoadClipboardHistoryAsync);
+
+        private Task EnsureShelfStoreHydratedAsync() =>
+            _storeHydration.EnsureHydratedAsync(SecondaryStoreKind.Shelf, LoadShelfAsync);
+
+        private Task EnsureCalendarStoreHydratedAsync() =>
+            _storeHydration.EnsureHydratedAsync(SecondaryStoreKind.Calendar, LoadCalendarDataAsync);
+
+        private Task EnsureMediaHistoryStoreHydratedAsync() =>
+            _storeHydration.EnsureHydratedAsync(SecondaryStoreKind.MediaHistory, LoadMediaHistoryAsync);
+
+        private Task EnsureWifiSessionStoreHydratedAsync() =>
+            _storeHydration.EnsureHydratedAsync(SecondaryStoreKind.WifiSession, LoadWifiSessionAsync);
 
         private void InitializeCachedBrushes()
         {
@@ -5695,6 +5744,12 @@ namespace IslandOS.UI
                 ? Path.GetFileName(item.FinalFilePath)
                 : item.Title;
 
+            if (!_storeHydration.IsHydrated(SecondaryStoreKind.Shelf))
+            {
+                _ = AddDownloadedFileToShelfAfterHydrationAsync(item.FinalFilePath, displayTitle);
+                return;
+            }
+
             EnsureShelfHydrated();
             var added = _shelfController.AddFiles(new[] { item.FinalFilePath });
             if (added.Count > 0)
@@ -5729,6 +5784,57 @@ namespace IslandOS.UI
                     targetTab: "Shelf",
                     isPassive: false);
             }
+        }
+
+        private async Task AddDownloadedFileToShelfAfterHydrationAsync(string finalFilePath, string displayTitle)
+        {
+            try
+            {
+                await EnsureShelfStoreHydratedAsync();
+                await EnqueueOnUiThreadAsync(() =>
+                {
+                    if (_shutdownResourcesDisposed || string.IsNullOrWhiteSpace(finalFilePath) || !File.Exists(finalFilePath))
+                    {
+                        return;
+                    }
+
+                    EnsureShelfHydrated();
+                    var added = _shelfController.AddFiles(new[] { finalFilePath });
+                    if (added.Count > 0)
+                    {
+                        SaveShelf();
+                        UpdateShelfHeaderAndSize();
+                        _accessibilityAnnouncer?.AnnounceStatus(
+                            $"Added {displayTitle} to Shelf",
+                            UnifiedDownloadFeed.DownloadAnnouncementActivityId,
+                            actionCompleted: true);
+                        _unifiedDownloadFeed?.DismissCompletionCue();
+                        ShowNotificationBanner(
+                            "SHELF",
+                            "Added to Shelf",
+                            $"{displayTitle} — click to open Shelf",
+                            "\uE8F1",
+                            targetTab: "Shelf",
+                            isPassive: false);
+                    }
+                    else
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus(
+                            $"{displayTitle} is already on Shelf",
+                            UnifiedDownloadFeed.DownloadAnnouncementActivityId,
+                            actionCompleted: true);
+                        _unifiedDownloadFeed?.DismissCompletionCue();
+                        ShowNotificationBanner(
+                            "SHELF",
+                            "Already on Shelf",
+                            $"{displayTitle} — click to open Shelf",
+                            "\uE8F1",
+                            targetTab: "Shelf",
+                            isPassive: false);
+                    }
+                });
+            }
+            catch { }
         }
 
         private void CollapsedDownloadReveal_Click(object sender, RoutedEventArgs e)
@@ -6541,25 +6647,30 @@ namespace IslandOS.UI
                         ApplyIdleMediaFallback();
                     }
                     EnsureWaveBarAnimatorsInitialized();
+                    _ = EnsureMediaHistoryStoreHydratedAsync();
                     break;
 
                 case "Calendar":
                     if (CalendarListView != null) CalendarListView.ItemsSource = _calendarList;
+                    _ = EnsureCalendarStoreHydratedAsync();
                     break;
 
                 case "Tasks":
                     if (TasksListView != null) TasksListView.ItemsSource = _tasksList;
                     RefreshTasksEmptyState(announce: false);
+                    _ = EnsureTasksStoreHydratedAsync();
                     break;
 
                 case "Clipboard":
                     if (ClipboardListView != null) ClipboardListView.ItemsSource = _filteredClipboardHistory;
                     RefreshClipboardFilter(announce: false);
+                    _ = EnsureClipboardStoreHydratedAsync();
                     break;
 
                 case "Shelf":
                     if (ShelfItemsRepeater != null) ShelfItemsRepeater.ItemsSource = _shelfController.Items;
                     UpdateShelfHeaderAndSize(recalculateSize: false, announce: false);
+                    _ = EnsureShelfStoreHydratedAsync();
                     break;
 
                 case "Pomodoro":
@@ -6581,6 +6692,7 @@ namespace IslandOS.UI
                     UpdateDataGuardMeteredBannerUI();
                     UpdateDataGuardBlockedSectionVisibility();
                     SetDataGuardSubView(_isDataGuardWifiView);
+                    _ = EnsureWifiSessionStoreHydratedAsync();
                     break;
 
                 case "Record":
@@ -7826,7 +7938,10 @@ namespace IslandOS.UI
             PersistedSettings doc = null;
             try
             {
-                doc = await _jsonStore.ReadAsync(_settingsDataPath, IslandOSJsonContext.Default.PersistedSettings);
+                if (!StartupSettingsCache.TryConsumeCached(_settingsDataPath, out doc))
+                {
+                    doc = await _jsonStore.ReadAsync(_settingsDataPath, IslandOSJsonContext.Default.PersistedSettings);
+                }
             }
             catch { }
 
@@ -10282,7 +10397,7 @@ namespace IslandOS.UI
             }
             catch { }
 
-            DispatcherQueue.TryEnqueue(() =>
+            await EnqueueOnUiThreadAsync(() =>
             {
                 if (filtered != null)
                 {
@@ -10337,6 +10452,27 @@ namespace IslandOS.UI
         }
 
         private void RecordMediaHistory(string title, string artist, string appName, string thumbnailPath)
+        {
+            if (!_storeHydration.IsHydrated(SecondaryStoreKind.MediaHistory))
+            {
+                _ = RecordMediaHistoryAfterHydrationAsync(title, artist, appName, thumbnailPath);
+                return;
+            }
+
+            RecordMediaHistoryCore(title, artist, appName, thumbnailPath);
+        }
+
+        private async Task RecordMediaHistoryAfterHydrationAsync(string title, string artist, string appName, string thumbnailPath)
+        {
+            try
+            {
+                await EnsureMediaHistoryStoreHydratedAsync();
+                await EnqueueOnUiThreadAsync(() => RecordMediaHistoryCore(title, artist, appName, thumbnailPath));
+            }
+            catch { }
+        }
+
+        private void RecordMediaHistoryCore(string title, string artist, string appName, string thumbnailPath)
         {
             try
             {
@@ -11508,7 +11644,7 @@ namespace IslandOS.UI
             }
             catch { }
 
-            DispatcherQueue.TryEnqueue(() =>
+            await EnqueueOnUiThreadAsync(() =>
             {
                 if (items != null)
                 {
@@ -11741,7 +11877,7 @@ namespace IslandOS.UI
             }
             catch { }
 
-            DispatcherQueue.TryEnqueue(() =>
+            await EnqueueOnUiThreadAsync(() =>
             {
                 if (validItems != null)
                 {
@@ -11789,6 +11925,11 @@ namespace IslandOS.UI
                 }
 
                 RefreshClipboardFilter(announce: false);
+                if (_isExpanded && _activeTab == "Clipboard")
+                {
+                    EnsureClipboardThumbnailsLoaded();
+                    RecalculateTargetSize();
+                }
             });
         }
 
@@ -12133,11 +12274,6 @@ namespace IslandOS.UI
             _clipboardCaptureInFlight = true;
             _clipboardCapturePending = false;
 
-            var trackedImagePaths = _allClipboardItems
-                .Where(c => c.IsImage && !string.IsNullOrWhiteSpace(c.ImagePath))
-                .Select(c => c.ImagePath)
-                .ToList();
-
             try
             {
                 uint foregroundPid = GetActiveForegroundProcessId();
@@ -12146,6 +12282,15 @@ namespace IslandOS.UI
                 var dataPackageView = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
                 if (dataPackageView == null) return;
                 if (await ShouldExcludeClipboardContentAsync(dataPackageView)) return;
+
+                // Hydrate persisted clipboard history before matching tracked images or appending
+                // and saving so background captures never overwrite existing persisted records.
+                await EnsureClipboardStoreHydratedAsync();
+
+                var trackedImagePaths = _allClipboardItems
+                    .Where(c => c.IsImage && !string.IsNullOrWhiteSpace(c.ImagePath))
+                    .Select(c => c.ImagePath)
+                    .ToList();
 
                 List<string> candidateStoragePaths = null;
                 if (dataPackageView.Contains(StandardDataFormats.StorageItems))
@@ -12803,7 +12948,7 @@ namespace IslandOS.UI
             }
             catch { }
 
-            DispatcherQueue.TryEnqueue(() =>
+            await EnqueueOnUiThreadAsync(() =>
             {
                 if (loaded != null)
                 {
@@ -13773,7 +13918,7 @@ namespace IslandOS.UI
                 return;
             }
 
-            DispatcherQueue.TryEnqueue(() =>
+            await EnqueueOnUiThreadAsync(() =>
             {
                 if (!_shelfModifiedByUser && !_shelfController.IsHydrated)
                 {
@@ -13786,6 +13931,10 @@ namespace IslandOS.UI
                     {
                         UpdateShelfHeaderAndSize(announce: false);
                         _ = PruneMissingShelfFilesAsync();
+                        if (_isExpanded && _activeTab == "Shelf")
+                        {
+                            EnsureShelfThumbnailsLoaded();
+                        }
                     }
                 }
             });
@@ -14205,6 +14354,7 @@ namespace IslandOS.UI
 
                 var items = await e.DataView.GetStorageItemsAsync();
                 var candidatePaths = items?.Select(item => item?.Path).ToList() ?? new List<string>();
+                await EnsureShelfStoreHydratedAsync();
                 var existingSnapshot = _shelfController.Files.ToList();
 
                 var classification = await Task.Run(() => ShelfDropClassifier.Classify(candidatePaths, existingSnapshot));
@@ -15666,6 +15816,12 @@ namespace IslandOS.UI
         {
             string path = _recorderController?.State.LastOutputPath;
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            if (!_storeHydration.IsHydrated(SecondaryStoreKind.Shelf))
+            {
+                _ = AddRecordingToShelfAfterHydrationAsync(path);
+                return;
+            }
+
             try
             {
                 EnsureShelfHydrated();
@@ -15676,6 +15832,27 @@ namespace IslandOS.UI
                     UpdateShelfHeaderAndSize();
                     if (RecordStatusText != null) RecordStatusText.Text = "Added recording to Shelf!";
                 }
+            }
+            catch { }
+        }
+
+        private async Task AddRecordingToShelfAfterHydrationAsync(string path)
+        {
+            try
+            {
+                await EnsureShelfStoreHydratedAsync();
+                await EnqueueOnUiThreadAsync(() =>
+                {
+                    if (_shutdownResourcesDisposed || string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+                    EnsureShelfHydrated();
+                    var added = _shelfController.AddFiles(new[] { path });
+                    if (added.Count > 0)
+                    {
+                        SaveShelf();
+                        UpdateShelfHeaderAndSize();
+                        if (RecordStatusText != null) RecordStatusText.Text = "Added recording to Shelf!";
+                    }
+                });
             }
             catch { }
         }
@@ -17069,7 +17246,7 @@ namespace IslandOS.UI
                 if (persisted?.LastSession != null)
                 {
                     _wifiSessionTracker.LoadPersistedState(persisted);
-                    DispatcherQueue?.TryEnqueue(() =>
+                    await EnqueueOnUiThreadAsync(() =>
                     {
                         if (_shutdownResourcesDisposed) return;
                         RenderWifiSessionSnapshot(_wifiSessionTracker.GetSnapshot());
@@ -17459,11 +17636,9 @@ namespace IslandOS.UI
         {
             try
             {
-                _appUpdateService = new AppUpdateService
-                {
-                    AutoUpdateEnabled = _autoUpdateEnabled,
-                    IsDataGuardActive = () => _dataGuardController?.CurrentStatus.IsEnabled == true
-                };
+                _appUpdateService = AppUpdateService.CreateDeferredInstallCheck();
+                _appUpdateService.AutoUpdateEnabled = _autoUpdateEnabled;
+                _appUpdateService.IsDataGuardActive = () => _dataGuardController?.CurrentStatus.IsEnabled == true;
                 _appUpdateService.StatusChanged += OnAppUpdateStatusChanged;
                 ApplyUpdateStatusToUI(_appUpdateService.CurrentStatus, announce: false);
                 _appUpdateService.StartBackgroundChecks();
@@ -17793,14 +17968,13 @@ namespace IslandOS.UI
         {
             if (_tinyAsrService != null || _hardwareMonitorsDisposed) return;
 
-            _tinyAsrService = new TinyAsrService
-            {
-                NoiseCancellationEnabled = _voiceNoiseCancellationEnabled
-            };
+            _tinyAsrService = TinyAsrService.CreateDeferred();
+            _tinyAsrService.NoiseCancellationEnabled = _voiceNoiseCancellationEnabled;
             _tinyAsrService.StatusChanged += snap =>
             {
                 DispatcherQueue.TryEnqueue(() => UpdateVoiceUi(snap));
             };
+            _ = _tinyAsrService.RefreshModelsDownloadedAsync();
 
             _voicePollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
             _voicePollTimer.Tick += VoicePollTimer_Tick;
@@ -19051,7 +19225,7 @@ namespace IslandOS.UI
             }
 
             _accessibilityAnnouncer?.AnnounceStatus(
-                TinyAsrService.AreModelsDownloaded()
+                (_tinyAsrService?.ModelsDownloadedCached == true)
                     ? (assistantMode ? "Listening for command" : "Voice dictation listening")
                     : "Downloading voice model");
 
@@ -19320,7 +19494,7 @@ namespace IslandOS.UI
                         _voiceTriggerMode == VoiceTriggerMode.AutoListenOnFocus &&
                         focusedHwnd != IntPtr.Zero &&
                         focusedHwnd != _lastAutoTriggeredHwnd &&
-                        TinyAsrService.AreModelsDownloaded())
+                        _tinyAsrService?.ModelsDownloadedCached == true)
                     {
                         _lastAutoTriggeredHwnd = focusedHwnd;
                         await StartVoiceListeningAsync(assistantMode: false, autoStopOnSilence: true);
@@ -19968,6 +20142,7 @@ namespace IslandOS.UI
                     }
 
                     case VoiceIntentKind.AddTask:
+                        await EnsureTasksStoreHydratedAsync();
                         _tasksList.Insert(0, new TaskItem
                         {
                             Title = intent.Target,
@@ -19980,6 +20155,7 @@ namespace IslandOS.UI
                         break;
 
                     case VoiceIntentKind.TaskControl:
+                        await EnsureTasksStoreHydratedAsync();
                         switch (intent.Target)
                         {
                             case "clear_completed":

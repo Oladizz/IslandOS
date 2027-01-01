@@ -35,12 +35,16 @@ namespace IslandOS.UI
         private const int ErrorElevationRequired = 740;
         private static readonly Lazy<HttpClient> SharedHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: true));
         private static readonly Lazy<HttpClient> DirectHttpClient = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
+        private static int _cachedInstalledCopy = -1;
         private readonly SemaphoreSlim _checkGate = new SemaphoreSlim(1, 1);
         private readonly object _lifecycleLock = new object();
         private readonly HttpClient _proxyClient;
         private readonly HttpClient _directClient;
+        private readonly Func<bool> _detectInstalledCopy;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private PendingUpdateState _pending;
+        private volatile bool _isInstalledCopy;
+        private volatile bool _installCopyResolved;
         private bool _autoUpdateEnabled = true;
         private int _activeOps;
         private bool _disposeRequested;
@@ -59,7 +63,7 @@ namespace IslandOS.UI
 
         public Version CurrentVersion { get; }
 
-        public bool IsInstalledCopy { get; }
+        public bool IsInstalledCopy => _isInstalledCopy;
 
         public bool AutoUpdateEnabled
         {
@@ -72,14 +76,41 @@ namespace IslandOS.UI
         {
         }
 
+        /// <summary>
+        /// Creates an <see cref="AppUpdateService"/> without running synchronous disk I/O
+        /// (<see cref="DetectInstalledCopy"/>) on the UI thread. If the installed-copy status
+        /// was not already cached during launch, it is resolved on a background thread when
+        /// <see cref="StartBackgroundChecks"/> or <see cref="CheckAndDownloadAsync"/> runs.
+        /// </summary>
+        public static AppUpdateService CreateDeferredInstallCheck()
+        {
+            bool? cached = TryGetCachedInstalledCopy(out bool isInstalled) ? isInstalled : (bool?)null;
+            return new AppUpdateService(GetCurrentAppVersion(), cached, DetectInstalledCopy);
+        }
+
         internal AppUpdateService(
             Version currentVersion,
             bool isInstalledCopy,
             HttpMessageHandler proxyHandler = null,
             HttpMessageHandler directHandler = null)
+            : this(currentVersion, (bool?)isInstalledCopy, null, proxyHandler, directHandler)
+        {
+        }
+
+        internal AppUpdateService(
+            Version currentVersion,
+            bool? isInstalledCopy,
+            Func<bool> detectInstalledCopy,
+            HttpMessageHandler proxyHandler = null,
+            HttpMessageHandler directHandler = null)
         {
             CurrentVersion = AppUpdatePolicy.Normalize(currentVersion ?? new Version(1, 0, 0, 0));
-            IsInstalledCopy = isInstalledCopy;
+            _detectInstalledCopy = detectInstalledCopy ?? DetectInstalledCopy;
+            if (isInstalledCopy.HasValue)
+            {
+                _isInstalledCopy = isInstalledCopy.Value;
+                _installCopyResolved = true;
+            }
             if (proxyHandler != null)
             {
                 _proxyClient = new HttpClient(proxyHandler, disposeHandler: false)
@@ -99,7 +130,7 @@ namespace IslandOS.UI
                 Stage = UpdateStage.Idle,
                 CurrentVersion = AppUpdatePolicy.FormatVersion(CurrentVersion),
                 Message = $"v{AppUpdatePolicy.FormatVersion(CurrentVersion)}",
-                IsInstalledCopy = IsInstalledCopy
+                IsInstalledCopy = _isInstalledCopy
             };
         }
 
@@ -181,17 +212,72 @@ namespace IslandOS.UI
             return new Version(1, 0, 0, 0);
         }
 
+        public static bool TryGetCachedInstalledCopy(out bool isInstalledCopy)
+        {
+            int cached = Volatile.Read(ref _cachedInstalledCopy);
+            if (cached >= 0)
+            {
+                isInstalledCopy = cached == 1;
+                return true;
+            }
+
+            isInstalledCopy = false;
+            return false;
+        }
+
+        internal static void ResetInstalledCopyCacheForTest()
+        {
+            Volatile.Write(ref _cachedInstalledCopy, -1);
+        }
+
         public static bool DetectInstalledCopy()
         {
+            if (TryGetCachedInstalledCopy(out bool cached))
+            {
+                return cached;
+            }
+
+            bool result;
             try
             {
                 string baseDir = AppContext.BaseDirectory;
-                return !string.IsNullOrWhiteSpace(baseDir) &&
-                       File.Exists(Path.Combine(baseDir, "unins000.exe"));
+                result = !string.IsNullOrWhiteSpace(baseDir) &&
+                         File.Exists(Path.Combine(baseDir, "unins000.exe"));
             }
             catch
             {
-                return false;
+                result = false;
+            }
+
+            Volatile.Write(ref _cachedInstalledCopy, result ? 1 : 0);
+            return result;
+        }
+
+        private void EnsureInstalledCopyResolved()
+        {
+            if (_installCopyResolved) return;
+            bool detected = false;
+            try
+            {
+                detected = _detectInstalledCopy != null && _detectInstalledCopy();
+            }
+            catch { }
+
+            _isInstalledCopy = detected;
+            _installCopyResolved = true;
+
+            var status = CurrentStatus;
+            if (status != null && status.IsInstalledCopy != detected)
+            {
+                PublishStatus(new UpdateStatusSnapshot
+                {
+                    Stage = status.Stage,
+                    CurrentVersion = status.CurrentVersion,
+                    AvailableVersion = status.AvailableVersion,
+                    Message = status.Message,
+                    DownloadPercent = status.DownloadPercent,
+                    IsInstalledCopy = detected
+                });
             }
         }
 
@@ -231,14 +317,17 @@ namespace IslandOS.UI
             try
             {
                 if (detectInstalledCopy == null || !detectInstalledCopy()) return false;
+
+                // Check pending-update.json BEFORE reading settings.json so normal launches
+                // with no pending update skip pre-UI settings parsing entirely.
+                var pending = ReadPendingStateFromDisk(updatesDirectory);
+                if (pending == null) return false;
+
                 if (readAutoUpdateSetting == null || !readAutoUpdateSetting()) return false;
 
-                var pending = ReadPendingStateFromDisk(updatesDirectory);
                 var currentVersion = getCurrentVersion != null
                     ? AppUpdatePolicy.Normalize(getCurrentVersion())
                     : new Version(1, 0, 0, 0);
-
-                if (pending == null) return false;
 
                 // Clean up stale installers if we are already on that version or newer.
                 if (AppUpdatePolicy.TryParseVersion(pending.Version, out var pv) &&
@@ -287,14 +376,10 @@ namespace IslandOS.UI
             {
                 string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
                 string settingsPath = Path.Combine(appData, "IslandOS", "settings.json");
-                if (!File.Exists(settingsPath)) return true;
-
-                string json = File.ReadAllText(settingsPath);
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("AutoUpdateEnabled", out var prop) &&
-                    (prop.ValueKind == JsonValueKind.True || prop.ValueKind == JsonValueKind.False))
+                var parsed = StartupSettingsCache.ReadAndCacheSync(settingsPath);
+                if (parsed != null)
                 {
-                    return prop.GetBoolean();
+                    return parsed.AutoUpdateEnabled;
                 }
             }
             catch { }
@@ -351,6 +436,7 @@ namespace IslandOS.UI
             {
                 try
                 {
+                    EnsureInstalledCopyResolved();
                     LoadExistingPendingState();
                     await Task.Delay(AppUpdatePolicy.InitialCheckDelay, token).ConfigureAwait(false);
                     while (!token.IsCancellationRequested)
@@ -398,6 +484,11 @@ namespace IslandOS.UI
                 if (Volatile.Read(ref _disposed) != 0)
                 {
                     return CurrentStatus;
+                }
+
+                if (!_installCopyResolved)
+                {
+                    await Task.Run(EnsureInstalledCopyResolved, effectiveToken).ConfigureAwait(false);
                 }
 
                 string currentVerText = AppUpdatePolicy.FormatVersion(CurrentVersion);
