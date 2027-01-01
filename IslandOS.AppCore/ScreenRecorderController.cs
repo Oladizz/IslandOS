@@ -188,6 +188,8 @@ namespace IslandOS.UI
         private const int MaxPathBufferChars = 32768;
 
         internal static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(6);
+        private static readonly TimeSpan PipeShutdownSyncTimeout = TimeSpan.FromMilliseconds(500);
+        private static readonly TimeSpan PipeShutdownAsyncTimeout = TimeSpan.FromSeconds(2);
 
         internal const PipeOptions CommandPipeServerOptions =
             PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly;
@@ -207,6 +209,7 @@ namespace IslandOS.UI
         private Task _shutdownStopTask;
         private CancellationTokenSource _pipeCts;
         private NamedPipeServerStream _pipeServer;
+        private Task _pipeServerTask;
         private Task<(bool Ok, string OutputPath, string Error)> _inFlightStopTask;
         private int _disposed;
 
@@ -876,18 +879,18 @@ namespace IslandOS.UI
 
         public void StartCommandPipeServer(Func<string, Task<string>> onCommandReceived)
         {
-            StartCommandPipeServer(onCommandReceived, GetUserCommandPipeName());
+            _ = StartCommandPipeServer(onCommandReceived, GetUserCommandPipeName());
         }
 
-        internal void StartCommandPipeServer(Func<string, Task<string>> onCommandReceived, string pipeName)
+        internal bool StartCommandPipeServer(Func<string, Task<string>> onCommandReceived, string pipeName)
         {
-            if (onCommandReceived == null || string.IsNullOrWhiteSpace(pipeName)) return;
+            if (onCommandReceived == null || string.IsNullOrWhiteSpace(pipeName)) return false;
 
             CancellationTokenSource cts;
             NamedPipeServerStream server;
             lock (_lock)
             {
-                if (Volatile.Read(ref _disposed) != 0 || _pipeCts != null) return;
+                if (Volatile.Read(ref _disposed) != 0 || _pipeCts != null) return false;
 
                 try
                 {
@@ -904,99 +907,109 @@ namespace IslandOS.UI
                 catch (UnauthorizedAccessException)
                 {
                     // Pipe is already owned by another instance or user; do not spin in a retry loop.
-                    return;
+                    return false;
                 }
                 catch (IOException)
                 {
                     // Pipe already exists or cannot be created; fail cleanly without retrying indefinitely.
-                    return;
+                    return false;
                 }
 
                 cts = new CancellationTokenSource();
                 _pipeCts = cts;
                 _pipeServer = server;
-            }
 
-            var ct = cts.Token;
-            _ = Task.Run(async () =>
-            {
-                try
+                var ct = cts.Token;
+                _pipeServerTask = Task.Run(async () =>
                 {
-                    while (!ct.IsCancellationRequested)
+                    try
                     {
-                        try
+                        while (!ct.IsCancellationRequested)
                         {
-                            await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-
-                            using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true);
-                            using var writer = new StreamWriter(server, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };
-
-                            string line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                            if (!string.IsNullOrWhiteSpace(line) && line.Length <= 512)
+                            try
                             {
-                                string reply = await onCommandReceived(line.Trim()).ConfigureAwait(false);
-                                await writer.WriteLineAsync(reply ?? "OK").ConfigureAwait(false);
-                                await writer.FlushAsync(ct).ConfigureAwait(false);
+                                await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
 
-                                // Wait briefly for the client to finish reading the reply and close its end
-                                // before calling Disconnect() (which discards unread pipe buffer bytes on Windows).
-                                using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                                drainCts.CancelAfter(500);
-                                try
+                                using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true);
+                                using var writer = new StreamWriter(server, Encoding.UTF8, 1024, leaveOpen: true) { AutoFlush = true };
+
+                                string line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                                if (!string.IsNullOrWhiteSpace(line) && line.Length <= 512)
                                 {
-                                    byte[] drainBuf = new byte[1];
-                                    _ = await server.ReadAsync(drainBuf, drainCts.Token).ConfigureAwait(false);
-                                }
-                                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                                {
-                                }
-                                catch (IOException)
-                                {
+                                    string reply = await onCommandReceived(line.Trim()).ConfigureAwait(false);
+                                    await writer.WriteLineAsync(reply ?? "OK").ConfigureAwait(false);
+                                    await writer.FlushAsync(ct).ConfigureAwait(false);
+
+                                    // Wait briefly for the client to finish reading the reply and close its end
+                                    // before calling Disconnect() (which discards unread pipe buffer bytes on Windows).
+                                    using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                    drainCts.CancelAfter(500);
+                                    try
+                                    {
+                                        byte[] drainBuf = new byte[1];
+                                        _ = await server.ReadAsync(drainBuf, drainCts.Token).ConfigureAwait(false);
+                                    }
+                                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                                    {
+                                    }
+                                    catch (IOException)
+                                    {
+                                    }
                                 }
                             }
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            break;
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            break;
-                        }
-                        catch (UnauthorizedAccessException)
-                        {
-                            break;
-                        }
-                        catch (IOException)
-                        {
-                            if (ct.IsCancellationRequested) break;
-                        }
-                        catch
-                        {
-                            if (ct.IsCancellationRequested) break;
-                            try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { break; }
-                        }
-                        finally
-                        {
-                            // Call Disconnect() unconditionally: on Windows, once a client closes its handle
-                            // IsConnected can become false (PipeState.Broken) even though DisconnectNamedPipe()
-                            // is still required before WaitForConnectionAsync() can accept the next client.
-                            try { server.Disconnect(); } catch (InvalidOperationException) { } catch (IOException) { }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                            catch (ObjectDisposedException)
+                            {
+                                break;
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                break;
+                            }
+                            catch (IOException)
+                            {
+                                if (ct.IsCancellationRequested) break;
+                            }
+                            catch
+                            {
+                                if (ct.IsCancellationRequested) break;
+                                try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { break; }
+                            }
+                            finally
+                            {
+                                // Call Disconnect() unconditionally: on Windows, once a client closes its handle
+                                // IsConnected can become false (PipeState.Broken) even though DisconnectNamedPipe()
+                                // is still required before WaitForConnectionAsync() can accept the next client.
+                                try { server.Disconnect(); }
+                                catch (InvalidOperationException) { }
+                                catch (IOException) { }
+                            }
                         }
                     }
-                }
-                finally
-                {
-                    lock (_lock)
+                    finally
                     {
-                        if (ReferenceEquals(_pipeServer, server))
+                        lock (_lock)
                         {
-                            _pipeServer = null;
+                            if (ReferenceEquals(_pipeServer, server))
+                            {
+                                _pipeServer = null;
+                            }
+                            if (ReferenceEquals(_pipeCts, cts))
+                            {
+                                _pipeCts = null;
+                                _pipeServerTask = null;
+                            }
                         }
+                        try { server.Dispose(); } catch { }
+                        try { cts.Dispose(); } catch { }
                     }
-                    try { server.Dispose(); } catch { }
-                }
-            }, ct);
+                });
+            }
+
+            return true;
         }
 
         public static Task<(bool Ok, string Response)> SendCliCommandAsync(string commandText, int timeoutMs = 2500)
@@ -1038,10 +1051,11 @@ namespace IslandOS.UI
             }
         }
 
-        private bool ReleasePipeResourcesAndCheckRecording()
+        private (bool ShouldStopRecording, Task PipeServerTask) ReleasePipeResourcesAndCheckRecording()
         {
             CancellationTokenSource pipeCts;
             NamedPipeServerStream pipeServer;
+            Task pipeServerTask;
             bool shouldStopRecording;
 
             lock (_lock)
@@ -1050,14 +1064,15 @@ namespace IslandOS.UI
                 _pipeCts = null;
                 pipeServer = _pipeServer;
                 _pipeServer = null;
+                pipeServerTask = _pipeServerTask;
+                _pipeServerTask = null;
                 shouldStopRecording = State.IsRecording || _inFlightStopTask != null;
             }
 
             try { pipeCts?.Cancel(); } catch { }
             try { pipeServer?.Dispose(); } catch { }
-            try { pipeCts?.Dispose(); } catch { }
 
-            return shouldStopRecording;
+            return (shouldStopRecording, pipeServerTask);
         }
 
         public async ValueTask DisposeAsync()
@@ -1067,7 +1082,18 @@ namespace IslandOS.UI
                 return;
             }
 
-            bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
+            var (shouldStopRecording, pipeServerTask) = ReleasePipeResourcesAndCheckRecording();
+            if (pipeServerTask != null)
+            {
+                try
+                {
+                    await pipeServerTask.WaitAsync(PipeShutdownAsyncTimeout).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+
             if (shouldStopRecording)
             {
                 await StopRecordingAsync().ConfigureAwait(false);
@@ -1081,7 +1107,18 @@ namespace IslandOS.UI
                 return;
             }
 
-            bool shouldStopRecording = ReleasePipeResourcesAndCheckRecording();
+            var (shouldStopRecording, pipeServerTask) = ReleasePipeResourcesAndCheckRecording();
+            if (pipeServerTask != null)
+            {
+                try
+                {
+                    pipeServerTask.Wait(PipeShutdownSyncTimeout);
+                }
+                catch
+                {
+                }
+            }
+
             if (shouldStopRecording)
             {
                 Task stopTask = StopRecordingAsync();
