@@ -49,8 +49,9 @@ namespace IslandOS.UI
             {
                 return new UISettings();
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.TryCreateUISettings failed", ex);
                 return null;
             }
         }
@@ -61,8 +62,9 @@ namespace IslandOS.UI
             {
                 return s_uiSettings?.AnimationsEnabled ?? true;
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.IsAnimationsEnabled failed", ex);
                 return true;
             }
         }
@@ -98,7 +100,6 @@ namespace IslandOS.UI
             if (element == null) return;
             try
             {
-                ElementCompositionPreview.SetIsTranslationEnabled(element, true);
                 Visual visual = ElementCompositionPreview.GetElementVisual(element);
                 if (visual == null) return;
 
@@ -114,7 +115,10 @@ namespace IslandOS.UI
 
                 visual.CenterPoint = KineticIconPolicy.ComputeCenterPoint(w, h, fallbackW, fallbackH);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("KineticIconAnimator.UpdateCenterPoint failed", ex);
+            }
         }
 
         private static bool TryPrepareVisual(FrameworkElement element, out Visual visual, out Compositor compositor)
@@ -126,13 +130,13 @@ namespace IslandOS.UI
             try
             {
                 AttachCenteredPivot(element);
-                ElementCompositionPreview.SetIsTranslationEnabled(element, true);
                 visual = ElementCompositionPreview.GetElementVisual(element);
                 compositor = visual?.Compositor;
                 return visual != null && compositor != null;
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.TryPrepareVisual failed", ex);
                 visual = null;
                 compositor = null;
                 return false;
@@ -192,8 +196,9 @@ namespace IslandOS.UI
 
                 visual.StartAnimation("Scale", spring);
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.PlayScaleSpringPop failed", ex);
                 visual.Scale = Vector3.One;
             }
         }
@@ -239,8 +244,9 @@ namespace IslandOS.UI
 
                 visual.StartAnimation("RotationAngleInDegrees", rotAnim);
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.PlayRotationNudge failed", ex);
                 visual.RotationAngleInDegrees = 0.0f;
             }
         }
@@ -298,8 +304,9 @@ namespace IslandOS.UI
                 visual.StartAnimation("Scale.X", scaleAnim);
                 visual.StartAnimation("Scale.Y", scaleAnim);
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.PlayGlyphCrossfadeSwap failed", ex);
                 visual.Opacity = 1.0f;
                 visual.Scale = Vector3.One;
             }
@@ -356,8 +363,9 @@ namespace IslandOS.UI
 
                     visual.StartAnimation("Scale", scaleSpring);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    UiExceptionGuard.LogException("KineticIconAnimator.AnimateActiveIndicator(show) failed", ex);
                     visual.Scale = Vector3.One;
                     visual.Opacity = 1.0f;
                 }
@@ -402,8 +410,9 @@ namespace IslandOS.UI
                 };
                 batch.End();
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("KineticIconAnimator.AnimateActiveIndicator(hide) failed", ex);
                 indicator.Visibility = Visibility.Collapsed;
                 visual.Scale = Vector3.One;
                 visual.Opacity = 1.0f;

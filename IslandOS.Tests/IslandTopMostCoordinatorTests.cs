@@ -159,5 +159,21 @@ namespace IslandOS.Tests
             Assert.Contains("IslandTopMostCoordinator.WmWindowPosChanged", codeBehind);
             Assert.Contains("_topMostCoordinator.IsTopMostStyleMissing(_hwnd)", codeBehind);
         }
+
+        [Fact]
+        public void InteropFailures_LogExceptionsInsteadOfSwallowingSilently()
+        {
+            var logged = new System.Collections.Generic.List<(string Stage, Exception Ex)>();
+            var coordinator = new IslandTopMostCoordinator(
+                getWindowLong: (_, _) => throw new InvalidOperationException("getWindowLong boom"),
+                setWindowPos: (_, _, _, _, _, _, _) => throw new InvalidOperationException("setWindowPos boom"),
+                errorLogger: (stage, ex) => logged.Add((stage, ex)));
+
+            Assert.False(coordinator.IsTopMostStyleMissing(new IntPtr(0x42)));
+            Assert.False(coordinator.EnsureTopMost(new IntPtr(0x42), isHidden: false, isDisposed: false, hasOpenPopups: false));
+
+            Assert.Contains(logged, entry => entry.Stage.Contains("IsTopMostStyleMissing") && entry.Ex.Message == "getWindowLong boom");
+            Assert.Contains(logged, entry => entry.Stage.Contains("EnsureTopMost") && entry.Ex.Message == "setWindowPos boom");
+        }
     }
 }
