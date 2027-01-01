@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
@@ -376,6 +377,125 @@ namespace IslandOS.Tests
                 badges: badges);
             Assert.True(mediaLayout.TargetWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
             Assert.True(mediaLayout.TrackTitleMaxWidthDip >= IslandLayoutMath.MinMediaTrackTitleMaxWidthDip);
+        }
+
+        [Fact]
+        public void UnifiedDownloadFeed_PauseAndResumeCompletionExpiry_PreservesRemainingWindow()
+        {
+            DateTime now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            using var feed = new UnifiedDownloadFeed(
+                completionDisplayDuration: TimeSpan.FromSeconds(12),
+                utcNowProvider: () => now);
+
+            string filePath = Path.Combine(_tempDir, "report.pdf");
+            feed.ReportBrowserSnapshot(new DownloadsWatcherSnapshot(
+                Array.Empty<BrowserDownloadEntry>(),
+                new BrowserDownloadCompletion(filePath, "report.pdf", 4096, now),
+                1));
+
+            Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
+            Assert.Equal(filePath, feed.CurrentSnapshot.PrimaryDownload.FinalFilePath);
+
+            // Pause at t=4s (8s remaining)
+            now = now.AddSeconds(4);
+            feed.PauseCompletionExpiry();
+            Assert.True(feed.IsCompletionExpiryPaused);
+
+            // Leaving the menu open for >12s must NOT expire the completion cue
+            now = now.AddSeconds(20);
+            feed.ExpireTransientCueNow();
+            Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
+            Assert.Equal(filePath, feed.CurrentSnapshot.PrimaryDownload.FinalFilePath);
+
+            // Resume at t=24s -> 8s remaining (expires at t=32s)
+            feed.ResumeCompletionExpiry();
+            Assert.False(feed.IsCompletionExpiryPaused);
+
+            now = now.AddSeconds(7);
+            feed.ExpireTransientCueNow();
+            Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
+
+            now = now.AddSeconds(2);
+            feed.ExpireTransientCueNow();
+            Assert.Equal(DownloadVisualState.Idle, feed.CurrentSnapshot.State);
+        }
+
+        [Fact]
+        public async Task UnifiedDownloadFeed_PauseCompletionExpiry_HaltsLiveTimerUntilResumed()
+        {
+            using var feed = new UnifiedDownloadFeed(
+                completionDisplayDuration: TimeSpan.FromMilliseconds(120));
+
+            string filePath = Path.Combine(_tempDir, "archive.zip");
+            feed.ReportBrowserSnapshot(new DownloadsWatcherSnapshot(
+                Array.Empty<BrowserDownloadEntry>(),
+                new BrowserDownloadCompletion(filePath, "archive.zip", 1024, DateTime.UtcNow),
+                1));
+
+            feed.PauseCompletionExpiry();
+            await Task.Delay(260);
+            Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
+
+            feed.ResumeCompletionExpiry();
+            DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+            while (DateTime.UtcNow < deadline && feed.CurrentSnapshot.State != DownloadVisualState.Idle)
+            {
+                await Task.Delay(25);
+            }
+
+            Assert.Equal(DownloadVisualState.Idle, feed.CurrentSnapshot.State);
+        }
+
+        [Fact]
+        public void UnifiedDownloadFeed_NewCompletionWhilePaused_DoesNotExpireUntilResumed()
+        {
+            DateTime now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            using var feed = new UnifiedDownloadFeed(
+                completionDisplayDuration: TimeSpan.FromSeconds(12),
+                utcNowProvider: () => now);
+
+            feed.PauseCompletionExpiry();
+
+            string filePath = Path.Combine(_tempDir, "installer.exe");
+            feed.ReportBrowserSnapshot(new DownloadsWatcherSnapshot(
+                Array.Empty<BrowserDownloadEntry>(),
+                new BrowserDownloadCompletion(filePath, "installer.exe", 8192, now),
+                1));
+
+            now = now.AddSeconds(30);
+            feed.ExpireTransientCueNow();
+            Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
+
+            feed.ResumeCompletionExpiry();
+            now = now.AddSeconds(11);
+            feed.ExpireTransientCueNow();
+            Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
+
+            now = now.AddSeconds(2);
+            feed.ExpireTransientCueNow();
+            Assert.Equal(DownloadVisualState.Idle, feed.CurrentSnapshot.State);
+        }
+
+        [Fact]
+        public void UnifiedDownloadFeed_DismissWhilePausedThenResume_StaysIdle()
+        {
+            DateTime now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            using var feed = new UnifiedDownloadFeed(
+                completionDisplayDuration: TimeSpan.FromSeconds(12),
+                utcNowProvider: () => now);
+
+            feed.ReportBrowserSnapshot(new DownloadsWatcherSnapshot(
+                Array.Empty<BrowserDownloadEntry>(),
+                new BrowserDownloadCompletion(Path.Combine(_tempDir, "doc.txt"), "doc.txt", 256, now),
+                1));
+
+            feed.PauseCompletionExpiry();
+            feed.DismissCompletionCue();
+            Assert.Equal(DownloadVisualState.Idle, feed.CurrentSnapshot.State);
+
+            feed.ResumeCompletionExpiry();
+            Assert.False(feed.IsCompletionExpiryPaused);
+            Assert.Equal(DownloadVisualState.Idle, feed.CurrentSnapshot.State);
         }
     }
 }

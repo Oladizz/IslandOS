@@ -73,7 +73,8 @@ namespace IslandOS.UI
             bool isOsdHudActive,
             bool isRecordingActive,
             bool isNotificationShowing = false,
-            bool isInteractiveCueActive = false)
+            bool isInteractiveCueActive = false,
+            bool hasOpenPopups = false)
         {
             return !expandOnClick
                 && !isExpanded
@@ -81,7 +82,8 @@ namespace IslandOS.UI
                 && !isOsdHudActive
                 && !isRecordingActive
                 && !isNotificationShowing
-                && !isInteractiveCueActive;
+                && !isInteractiveCueActive
+                && !hasOpenPopups;
         }
 
         public static bool CanInstallUpdateNow(bool isRecordingActive)

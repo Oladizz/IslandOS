@@ -38,6 +38,8 @@ namespace IslandOS.UI
         private DownloadVisualState _transientCueState = DownloadVisualState.Idle;
         private UnifiedDownloadItem _transientCueItem;
         private DateTime _transientCueExpiresUtc = DateTime.MinValue;
+        private bool _completionExpiryPaused;
+        private TimeSpan _remainingCompletionDuration = TimeSpan.Zero;
 
         private UnifiedDownloadSnapshot _currentSnapshot = UnifiedDownloadSnapshot.Idle;
 
@@ -62,6 +64,17 @@ namespace IslandOS.UI
                 lock (_sync)
                 {
                     return _currentSnapshot;
+                }
+            }
+        }
+
+        public bool IsCompletionExpiryPaused
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _completionExpiryPaused;
                 }
             }
         }
@@ -350,12 +363,63 @@ namespace IslandOS.UI
             }
         }
 
+        public void PauseCompletionExpiry()
+        {
+            lock (_sync)
+            {
+                if (_disposed || _completionExpiryPaused)
+                {
+                    return;
+                }
+
+                _completionExpiryPaused = true;
+                if (_transientCueState != DownloadVisualState.Idle)
+                {
+                    TimeSpan remaining = _transientCueExpiresUtc - _utcNowProvider();
+                    _remainingCompletionDuration = remaining > TimeSpan.FromMilliseconds(50)
+                        ? remaining
+                        : TimeSpan.FromMilliseconds(50);
+                }
+                else
+                {
+                    _remainingCompletionDuration = TimeSpan.Zero;
+                }
+
+                _completionExpiryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+        }
+
+        public void ResumeCompletionExpiry()
+        {
+            lock (_sync)
+            {
+                if (_disposed || !_completionExpiryPaused)
+                {
+                    return;
+                }
+
+                _completionExpiryPaused = false;
+                if (_transientCueState != DownloadVisualState.Idle)
+                {
+                    TimeSpan resumeDuration = _remainingCompletionDuration > TimeSpan.FromMilliseconds(50)
+                        ? _remainingCompletionDuration
+                        : TimeSpan.FromMilliseconds(50);
+                    _transientCueExpiresUtc = _utcNowProvider() + resumeDuration;
+                    ScheduleCompletionExpiryTimerLocked(resumeDuration);
+                }
+                else
+                {
+                    _remainingCompletionDuration = TimeSpan.Zero;
+                }
+            }
+        }
+
         internal void ExpireTransientCueNow()
         {
             UnifiedDownloadSnapshot next = null;
             lock (_sync)
             {
-                if (_disposed || _transientCueState == DownloadVisualState.Idle)
+                if (_disposed || _transientCueState == DownloadVisualState.Idle || _completionExpiryPaused)
                 {
                     return;
                 }
@@ -377,9 +441,22 @@ namespace IslandOS.UI
         {
             _transientCueState = state;
             _transientCueItem = item;
-            _transientCueExpiresUtc = _utcNowProvider() + _completionDisplayDuration;
+            _remainingCompletionDuration = _completionDisplayDuration;
 
-            int dueMs = Math.Max(50, (int)Math.Ceiling(_completionDisplayDuration.TotalMilliseconds));
+            if (_completionExpiryPaused)
+            {
+                _transientCueExpiresUtc = DateTime.MaxValue;
+                _completionExpiryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                return;
+            }
+
+            _transientCueExpiresUtc = _utcNowProvider() + _completionDisplayDuration;
+            ScheduleCompletionExpiryTimerLocked(_completionDisplayDuration);
+        }
+
+        private void ScheduleCompletionExpiryTimerLocked(TimeSpan duration)
+        {
+            int dueMs = Math.Max(50, (int)Math.Ceiling(duration.TotalMilliseconds));
             if (_completionExpiryTimer == null)
             {
                 _completionExpiryTimer = new Timer(OnCompletionExpiryTimerElapsed, null, dueMs, Timeout.Infinite);
@@ -395,12 +472,36 @@ namespace IslandOS.UI
             _transientCueState = DownloadVisualState.Idle;
             _transientCueItem = null;
             _transientCueExpiresUtc = DateTime.MinValue;
+            _remainingCompletionDuration = TimeSpan.Zero;
             _completionExpiryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
         private void OnCompletionExpiryTimerElapsed(object state)
         {
-            ExpireTransientCueNow();
+            UnifiedDownloadSnapshot next = null;
+            lock (_sync)
+            {
+                if (_disposed || _transientCueState == DownloadVisualState.Idle || _completionExpiryPaused)
+                {
+                    return;
+                }
+
+                TimeSpan remaining = _transientCueExpiresUtc - _utcNowProvider();
+                if (remaining > TimeSpan.Zero)
+                {
+                    int retryMs = Math.Max(15, (int)Math.Ceiling(remaining.TotalMilliseconds));
+                    _completionExpiryTimer?.Change(retryMs, Timeout.Infinite);
+                    return;
+                }
+
+                ClearTransientCueLocked();
+                next = RecomputeLocked(announcement: null);
+            }
+
+            if (next != null)
+            {
+                RaiseStateChanged(next);
+            }
         }
 
         private UnifiedDownloadSnapshot RecomputeLocked(DownloadAnnouncement announcement)
