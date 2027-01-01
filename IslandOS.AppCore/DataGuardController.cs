@@ -41,6 +41,7 @@ namespace IslandOS.UI
             new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
+        private readonly object _gateLifecycleLock = new object();
         private readonly object _stateLock = new object();
         private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly DataGuardSyncCoalescer<DataGuardSyncSnapshot> _syncCoalescer;
@@ -53,6 +54,9 @@ namespace IslandOS.UI
         private NamedPipeClientStream _pipeClient;
         private NamedPipeClientStream _eventPipeClient;
         private CancellationTokenSource _eventPushCts;
+        private int _activeGateOps;
+        private bool _gateDisposeRequested;
+        private bool _gateResourcesDisposed;
         private int _disposed;
 
         public DataGuardController()
@@ -150,8 +154,28 @@ namespace IslandOS.UI
                 return Task.FromCanceled<List<DataGuardAppEntry>>(cancellationToken);
             }
 
+            if (!TryBeginGateOp())
+            {
+                return Task.FromResult(new List<DataGuardAppEntry>());
+            }
+
             List<DataGuardSavedApp> savedSnapshot = SnapshotSavedApps(savedApps);
-            return Task.Run(() => RefreshAppsCore(savedSnapshot, cancellationToken), cancellationToken);
+            return Task.Run(() =>
+            {
+                try
+                {
+                    using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, cancellationToken);
+                    return RefreshAppsCore(savedSnapshot, linkedCts.Token);
+                }
+                catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0 && !cancellationToken.IsCancellationRequested)
+                {
+                    return new List<DataGuardAppEntry>();
+                }
+                finally
+                {
+                    EndGateOp();
+                }
+            });
         }
 
         private static List<DataGuardAppEntry> RefreshAppsCore(
@@ -296,32 +320,32 @@ namespace IslandOS.UI
 
         public async Task<bool> EnableAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (!TryBeginGateOp())
             {
                 return false;
             }
-
-            if (!OperatingSystem.IsWindows())
-            {
-                SetStatus(false, false, false, 0, 0, "Data Guard is only supported on Windows.", "Unsupported platform.");
-                return false;
-            }
-
-            DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
 
             bool gateAcquired = false;
             try
             {
-                await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
-                gateAcquired = true;
-            }
-            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
-            {
-                return false;
-            }
+                if (!OperatingSystem.IsWindows())
+                {
+                    SetStatus(false, false, false, 0, 0, "Data Guard is only supported on Windows.", "Unsupported platform.");
+                    return false;
+                }
 
-            try
-            {
+                DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
+
+                try
+                {
+                    await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                    gateAcquired = true;
+                }
+                catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
                 if (Volatile.Read(ref _disposed) != 0)
                 {
                     return false;
@@ -564,34 +588,40 @@ namespace IslandOS.UI
                 {
                     _gate.Release();
                 }
+
+                EndGateOp();
             }
         }
 
         public async Task<bool> SyncAllowedAppsAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (!TryBeginGateOp())
             {
                 return false;
             }
-
-            DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
 
             try
             {
+                DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
+
                 return await _syncCoalescer
-                    .EnqueueAndDrainAsync(snapshot, ExecuteCoalescedSyncLockedAsync, _gate)
+                    .EnqueueAndDrainAsync(snapshot, ExecuteCoalescedSyncLockedAsync, _gate, _disposeCts.Token)
                     .ConfigureAwait(false);
             }
-            catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
             {
-                // Ignore race with Dispose() closing _gate during shutdown.
+                // Ignore race with Dispose() canceling or closing _gate during shutdown.
                 return false;
+            }
+            finally
+            {
+                EndGateOp();
             }
         }
 
         public async Task<List<DataGuardBlockedEvent>> GetBlockedEventsAsync()
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (!TryBeginGateOp())
             {
                 return new List<DataGuardBlockedEvent>();
             }
@@ -599,16 +629,16 @@ namespace IslandOS.UI
             bool gateAcquired = false;
             try
             {
-                await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
-                gateAcquired = true;
-            }
-            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
-            {
-                return new List<DataGuardBlockedEvent>();
-            }
+                try
+                {
+                    await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                    gateAcquired = true;
+                }
+                catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
+                {
+                    return new List<DataGuardBlockedEvent>();
+                }
 
-            try
-            {
                 if (Volatile.Read(ref _disposed) != 0 || !IsHelperConnectedLocked())
                 {
                     return new List<DataGuardBlockedEvent>();
@@ -677,6 +707,8 @@ namespace IslandOS.UI
                 {
                     _gate.Release();
                 }
+
+                EndGateOp();
             }
         }
 
@@ -719,7 +751,7 @@ namespace IslandOS.UI
         {
             _syncCoalescer.ClearPending();
 
-            if (Volatile.Read(ref _disposed) != 0)
+            if (!TryBeginGateOp())
             {
                 return;
             }
@@ -727,16 +759,16 @@ namespace IslandOS.UI
             bool gateAcquired = false;
             try
             {
-                await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
-                gateAcquired = true;
-            }
-            catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
+                try
+                {
+                    await _gate.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                    gateAcquired = true;
+                }
+                catch (Exception ex) when ((ex is OperationCanceledException || ex is ObjectDisposedException) && Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
 
-            try
-            {
                 if (Volatile.Read(ref _disposed) != 0)
                 {
                     return;
@@ -751,6 +783,100 @@ namespace IslandOS.UI
                 {
                     _gate.Release();
                 }
+
+                EndGateOp();
+            }
+        }
+
+        private bool TryBeginGateOp()
+        {
+            lock (_gateLifecycleLock)
+            {
+                if (_gateDisposeRequested || Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
+                _activeGateOps++;
+                return true;
+            }
+        }
+
+        private void EndGateOp()
+        {
+            bool shouldAttemptDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                _activeGateOps--;
+                if (_gateDisposeRequested && _activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    shouldAttemptDispose = true;
+                }
+            }
+
+            if (shouldAttemptDispose)
+            {
+                TryDisposeGateResources();
+            }
+        }
+
+        private void RequestGateDispose()
+        {
+            bool shouldAttemptDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                _gateDisposeRequested = true;
+                if (_activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    shouldAttemptDispose = true;
+                }
+            }
+
+            if (shouldAttemptDispose)
+            {
+                TryDisposeGateResources();
+            }
+        }
+
+        private void TryDisposeGateResources()
+        {
+            bool gateAcquired = false;
+            try
+            {
+                gateAcquired = _gate.Wait(0);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (!gateAcquired)
+            {
+                return;
+            }
+
+            bool shouldDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                if (_gateDisposeRequested && _activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    _gateResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            try
+            {
+                _gate.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            if (shouldDispose)
+            {
+                try { _gate.Dispose(); } catch { }
+                try { _disposeCts.Dispose(); } catch { }
             }
         }
 
@@ -800,9 +926,6 @@ namespace IslandOS.UI
                     catch (ObjectDisposedException)
                     {
                     }
-
-                    _gate.Dispose();
-                    _disposeCts.Dispose();
                 }
             }
             else
@@ -817,6 +940,8 @@ namespace IslandOS.UI
 
                 CleanupConnectionNonBlocking();
             }
+
+            RequestGateDispose();
         }
 
         public void Dispose()
@@ -838,35 +963,7 @@ namespace IslandOS.UI
             }
 
             CleanupConnectionNonBlocking();
-
-            bool acquired = false;
-            try
-            {
-                acquired = _gate.Wait(0);
-                if (acquired)
-                {
-                    _syncCoalescer.ClearPending();
-                }
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            finally
-            {
-                if (acquired)
-                {
-                    try
-                    {
-                        _gate.Release();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
-
-                    _gate.Dispose();
-                    _disposeCts.Dispose();
-                }
-            }
+            RequestGateDispose();
         }
 
         internal static DataGuardSyncSnapshot CreateSyncSnapshot(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials)
@@ -1854,7 +1951,8 @@ namespace IslandOS.UI
         public Task<bool> EnqueueAndDrainAsync(
             TSnapshot snapshot,
             Func<TSnapshot, Task<bool>> executeSnapshotAsync,
-            SemaphoreSlim gate = null)
+            SemaphoreSlim gate = null,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(executeSnapshotAsync);
 
@@ -1883,13 +1981,14 @@ namespace IslandOS.UI
                 return existingTask;
             }
 
-            return DrainOwnedAsync(ownedCompletion, executeSnapshotAsync, gate);
+            return DrainOwnedAsync(ownedCompletion, executeSnapshotAsync, gate, cancellationToken);
         }
 
         private async Task<bool> DrainOwnedAsync(
             TaskCompletionSource<bool> completion,
             Func<TSnapshot, Task<bool>> executeSnapshotAsync,
-            SemaphoreSlim gate)
+            SemaphoreSlim gate,
+            CancellationToken cancellationToken)
         {
             Exception failure = null;
             bool gateAcquired = false;
@@ -1899,7 +1998,7 @@ namespace IslandOS.UI
             {
                 if (gate != null)
                 {
-                    await gate.WaitAsync().ConfigureAwait(false);
+                    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     gateAcquired = true;
                 }
 
