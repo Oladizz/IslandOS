@@ -32,6 +32,7 @@
     <Compile Include="..\IslandOS.UI\IslandContrastTokens.cs" Link="IslandContrastTokens.cs" />
     <Compile Include="..\IslandOS.UI\IslandFocusCoordinator.cs" Link="IslandFocusCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
+    <Compile Include="..\IslandOS.UI\KineticIconPolicy.cs" Link="KineticIconPolicy.cs" />
     <Compile Include="..\IslandOS.UI\MoreTabsStateHelper.cs" Link="MoreTabsStateHelper.cs" />
     <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
     <Compile Include="..\IslandOS.UI\ShelfFileActions.cs" Link="ShelfFileActions.cs" />
