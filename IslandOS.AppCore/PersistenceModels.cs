@@ -28,6 +28,7 @@ namespace IslandOS.UI
         public string VoiceTriggerMode { get; set; } = "HotkeyOnly";
         public bool VoiceNoiseCancellationEnabled { get; set; } = true;
         public PersistedHotkeySettings Hotkeys { get; set; }
+        public System.Collections.Generic.List<string> MutedBackgroundTrayApps { get; set; } = new System.Collections.Generic.List<string>();
     }
 
     public class MediaHistoryItem

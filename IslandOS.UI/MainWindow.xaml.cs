@@ -567,6 +567,8 @@ namespace IslandOS.UI
         // Telegram TinyASR Voice Typing, Captions & Siri-like Assistant State
         private TinyAsrService _tinyAsrService;
         private ExternalTextFocusMonitor _externalTextFocusMonitor;
+        private BackgroundTrayTransitionMonitor _backgroundTrayMonitor;
+        private readonly HashSet<string> _mutedBackgroundTrayApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private DispatcherTimer _voicePollTimer;
         private DispatcherTimer _micMeterTimer;
         private VoiceTriggerMode _voiceTriggerMode = VoiceTriggerMode.HotkeyOnly;
@@ -2081,6 +2083,7 @@ namespace IslandOS.UI
                 _notificationTargetTab = null;
                 _notificationAction = null;
                 if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
+                if (NotifBannerPrimaryActionButton != null) NotifBannerPrimaryActionButton.Visibility = Visibility.Collapsed;
                 if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
                 if (NotificationBanner != null) NotificationBanner.Visibility = Visibility.Collapsed;
             }
@@ -2203,24 +2206,69 @@ namespace IslandOS.UI
             }
 
             NotificationBannerAction resolvedAction = payload.Action;
+            bool isBackgroundTrayAction = resolvedAction?.Kind == NotificationActionKind.BackgroundTrayApp;
+
             if (NotifBannerActionBadge != null && NotifBannerActionText != null)
             {
-                bool showActionBadge = !string.IsNullOrWhiteSpace(resolvedAction?.ActionLabel);
+                bool showActionBadge = !isBackgroundTrayAction && !string.IsNullOrWhiteSpace(resolvedAction?.ActionLabel);
                 NotifBannerActionBadge.Visibility = showActionBadge ? Visibility.Visible : Visibility.Collapsed;
                 NotifBannerActionText.Text = showActionBadge ? resolvedAction.ActionLabel : "";
+            }
+
+            if (NotifBannerPrimaryActionButton != null)
+            {
+                NotifBannerPrimaryActionButton.Visibility = isBackgroundTrayAction ? Visibility.Visible : Visibility.Collapsed;
+                if (isBackgroundTrayAction)
+                {
+                    string targetApp = string.IsNullOrWhiteSpace(resolvedAction.TargetAppDisplayName)
+                        ? "background app"
+                        : resolvedAction.TargetAppDisplayName;
+                    if (NotifBannerPrimaryActionText != null)
+                    {
+                        NotifBannerPrimaryActionText.Text = "End task";
+                    }
+                    AutomationProperties.SetName(NotifBannerPrimaryActionButton, $"End task for {targetApp}");
+                }
             }
 
             if (NotifBannerSecondaryActionButton != null)
             {
                 bool showAllowButton = resolvedAction?.Kind == NotificationActionKind.OpenDataGuard &&
                     DataGuardAppResolver.IsValidWindowsExecutablePath(resolvedAction.BlockedAppPath, out _);
-                NotifBannerSecondaryActionButton.Visibility = showAllowButton ? Visibility.Visible : Visibility.Collapsed;
+                bool showMuteButton = isBackgroundTrayAction &&
+                    !string.IsNullOrWhiteSpace(resolvedAction.TargetExecutableName);
+
+                NotifBannerSecondaryActionButton.Visibility = (showAllowButton || showMuteButton)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+
                 if (showAllowButton)
                 {
                     string allowTarget = string.IsNullOrWhiteSpace(resolvedAction.BlockedAppName)
                         ? "blocked app"
                         : resolvedAction.BlockedAppName;
+                    NotifBannerSecondaryActionButton.Background = GetCachedBrush(0x26, 0x14, 0xB8, 0xA6);
+                    NotifBannerSecondaryActionButton.BorderBrush = GetCachedBrush(0xFF, 0x2D, 0xD4, 0xBF);
+                    if (NotifBannerSecondaryActionText != null)
+                    {
+                        NotifBannerSecondaryActionText.Text = "Allow";
+                        NotifBannerSecondaryActionText.Foreground = GetCachedBrush(0xFF, 0x5E, 0xEA, 0xD4);
+                    }
                     AutomationProperties.SetName(NotifBannerSecondaryActionButton, $"Allow {allowTarget}");
+                }
+                else if (showMuteButton)
+                {
+                    string muteTarget = string.IsNullOrWhiteSpace(resolvedAction.TargetAppDisplayName)
+                        ? resolvedAction.TargetExecutableName
+                        : resolvedAction.TargetAppDisplayName;
+                    NotifBannerSecondaryActionButton.Background = GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
+                    NotifBannerSecondaryActionButton.BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder);
+                    if (NotifBannerSecondaryActionText != null)
+                    {
+                        NotifBannerSecondaryActionText.Text = "Mute";
+                        NotifBannerSecondaryActionText.Foreground = GetCachedBrush(0xFF, 0xCB, 0xD5, 0xE1);
+                    }
+                    AutomationProperties.SetName(NotifBannerSecondaryActionButton, $"Mute {muteTarget}");
                 }
             }
 
@@ -2496,6 +2544,7 @@ namespace IslandOS.UI
                 _notificationTargetTab = null;
                 _notificationAction = null;
                 if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
+                if (NotifBannerPrimaryActionButton != null) NotifBannerPrimaryActionButton.Visibility = Visibility.Collapsed;
                 if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
                 if (NotificationBanner != null) NotificationBanner.Visibility = Visibility.Collapsed;
             }
@@ -2546,8 +2595,11 @@ namespace IslandOS.UI
         private void NotificationBanner_KeyDown(object sender, KeyRoutedEventArgs e)
         {
             if (!_isNotificationShowing) return;
+            var origSource = e.OriginalSource as DependencyObject;
             if ((e.Key == VirtualKey.Enter || e.Key == VirtualKey.Space) &&
-                !IsDescendantOf(e.OriginalSource as DependencyObject, DismissNotificationButton))
+                !IsDescendantOf(origSource, DismissNotificationButton) &&
+                !IsDescendantOf(origSource, NotifBannerPrimaryActionButton) &&
+                !IsDescendantOf(origSource, NotifBannerSecondaryActionButton))
             {
                 e.Handled = true;
                 ActivateNotificationBanner(IslandActivationSource.KeyboardHotkey);
@@ -2594,6 +2646,58 @@ namespace IslandOS.UI
             ActivateNotificationBanner(source);
         }
 
+        private void NotifBannerPrimaryActionButton_Click(object sender, RoutedEventArgs e)
+        {
+            NotificationBannerAction activeAction = _notificationAction;
+            HideNotificationBanner(restorePreviousFocus: true);
+
+            if (activeAction?.Kind == NotificationActionKind.BackgroundTrayApp &&
+                activeAction.TargetProcessId > 0)
+            {
+                int targetPid = activeAction.TargetProcessId;
+                string exeName = activeAction.TargetExecutableName;
+                string displayName = string.IsNullOrWhiteSpace(activeAction.TargetAppDisplayName)
+                    ? BackgroundTrayTransitionMonitor.DeriveDisplayName(exeName)
+                    : activeAction.TargetAppDisplayName;
+
+                RunUiAction(nameof(NotifBannerPrimaryActionButton_Click), async () =>
+                {
+                    BackgroundTrayTransitionMonitor monitor = _backgroundTrayMonitor;
+                    BackgroundTrayEndTaskOutcome outcome = monitor != null
+                        ? await monitor.TryEndBackgroundProcessAsync(targetPid, exeName)
+                        : BackgroundTrayEndTaskOutcome.Failed;
+
+                    if (outcome == BackgroundTrayEndTaskOutcome.AccessDenied)
+                    {
+                        ShowNotificationBanner(
+                            "BACKGROUND APP",
+                            $"Couldn't end {displayName}",
+                            "Administrator permission is required to stop this app.",
+                            "\uE7BA",
+                            targetTab: "System",
+                            source: NotificationSource.Internal,
+                            isPassive: false);
+                    }
+                    else if (outcome == BackgroundTrayEndTaskOutcome.Failed ||
+                             outcome == BackgroundTrayEndTaskOutcome.ExcludedOrSystemProcess)
+                    {
+                        ShowNotificationBanner(
+                            "BACKGROUND APP",
+                            $"Couldn't end {displayName}",
+                            "The background process could not be stopped.",
+                            "\uE7BA",
+                            targetTab: "System",
+                            source: NotificationSource.Internal,
+                            isPassive: false);
+                    }
+                    else
+                    {
+                        _accessibilityAnnouncer?.AnnounceStatus($"{displayName} stopped", actionCompleted: true);
+                    }
+                });
+            }
+        }
+
         private void NotifBannerSecondaryActionButton_Click(object sender, RoutedEventArgs e)
         {
             NotificationBannerAction activeAction = _notificationAction;
@@ -2606,6 +2710,22 @@ namespace IslandOS.UI
                 {
                     await AllowDataGuardBlockedAppAsync(activeAction.BlockedAppPath, activeAction.BlockedAppName);
                 });
+            }
+            else if (activeAction?.Kind == NotificationActionKind.BackgroundTrayApp &&
+                     !string.IsNullOrWhiteSpace(activeAction.TargetExecutableName))
+            {
+                string key = BackgroundTrayTransitionMonitor.NormalizeExecutableKey(activeAction.TargetExecutableName);
+                if (!string.IsNullOrEmpty(key))
+                {
+                    _mutedBackgroundTrayApps.Add(key);
+                    _backgroundTrayMonitor?.MuteApp(key);
+                    SaveSettings();
+
+                    string displayName = string.IsNullOrWhiteSpace(activeAction.TargetAppDisplayName)
+                        ? BackgroundTrayTransitionMonitor.DeriveDisplayName(key)
+                        : activeAction.TargetAppDisplayName;
+                    _accessibilityAnnouncer?.AnnounceStatus($"Muted background alerts for {displayName}", actionCompleted: true);
+                }
             }
         }
 
@@ -3742,7 +3862,7 @@ namespace IslandOS.UI
                 {
                     case CollapsedLayerKind.NotificationBanner:
                     {
-                        double logicalW = 410;
+                        double logicalW = _notificationAction?.Kind == NotificationActionKind.BackgroundTrayApp ? 452 : 410;
                         NotificationBanner.Measure(new Windows.Foundation.Size(logicalW - 4, double.PositiveInfinity));
                         double measuredH = Math.Ceiling(NotificationBanner.DesiredSize.Height) + 4;
                         _targetWidth = logicalW;
@@ -7633,6 +7753,7 @@ namespace IslandOS.UI
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
             _internalAlertsEnabled = InternalAlertsToggle.IsOn;
+            SyncBackgroundTrayMonitoring();
             SaveSettings();
         }
 
@@ -8303,6 +8424,19 @@ namespace IslandOS.UI
                         _autoNotificationExpand = doc.AutoNotification;
                         _muteStatusAnnouncements = doc.MuteStatusAnnouncements;
                         _internalAlertsEnabled = doc.InternalAlertsEnabled;
+                        _mutedBackgroundTrayApps.Clear();
+                        if (doc.MutedBackgroundTrayApps != null)
+                        {
+                            foreach (string mutedExe in doc.MutedBackgroundTrayApps)
+                            {
+                                string normalizedExe = BackgroundTrayTransitionMonitor.NormalizeExecutableKey(mutedExe);
+                                if (!string.IsNullOrEmpty(normalizedExe))
+                                {
+                                    _mutedBackgroundTrayApps.Add(normalizedExe);
+                                }
+                            }
+                        }
+                        _backgroundTrayMonitor?.SetMutedApps(_mutedBackgroundTrayApps);
                         _isPositionLocked = doc.IsPositionLocked;
                         _customOffsetX = doc.CustomOffsetX;
                         _customOffsetY = Math.Max(0, doc.CustomOffsetY);
@@ -8377,6 +8511,7 @@ namespace IslandOS.UI
                 ApplyShellStyleButtonsUI();
                 ApplyFocusUiMode();
                 SyncVoiceAndTopLineTimers();
+                SyncBackgroundTrayMonitoring();
 
                 _hotkeySettingsLoaded = true;
                 _hotkeyManager.ApplySettings(doc?.Hotkeys);
@@ -8450,7 +8585,8 @@ namespace IslandOS.UI
                     VoiceTriggerMode = _voiceTriggerMode.ToString(),
                     VoiceNoiseCancellationEnabled = _voiceNoiseCancellationEnabled,
                     PreferredMusicApp = _preferredMusicApp,
-                    Hotkeys = _hotkeyManager.GetSettingsSnapshot()
+                    Hotkeys = _hotkeyManager.GetSettingsSnapshot(),
+                    MutedBackgroundTrayApps = _mutedBackgroundTrayApps.OrderBy(static x => x, StringComparer.OrdinalIgnoreCase).ToList()
                 };
                 _jsonStore.ScheduleSave(_settingsDataPath, doc, IslandOSJsonContext.Default.PersistedSettings);
             }
@@ -9790,6 +9926,7 @@ namespace IslandOS.UI
             SyncMemoryPressureMonitoring();
             SyncVoiceAndTopLineTimers();
             SyncCapsLockMonitoring();
+            SyncBackgroundTrayMonitoring();
         }
 
         private void SyncMemoryPressureMonitoring()
@@ -10225,6 +10362,7 @@ namespace IslandOS.UI
             _isTopLineContrastMonitoringActive = false;
             _topLineContrastSampleGate.Invalidate();
             UnregisterTopLineWinEventHooks();
+            DisposeBackgroundTrayMonitor();
             try
             {
                 if (_systemNotificationListenerSubscribed)
@@ -18807,6 +18945,10 @@ namespace IslandOS.UI
             _externalTextFocusMonitor = new ExternalTextFocusMonitor();
             _externalTextFocusMonitor.FocusChanged += OnExternalTextFocusChanged;
 
+            _backgroundTrayMonitor = new BackgroundTrayTransitionMonitor();
+            _backgroundTrayMonitor.SetMutedApps(_mutedBackgroundTrayApps);
+            _backgroundTrayMonitor.BackgroundTrayTransitionDetected += OnBackgroundTrayTransitionDetected;
+
             _topLineContrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
             _topLineContrastTimer.Tick += TopLineContrastTimer_Tick;
 
@@ -18831,6 +18973,84 @@ namespace IslandOS.UI
             ApplyShellStyleButtonsUI();
             ApplyFocusUiMode();
             SyncVoiceAndTopLineTimers();
+            SyncBackgroundTrayMonitoring();
+        }
+
+        private void SyncBackgroundTrayMonitoring()
+        {
+            if (_hardwareMonitorsDisposed || _backgroundTrayMonitor == null) return;
+
+            bool shouldMonitor = !_isHidden && _internalAlertsEnabled;
+            if (shouldMonitor && !_backgroundTrayMonitor.IsRunning)
+            {
+                _backgroundTrayMonitor.SetMutedApps(_mutedBackgroundTrayApps);
+                _backgroundTrayMonitor.Start();
+            }
+            else if (!shouldMonitor && _backgroundTrayMonitor.IsRunning)
+            {
+                _backgroundTrayMonitor.Stop();
+            }
+        }
+
+        private void DisposeBackgroundTrayMonitor()
+        {
+            try
+            {
+                if (_backgroundTrayMonitor != null)
+                {
+                    _backgroundTrayMonitor.BackgroundTrayTransitionDetected -= OnBackgroundTrayTransitionDetected;
+                    _backgroundTrayMonitor.Dispose();
+                    _backgroundTrayMonitor = null;
+                }
+            }
+            catch { }
+        }
+
+        private void OnBackgroundTrayTransitionDetected(object sender, BackgroundTrayTransitionEventArgs e)
+        {
+            if (e == null || _hardwareMonitorsDisposed) return;
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed || _cueCoordinator == null) return;
+
+                string exeKey = BackgroundTrayTransitionMonitor.NormalizeExecutableKey(e.ExecutableName);
+                bool isMuted = !string.IsNullOrEmpty(exeKey) && _mutedBackgroundTrayApps.Contains(exeKey);
+
+                if (!InternalAlertPolicy.ShouldShowBackgroundTrayCue(
+                    internalAlertsEnabled: _internalAlertsEnabled,
+                    isExpanded: _isExpanded,
+                    isRecordingActive: _isRecordingActive,
+                    isVoiceListeningActive: _isVoiceListeningActive,
+                    isAppMuted: isMuted))
+                {
+                    return;
+                }
+
+                NotificationBannerAction action = NotificationBannerAction.ForBackgroundTrayApp(
+                    e.ProcessId,
+                    exeKey,
+                    e.DisplayName);
+
+                var payload = new NotificationCuePayload(
+                    AppName: "BACKGROUND APP",
+                    Title: e.CueText,
+                    Body: "Still running after closing its window",
+                    Glyph: "\uE7F4",
+                    TargetTab: "System",
+                    Action: action,
+                    SwatchColor: null);
+
+                _cueCoordinator.Submit(new EphemeralCueRequest(
+                    Kind: EphemeralCueKind.NotificationBanner,
+                    Priority: EphemeralCuePriority.BackgroundTrayCue,
+                    CoalesceKey: $"bgtray:{exeKey}",
+                    DurationMs: 5500,
+                    Payload: payload,
+                    IsPassive: true,
+                    IsCritical: false,
+                    RequeueOnPreempt: true));
+            });
         }
 
         private bool IsCollapsedTopLineActive()
