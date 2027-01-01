@@ -269,5 +269,81 @@ namespace IslandOS.Tests
                 hasOpenPopups: false,
                 suppressDemote: false));
         }
+
+        [Fact]
+        public void ShouldSkipCursorOutsideAutoCollapse_EnforcesWcag22HoverAndKeyboardRules()
+        {
+            var islandHwnd = new IntPtr(0x2002);
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => IntPtr.Zero,
+                isWindow: _ => false,
+                setForegroundWindow: _ => false);
+
+            // Pointer hover with expandOnClick=false and no focus inside -> allows auto-collapse
+            coordinator.BeginExpansion(IslandActivationSource.PointerHover, islandHwnd);
+            Assert.False(coordinator.ShouldSkipCursorOutsideAutoCollapse(
+                expandOnClick: false,
+                isIslandForeground: false,
+                hasFocusInsideRoot: false));
+
+            // Click-to-expand mode -> skips cursor-outside auto-collapse
+            Assert.True(coordinator.ShouldSkipCursorOutsideAutoCollapse(
+                expandOnClick: true,
+                isIslandForeground: false,
+                hasFocusInsideRoot: false));
+
+            // Foreground with focus inside RootLayout -> skips auto-collapse (WCAG 2.2 SC 1.4.13)
+            Assert.True(coordinator.ShouldSkipCursorOutsideAutoCollapse(
+                expandOnClick: false,
+                isIslandForeground: true,
+                hasFocusInsideRoot: true));
+
+            // Keyboard hotkey activation -> always skips cursor-outside auto-collapse
+            coordinator.BeginExpansion(IslandActivationSource.KeyboardHotkey, islandHwnd);
+            Assert.True(coordinator.ShouldSkipCursorOutsideAutoCollapse(
+                expandOnClick: false,
+                isIslandForeground: false,
+                hasFocusInsideRoot: false));
+        }
+
+        [Theory]
+        [InlineData(false, true, false, true)]
+        [InlineData(true, false, false, true)]
+        [InlineData(true, true, true, true)]
+        [InlineData(true, true, false, false)]
+        public void ShouldIgnoreHoverTabSwitch_ProtectsKeyboardTopNavNavigation(
+            bool switchTabsOnHover,
+            bool isExpanded,
+            bool isKeyboardNavigatingTopNav,
+            bool expectedIgnore)
+        {
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => IntPtr.Zero,
+                isWindow: _ => false,
+                setForegroundWindow: _ => false);
+
+            Assert.Equal(expectedIgnore, coordinator.ShouldIgnoreHoverTabSwitch(
+                switchTabsOnHover,
+                isExpanded,
+                isKeyboardNavigatingTopNav));
+        }
+
+        [Theory]
+        [InlineData(false, false, false)]
+        [InlineData(true, false, true)]
+        [InlineData(false, true, true)]
+        [InlineData(true, true, true)]
+        public void ShouldPauseNotificationAutoHide_PausesWhenHoveredOrFocused(
+            bool isHovered,
+            bool isFocused,
+            bool expectedPause)
+        {
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => IntPtr.Zero,
+                isWindow: _ => false,
+                setForegroundWindow: _ => false);
+
+            Assert.Equal(expectedPause, coordinator.ShouldPauseNotificationAutoHide(isHovered, isFocused));
+        }
     }
 }

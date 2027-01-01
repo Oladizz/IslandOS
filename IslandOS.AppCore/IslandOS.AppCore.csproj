@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>IslandOS.UI</RootNamespace>
+    <AssemblyName>IslandOS.AppCore</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <AnalysisModeSecurity>Recommended</AnalysisModeSecurity>
+    <WarningsAsErrors>$(WarningsAsErrors);CA5392</WarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="IslandOS" />
+    <InternalsVisibleTo Include="IslandOS.Tests" />
+    <InternalsVisibleTo Include="IslandOS.UI.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+</Project>
