@@ -159,18 +159,6 @@ namespace IslandOS.UI
                 : IslandFocusKind.Programmatic;
         }
 
-#if WINDOWS
-        /// <summary>
-        /// Resolves the WinUI 3 FocusState matching the active interaction source.
-        /// </summary>
-        public Microsoft.UI.Xaml.FocusState ResolveFocusState(bool? isKeyboardOverride = null)
-        {
-            return ResolveFocusKind(isKeyboardOverride) == IslandFocusKind.Keyboard
-                ? Microsoft.UI.Xaml.FocusState.Keyboard
-                : Microsoft.UI.Xaml.FocusState.Programmatic;
-        }
-#endif
-
         /// <summary>
         /// Returns true when the island should explicitly take foreground activation on expand.
         /// Only explicit keyboard hotkey activation or text input focus promotes foreground activation;

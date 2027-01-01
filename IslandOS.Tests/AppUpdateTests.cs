@@ -959,5 +959,221 @@ namespace IslandOS.Tests
             Assert.True(updateLatestStep.OrderIndex > publishVersionedStep.OrderIndex,
                 "latest/update.json must be updated only after the versioned release succeeds.");
         }
+
+        private sealed class DelegateHttpMessageHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
+
+            public DelegateHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+            {
+                _handler = handler;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                return _handler(request, cancellationToken);
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_ProxyFailure_FallsBackToDirectHandlerAndVerifiesDownload()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("fake-installer-binary-payload-v1.0.99");
+                string expectedSha = ComputeSha256Hex(installerBytes);
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/v1.0.99/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.99"",
+                    ""sha256"": ""{expectedSha}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                int proxyCalls = 0;
+                int directCalls = 0;
+
+                using var proxyHandler = new DelegateHttpMessageHandler((_, _) =>
+                {
+                    proxyCalls++;
+                    throw new HttpRequestException("Simulated stale Windows proxy failure");
+                });
+                using var directHandler = new DelegateHttpMessageHandler((req, _) =>
+                {
+                    directCalls++;
+                    if (req.RequestUri?.AbsoluteUri == AppUpdatePolicy.ManifestUrl)
+                    {
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                        });
+                    }
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(installerBytes)
+                    });
+                });
+
+                using var svc = new AppUpdateService(new Version(1, 0, 50, 0), isInstalledCopy: true, proxyHandler, directHandler)
+                {
+                    UpdatesDirectoryOverride = tempDir
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: true);
+
+                Assert.Equal(UpdateStage.ReadyToInstall, status.Stage);
+                Assert.Equal("1.0.99", status.AvailableVersion);
+                Assert.Equal(2, proxyCalls);
+                Assert.Equal(2, directCalls);
+                Assert.True(File.Exists(Path.Combine(tempDir, "pending-update.json")));
+                Assert.True(File.Exists(Path.Combine(tempDir, "IslandOS-Setup-1.0.99.exe")));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_Sha256Mismatch_DiscardsTempFileAndPublishesFailedStatus()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("corrupted-payload");
+                string installerUrl = "https://github.com/Oladizz/IslandOS/releases/download/v1.0.99/IslandOS-Setup.exe";
+                string manifestJson = $@"{{
+                    ""version"": ""1.0.99"",
+                    ""sha256"": ""{SampleSha256}"",
+                    ""installerUrl"": ""{installerUrl}""
+                }}";
+
+                using var svc = new AppUpdateService(new Version(1, 0, 50, 0), isInstalledCopy: true)
+                {
+                    UpdatesDirectoryOverride = tempDir,
+                    HttpGetOverride = (url, _) =>
+                    {
+                        if (url == AppUpdatePolicy.ManifestUrl)
+                        {
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                            {
+                                Content = new StringContent(manifestJson, Encoding.UTF8, "application/json")
+                            });
+                        }
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new ByteArrayContent(installerBytes)
+                        });
+                    }
+                };
+
+                var status = await svc.CheckAndDownloadAsync(manual: true);
+
+                Assert.Equal(UpdateStage.Failed, status.Stage);
+                Assert.Contains("checksum mismatch", status.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+                Assert.Empty(Directory.GetFiles(tempDir, "*.exe"));
+                Assert.False(File.Exists(Path.Combine(tempDir, "pending-update.json")));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task CheckAndDownloadAsync_WhenDataGuardActive_FormatsDataGuardBlockedMessage()
+        {
+            using var svc = new AppUpdateService(new Version(1, 0, 50, 0), isInstalledCopy: true)
+            {
+                IsDataGuardActive = () => true,
+                HttpGetOverride = (_, _) => throw new HttpRequestException("Blocked by firewall")
+            };
+
+            var status = await svc.CheckAndDownloadAsync(manual: true);
+
+            Assert.Equal(UpdateStage.Failed, status.Stage);
+            Assert.Contains("Blocked by Data Guard", status.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void TryApplyPendingUpdateOnLaunch_IncrementsAttemptCounterBeforeLaunchingAndCleansUpStaleOrCorrupt()
+        {
+            string tempDir = CreateTempUpdatesDir();
+            try
+            {
+                byte[] installerBytes = Encoding.UTF8.GetBytes("valid-installer-bytes");
+                string sha = ComputeSha256Hex(installerBytes);
+                string installerPath = Path.Combine(tempDir, "IslandOS-Setup-1.0.60.exe");
+                string pendingPath = Path.Combine(tempDir, "pending-update.json");
+                File.WriteAllBytes(installerPath, installerBytes);
+
+                var pending = new PendingUpdateState
+                {
+                    Version = "1.0.60",
+                    Sha256 = sha,
+                    InstallerPath = installerPath,
+                    LaunchInstallAttempts = 0
+                };
+                File.WriteAllText(pendingPath, System.Text.Json.JsonSerializer.Serialize(pending, AppUpdateJsonContext.Default.PendingUpdateState));
+
+                int persistedAttemptsAtLaunchTime = -1;
+                string launchedPath = null;
+                bool relaunchFlag = false;
+
+                bool launched = AppUpdateService.TryApplyPendingUpdateOnLaunch(
+                    detectInstalledCopy: () => true,
+                    readAutoUpdateSetting: () => true,
+                    getCurrentVersion: () => new Version(1, 0, 50, 0),
+                    updatesDirectory: tempDir,
+                    launchInstaller: (path, relaunch) =>
+                    {
+                        launchedPath = path;
+                        relaunchFlag = relaunch;
+                        var onDisk = System.Text.Json.JsonSerializer.Deserialize(
+                            File.ReadAllText(pendingPath),
+                            AppUpdateJsonContext.Default.PendingUpdateState);
+                        persistedAttemptsAtLaunchTime = onDisk.LaunchInstallAttempts;
+                        return true;
+                    });
+
+                Assert.True(launched);
+                Assert.Equal(installerPath, launchedPath);
+                Assert.True(relaunchFlag);
+                Assert.Equal(1, persistedAttemptsAtLaunchTime);
+
+                // Stale pending update (current version already >= pending version) is cleaned up without launching.
+                bool staleLaunched = AppUpdateService.TryApplyPendingUpdateOnLaunch(
+                    detectInstalledCopy: () => true,
+                    readAutoUpdateSetting: () => true,
+                    getCurrentVersion: () => new Version(1, 0, 60, 0),
+                    updatesDirectory: tempDir,
+                    launchInstaller: (_, _) => true);
+
+                Assert.False(staleLaunched);
+                Assert.False(File.Exists(pendingPath));
+                Assert.False(File.Exists(installerPath));
+
+                // Corrupted SHA-256 on launch is rejected and cleaned up.
+                File.WriteAllBytes(installerPath, Encoding.UTF8.GetBytes("tampered-bytes"));
+                pending.LaunchInstallAttempts = 0;
+                File.WriteAllText(pendingPath, System.Text.Json.JsonSerializer.Serialize(pending, AppUpdateJsonContext.Default.PendingUpdateState));
+
+                bool corruptLaunched = AppUpdateService.TryApplyPendingUpdateOnLaunch(
+                    detectInstalledCopy: () => true,
+                    readAutoUpdateSetting: () => true,
+                    getCurrentVersion: () => new Version(1, 0, 50, 0),
+                    updatesDirectory: tempDir,
+                    launchInstaller: (_, _) => true);
+
+                Assert.False(corruptLaunched);
+                Assert.False(File.Exists(pendingPath));
+                Assert.False(File.Exists(installerPath));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
     }
 }
