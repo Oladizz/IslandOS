@@ -776,7 +776,10 @@ namespace IslandOS.UI.E2ETests
             bool expanded = HumanInputHelper.WaitUntil(
                 () => HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, "CloseButton", requireVisible: true) != null,
                 TimeSpan.FromSeconds(5));
-            Assert.True(expanded, $"Expected IslandOS to expand on hover ({label}) at {hoverTarget}.");
+            Assert.True(
+                expanded,
+                $"Expected IslandOS to expand on hover ({label}) at {hoverTarget}. " +
+                HumanInputHelper.DescribeUiState(automation, mainWindow, processId));
             HumanInputHelper.AssertProcessResponsive(process, $"hover expand ({label})");
         }
 
@@ -814,7 +817,10 @@ namespace IslandOS.UI.E2ETests
                 HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, "CloseButton", requireVisible: true) == null &&
                 HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, "CollapsedExpandButton", requireVisible: requireVisibleCollapsed) != null,
                 TimeSpan.FromSeconds(6));
-            Assert.True(collapsed, $"Expected IslandOS to auto-collapse after cursor left ({label}).");
+            Assert.True(
+                collapsed,
+                $"Expected IslandOS to auto-collapse after cursor left ({label}). " +
+                HumanInputHelper.DescribeUiState(automation, mainWindow, processId));
             HumanInputHelper.AssertProcessResponsive(process, label);
             Thread.Sleep(450);
         }

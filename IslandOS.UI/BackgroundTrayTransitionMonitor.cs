@@ -76,7 +76,7 @@ namespace IslandOS.UI
     /// its last visible top-level window while its process remains alive in the background
     /// (e.g., hiding to the Windows 11 system tray).
     /// </summary>
-    public sealed class BackgroundTrayTransitionMonitor : IDisposable
+    public sealed partial class BackgroundTrayTransitionMonitor : IDisposable
     {
         public const uint EVENT_SYSTEM_FOREGROUND = 0x0003u;
         public const uint EVENT_OBJECT_DESTROY = 0x8001u;

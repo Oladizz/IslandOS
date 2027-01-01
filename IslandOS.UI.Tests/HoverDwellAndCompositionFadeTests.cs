@@ -419,5 +419,33 @@ namespace IslandOS.UI.Tests
             Assert.Contains("catch (Exception ex)", trayOnWinEvent);
             Assert.Contains("UiExceptionGuard.LogException(\"BackgroundTrayTransitionMonitor.OnWinEvent failed\"", trayOnWinEvent);
         }
+
+        [Fact]
+        public void CaptionAndActivePillHoverTracking_AndPartialMonitorsAreConfigured()
+        {
+            string mainWindowPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
+            string mainWindowSource = File.ReadAllText(mainWindowPath);
+
+            string ensureNc = ExtractMethodBody(mainWindowSource, "private void EnsureNonClientInputSource()");
+            Assert.Contains("ClearRegionRects(NonClientRegionKind.Caption);", ensureNc);
+
+            string updatePassthrough = ExtractMethodBody(mainWindowSource, "private void UpdateCompositorPassthroughRegions(");
+            Assert.Contains("ClearRegionRects(NonClientRegionKind.Caption);", updatePassthrough);
+
+            string pointerEntered = ExtractMethodBody(mainWindowSource, "private void Island_PointerEntered(");
+            Assert.Contains("if (!IsCursorInsideActivePill()) return;", pointerEntered);
+
+            string pointerMoved = ExtractMethodBody(mainWindowSource, "private void Island_PointerMoved(");
+            Assert.Contains("IsCursorInsideActivePill()", pointerMoved);
+            Assert.Contains("Island_PointerEntered(sender, e);", pointerMoved);
+            Assert.Contains("CancelPendingHoverExpand(recalculateSize: true);", pointerMoved);
+            Assert.Contains("ScheduleHoverCollapseIfCursorOutside();", pointerMoved);
+
+            string trayMonitorSource = File.ReadAllText(FindRepoFile("IslandOS.UI", "BackgroundTrayTransitionMonitor.cs"));
+            Assert.Contains("public sealed partial class BackgroundTrayTransitionMonitor : IDisposable", trayMonitorSource);
+
+            string screenshotMonitorSource = File.ReadAllText(FindRepoFile("IslandOS.UI", "ScreenshotCueMonitor.cs"));
+            Assert.Contains("public sealed partial class ScreenshotCueMonitor : IDisposable", screenshotMonitorSource);
+        }
     }
 }

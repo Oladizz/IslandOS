@@ -3076,6 +3076,7 @@ namespace IslandOS.UI
             try
             {
                 _nonClientInputSource = InputNonClientPointerSource.GetForWindowId(_appWindow.Id);
+                _nonClientInputSource?.ClearRegionRects(NonClientRegionKind.Caption);
             }
             catch { }
         }
@@ -3148,6 +3149,8 @@ namespace IslandOS.UI
                 {
                     return;
                 }
+
+                _nonClientInputSource.ClearRegionRects(NonClientRegionKind.Caption);
 
                 if (nextRects.Length == 0)
                 {
@@ -5669,10 +5672,19 @@ namespace IslandOS.UI
                 isClipboardChipActive: _isClipboardChipActive);
         }
 
+        private bool IsCursorInsideActivePill()
+        {
+            if (_hwnd == IntPtr.Zero || _windowW <= 0 || _windowH <= 0) return false;
+            return GetCursorPos(out POINT pt) &&
+                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
+        }
+
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             try
             {
+                if (!IsCursorInsideActivePill()) return;
+
                 _hoverCollapseDelayTimer?.Stop();
                 if (!_isExpanded && _cueCoordinator != null)
                 {
@@ -5725,10 +5737,51 @@ namespace IslandOS.UI
         {
             try
             {
-                if (!_hoverIntentCoordinator.IsDwellActive) return;
-                if (TryGetCursorDipPosition(e, out double xDip, out double yDip))
+                bool isInsidePill = IsCursorInsideActivePill();
+                if (!_isExpanded)
                 {
-                    _hoverIntentCoordinator.OnPointerMoved(xDip, yDip, Environment.TickCount64);
+                    if (isInsidePill)
+                    {
+                        if (!_hoverIntentCoordinator.IsDwellActive)
+                        {
+                            if (RecordingInteractionPolicy.CanExpandOnHover(
+                                    _expandOnClick,
+                                    _isExpanded,
+                                    _isDraggingWindow,
+                                    _isOsdHudActive,
+                                    _isRecordingActive,
+                                    isNotificationShowing: _isNotificationShowing,
+                                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups())
+                                || (!_isIdlePeekActive && CanPeekIdleMetrics()))
+                            {
+                                Island_PointerEntered(sender, e);
+                            }
+                            return;
+                        }
+
+                        if (TryGetCursorDipPosition(e, out double xDip, out double yDip))
+                        {
+                            _hoverIntentCoordinator.OnPointerMoved(xDip, yDip, Environment.TickCount64);
+                        }
+                    }
+                    else if (_hoverIntentCoordinator.IsDwellActive || _isIdlePeekActive)
+                    {
+                        _cueCoordinator?.SetPointerHovered(false);
+                        CancelPendingHoverExpand(recalculateSize: true);
+                        ExitIdlePeek();
+                    }
+                }
+                else
+                {
+                    if (isInsidePill)
+                    {
+                        _hoverCollapseDelayTimer?.Stop();
+                    }
+                    else
+                    {
+                        ScheduleHoverCollapseIfCursorOutside();
+                    }
                 }
             }
             catch (Exception ex)
@@ -7044,19 +7097,13 @@ namespace IslandOS.UI
                     hasExplicitFill = scb.Color.A > 20;
                 }
 
-                // Subtle two-tone Obsidian face + whisper-thin top-lit optical contour (no gloss/noise bloat)
+                // Subtle two-tone Obsidian face without outer stroke/outline
                 if (hasExplicitFill)
                 {
                     btn.Background = Create3DGradientBrush(baseColor);
-                    bool isSaturatedAccent = Math.Abs(baseColor.R - baseColor.G) > 25 || Math.Abs(baseColor.G - baseColor.B) > 25;
-                    btn.BorderBrush = Create3DBevelBorderBrush(isSaturatedAccent ? baseColor : (Windows.UI.Color?)null);
-                    btn.BorderThickness = new Thickness(1);
                 }
-                else
-                {
-                    btn.BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder);
-                    btn.BorderThickness = new Thickness(1);
-                }
+                btn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
+                btn.BorderThickness = new Thickness(0);
 
                 // Crisp physical micro-press (0.5px) + tactile click feedback
                 btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>

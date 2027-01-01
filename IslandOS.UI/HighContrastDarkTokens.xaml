@@ -12,22 +12,22 @@
     <SolidColorBrush x:Key="IslandFocusPrimaryBrush" Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="IslandFocusSecondaryBrush" Color="#FF000000" />
 
-    <!-- Text input tokens (4.75:1 - 9.80:1) -->
+    <!-- Text input tokens (borderless resting surface; sky accent on focus) -->
     <SolidColorBrush x:Key="IslandInputBackgroundBrush" Color="#FF111317" />
-    <SolidColorBrush x:Key="IslandInputBorderBrush" Color="#FF7A8394" />
-    <SolidColorBrush x:Key="IslandInputBorderPointerOverBrush" Color="#FF94A3B8" />
+    <SolidColorBrush x:Key="IslandInputBorderBrush" Color="#00000000" />
+    <SolidColorBrush x:Key="IslandInputBorderPointerOverBrush" Color="#00000000" />
     <SolidColorBrush x:Key="IslandInputBorderFocusedBrush" Color="#FF38BDF8" />
     <SolidColorBrush x:Key="IslandInputForegroundBrush" Color="#FFF4F4F6" />
 
     <!-- Override WinUI TextBox border theme resources without rewriting ControlTemplates -->
-    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#FF7A8394" />
-    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#FF94A3B8" />
+    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#00000000" />
+    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#00000000" />
     <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF38BDF8" />
 
-    <!-- Control & card border tokens (3.81:1 - 8.27:1) -->
-    <SolidColorBrush x:Key="IslandControlBorderBrush" Color="#FF788090" />
-    <SolidColorBrush x:Key="IslandControlBorderActiveBrush" Color="#FF9CA3AF" />
-    <SolidColorBrush x:Key="IslandCardBorderBrush" Color="#FF6E7687" />
+    <!-- Control & card border tokens (borderless flat surfaces) -->
+    <SolidColorBrush x:Key="IslandControlBorderBrush" Color="#00000000" />
+    <SolidColorBrush x:Key="IslandControlBorderActiveBrush" Color="#00000000" />
+    <SolidColorBrush x:Key="IslandCardBorderBrush" Color="#00000000" />
 
     <!-- Progress track & slider track background token (3.75:1 - 4.34:1) -->
     <SolidColorBrush x:Key="IslandTrackBackgroundBrush" Color="#FF6B7280" />
@@ -35,9 +35,9 @@
     <!-- Pomodoro incomplete session ring token (6.55:1 - 7.60:1) -->
     <SolidColorBrush x:Key="IslandPomodoroSessionRingBrush" Color="#FFD98A16" />
 
-    <!-- Unselected navigation tab tokens (3.97:1 - 4.60:1) -->
+    <!-- Unselected navigation tab tokens -->
     <SolidColorBrush x:Key="IslandUnselectedTabBackgroundBrush" Color="#FF14161A" />
-    <SolidColorBrush x:Key="IslandUnselectedTabBorderBrush" Color="#FF6E7687" />
+    <SolidColorBrush x:Key="IslandUnselectedTabBorderBrush" Color="#00000000" />
 
     <!-- Semantic accent border tokens (5.47:1 - 11.62:1) -->
     <SolidColorBrush x:Key="IslandAccentEmeraldBorderBrush" Color="#FF2DD482" />
@@ -52,7 +52,7 @@
     <Style x:Key="IslandHighContrastTextBoxStyle" TargetType="TextBox">
         <Setter Property="Background" Value="{StaticResource IslandInputBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{StaticResource IslandInputBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Foreground" Value="{StaticResource IslandInputForegroundBrush}" />
         <Setter Property="CornerRadius" Value="6" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />

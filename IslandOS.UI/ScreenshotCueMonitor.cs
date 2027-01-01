@@ -264,7 +264,7 @@ namespace IslandOS.UI
     /// file reads until Windows releases the write handle, and gracefully disables watching
     /// when the screenshots folder is unavailable or inaccessible.
     /// </summary>
-    public sealed class ScreenshotCueMonitor : IDisposable
+    public sealed partial class ScreenshotCueMonitor : IDisposable
     {
         public static readonly TimeSpan DefaultDebounceDelay = TimeSpan.FromMilliseconds(150);
         public static readonly TimeSpan DefaultRetryInterval = TimeSpan.FromMilliseconds(150);

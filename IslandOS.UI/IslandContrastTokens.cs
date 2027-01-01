@@ -61,20 +61,20 @@ namespace IslandOS.UI
         public static readonly ContrastColor FocusPrimary = new ContrastColor(0xFF, 0xFF, 0xFF, 0xFF);
         public static readonly ContrastColor FocusSecondary = new ContrastColor(0xFF, 0x00, 0x00, 0x00);
 
-        // Shared non-text boundary tokens (all >= 3.0:1 against dark surfaces)
-        public static readonly ContrastColor InputBorder = new ContrastColor(0xFF, 0x7A, 0x83, 0x94);
-        public static readonly ContrastColor InputBorderPointerOver = new ContrastColor(0xFF, 0x94, 0xA3, 0xB8);
+        // Shared non-text boundary tokens (neutral borders transparent for borderless dark UI)
+        public static readonly ContrastColor InputBorder = new ContrastColor(0x00, 0x00, 0x00, 0x00);
+        public static readonly ContrastColor InputBorderPointerOver = new ContrastColor(0x00, 0x00, 0x00, 0x00);
         public static readonly ContrastColor InputBorderFocused = new ContrastColor(0xFF, 0x38, 0xBD, 0xF8);
 
-        public static readonly ContrastColor ControlBorder = new ContrastColor(0xFF, 0x78, 0x80, 0x90);
-        public static readonly ContrastColor ControlBorderActive = new ContrastColor(0xFF, 0x9C, 0xA3, 0xAF);
-        public static readonly ContrastColor CardBorder = new ContrastColor(0xFF, 0x6E, 0x76, 0x87);
+        public static readonly ContrastColor ControlBorder = new ContrastColor(0x00, 0x00, 0x00, 0x00);
+        public static readonly ContrastColor ControlBorderActive = new ContrastColor(0x00, 0x00, 0x00, 0x00);
+        public static readonly ContrastColor CardBorder = new ContrastColor(0x00, 0x00, 0x00, 0x00);
 
         public static readonly ContrastColor TrackBackground = new ContrastColor(0xFF, 0x6B, 0x72, 0x80);
         public static readonly ContrastColor PomodoroSessionRing = new ContrastColor(0xFF, 0xD9, 0x8A, 0x16);
 
         public static readonly ContrastColor UnselectedTabBackground = new ContrastColor(0xFF, 0x14, 0x16, 0x1A);
-        public static readonly ContrastColor UnselectedTabBorder = new ContrastColor(0xFF, 0x6E, 0x76, 0x87);
+        public static readonly ContrastColor UnselectedTabBorder = new ContrastColor(0x00, 0x00, 0x00, 0x00);
 
         // Semantic accent border tokens
         public static readonly ContrastColor AccentEmeraldBorder = new ContrastColor(0xFF, 0x2D, 0xD4, 0x82);

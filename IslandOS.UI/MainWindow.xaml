@@ -2204,7 +2204,7 @@
                                                             VerticalAlignment="Center"
                                                             AutomationProperties.Name="{Binding DisplayName}">
                                                         <Grid Width="20" Height="20">
-                                                            <Border CornerRadius="6" Background="#161A22" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1.5" Opacity="{Binding UncheckedOpacity}"/>
+                                                            <Border CornerRadius="6" Background="#232730" BorderBrush="Transparent" BorderThickness="0" Opacity="{Binding UncheckedOpacity}"/>
                                                             <Border CornerRadius="6" Background="#14B8A6" BorderBrush="#2DD4BF" BorderThickness="1.5" Opacity="{Binding CheckedOpacity}">
                                                                 <FontIcon Glyph="&#xE73E;" FontSize="11" FontWeight="Bold" Foreground="#042F2E" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                             </Border>

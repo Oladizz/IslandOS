@@ -4,8 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Border x:Name="CardBorder"
             Background="#14161A"
-            BorderBrush="{StaticResource IslandCardBorderBrush}"
-            BorderThickness="1"
+            BorderBrush="Transparent"
+            BorderThickness="0"
             CornerRadius="8"
             Padding="14,9">
         <StackPanel Spacing="8">

@@ -105,13 +105,17 @@ namespace IslandOS.UI.Tests
             var match = StaticResourceRegex.Match(attributeValue.Trim());
             if (match.Success)
             {
-                return tokens.TryGetValue(match.Groups[1].Value.Trim(), out color);
+                if (tokens.TryGetValue(match.Groups[1].Value.Trim(), out color))
+                {
+                    return color.A > 0;
+                }
+                return false;
             }
 
             if (attributeValue.StartsWith("#", StringComparison.Ordinal))
             {
                 color = ParseHexColor(attributeValue);
-                return true;
+                return color.A > 0;
             }
 
             return false;
@@ -137,18 +141,10 @@ namespace IslandOS.UI.Tests
             string[] boundaryKeys =
             {
                 "IslandFocusPrimaryBrush",
-                "IslandInputBorderBrush",
-                "IslandInputBorderPointerOverBrush",
                 "IslandInputBorderFocusedBrush",
-                "TextControlBorderBrush",
-                "TextControlBorderBrushPointerOver",
                 "TextControlBorderBrushFocused",
-                "IslandControlBorderBrush",
-                "IslandControlBorderActiveBrush",
-                "IslandCardBorderBrush",
                 "IslandTrackBackgroundBrush",
                 "IslandPomodoroSessionRingBrush",
-                "IslandUnselectedTabBorderBrush",
                 "IslandAccentEmeraldBorderBrush",
                 "IslandAccentTealBorderBrush",
                 "IslandAccentCyanBorderBrush",
@@ -170,6 +166,51 @@ namespace IslandOS.UI.Tests
                         $"Token '{key}' ({fg}) achieved {ratio:F2}:1 against {surface}, below WCAG 2.2 SC 1.4.11 minimum 3.0:1.");
                 }
             }
+        }
+
+        [Fact]
+        public void NeutralSurfaceAndControlBorders_AreBorderlessTransparent()
+        {
+            var tokens = LoadBrushTokens();
+            string[] transparentKeys =
+            {
+                "IslandInputBorderBrush",
+                "IslandInputBorderPointerOverBrush",
+                "TextControlBorderBrush",
+                "TextControlBorderBrushPointerOver",
+                "IslandControlBorderBrush",
+                "IslandControlBorderActiveBrush",
+                "IslandCardBorderBrush",
+                "IslandUnselectedTabBorderBrush"
+            };
+
+            foreach (string key in transparentKeys)
+            {
+                Assert.True(tokens.ContainsKey(key), $"Missing token '{key}' in HighContrastDarkTokens.xaml.");
+                Assert.Equal(0, tokens[key].A);
+            }
+
+            var settingsDoc = LoadUiXaml("Controls", "SettingsToggleCard.xaml");
+            var cardBorder = settingsDoc.Descendants().First(e => e.Attribute(XamlNs + "Name")?.Value == "CardBorder");
+            Assert.Equal("0", cardBorder.Attribute("BorderThickness")?.Value);
+
+            var appDoc = LoadUiXaml("App.xaml");
+            string appRaw = File.ReadAllText(Path.Combine(FindRepoRoot(), "IslandOS.UI", "App.xaml"));
+            Assert.DoesNotContain("#CCFFFFFF", appRaw, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("#D0FFFFFF", appRaw, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("#E6FFFFFF", appRaw, StringComparison.OrdinalIgnoreCase);
+
+            foreach (string styleKey in new[] { "IslandToggleChipStyle", "IslandSegmentedRadioStyle" })
+            {
+                var style = appDoc.Descendants().First(e => e.Name.LocalName == "Style" && e.Attribute(XamlNs + "Key")?.Value == styleKey);
+                var setters = style.Elements()
+                    .Where(e => e.Name.LocalName == "Setter")
+                    .ToDictionary(e => e.Attribute("Property")?.Value ?? string.Empty, e => e.Attribute("Value")?.Value ?? string.Empty, StringComparer.Ordinal);
+                Assert.Equal("0", setters.GetValueOrDefault("BorderThickness"));
+            }
+
+            string mainWindowCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.Contains("btn.BorderThickness = new Thickness(0);", mainWindowCs);
         }
 
         [Fact]
