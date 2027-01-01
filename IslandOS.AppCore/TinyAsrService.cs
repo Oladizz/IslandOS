@@ -176,7 +176,10 @@ namespace IslandOS.UI
         private readonly Func<string, string, string, int, int, CancellationToken, Task> _downloadFileAsync;
         private readonly int _disposeStopTimeoutMs;
         private readonly SemaphoreSlim _downloadGate = new SemaphoreSlim(1, 1);
+        private readonly object _gateLifecycleLock = new object();
+        private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly object _stopSync = new object();
+        private readonly object _dictationLock = new object();
         private readonly byte[] _committedBuf = new byte[8192];
         private readonly byte[] _partialBuf = new byte[4096];
         private volatile bool _modelsLoaded;
@@ -186,12 +189,17 @@ namespace IslandOS.UI
         private volatile bool _isListening;
         private volatile bool _isStopping;
         private Task<string> _inFlightStopTask;
-        private bool _isAssistantMode;
+        private volatile bool _isAssistantMode;
         private int _activeCaptionJobs;
         private long _lastActivityTick;
-        private string _livePartial = "";
-        private string _statusMessage = "";
-        private volatile bool _disposed;
+        private volatile string _livePartial = "";
+        private volatile string _statusMessage = "";
+        private int _activeGateOps;
+        private bool _gateDisposeRequested;
+        private bool _gateResourcesDisposed;
+        private int _disposed;
+
+        private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
         public event Action<TinyAsrStatusSnapshot> StatusChanged;
 
@@ -297,25 +305,39 @@ namespace IslandOS.UI
 
         public bool TryUnloadModelsIfIdle()
         {
-            if (_isListening || _isStopping || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0 || !_modelsLoaded)
+            if (IsDisposed || _isListening || _isStopping || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0 || !_modelsLoaded)
             {
                 return false;
             }
 
-            try
+            bool unloaded = false;
+            lock (_dictationLock)
             {
-                if (_native.UnloadModels() != 0)
+                if (IsDisposed || _isListening || _isStopping || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0 || !_modelsLoaded)
                 {
-                    _modelsLoaded = false;
-                    Interlocked.Exchange(ref _lastActivityTick, 0);
-                    _statusMessage = _areModelsDownloaded()
-                        ? "Offline · Ready"
-                        : "34 MB offline voice model";
-                    Publish();
-                    return true;
+                    return false;
                 }
+
+                try
+                {
+                    if (_native.UnloadModels() != 0)
+                    {
+                        _modelsLoaded = false;
+                        Interlocked.Exchange(ref _lastActivityTick, 0);
+                        _statusMessage = _areModelsDownloaded()
+                            ? "Offline · Ready"
+                            : "34 MB offline voice model";
+                        unloaded = true;
+                    }
+                }
+                catch { }
             }
-            catch { }
+
+            if (unloaded)
+            {
+                Publish();
+                return true;
+            }
 
             return false;
         }
@@ -334,57 +356,108 @@ namespace IslandOS.UI
 
         public async Task<(bool Ok, string Message)> EnsureModelsReadyAsync(CancellationToken ct = default)
         {
-            if (_modelsLoaded)
+            if (!TryBeginGateOp())
             {
-                TouchActivity();
-                return (true, "Offline · Ready");
+                return (false, "Voice service is disposed.");
             }
 
-            if (!_areModelsDownloaded())
+            try
             {
-                var dl = await DownloadModelsAsync(ct).ConfigureAwait(false);
-                if (!dl.Ok) return dl;
                 if (_modelsLoaded)
                 {
                     TouchActivity();
-                    return dl;
+                    return (true, "Offline · Ready");
                 }
-            }
 
-            return await Task.Run(() =>
-            {
-                UpdateStatus("Loading voice model...");
-                string dir = _modelsDirProvider();
-                int rc = _native.LoadModels(
-                    Path.Combine(dir, TinyAsrModelCatalog.EnglishPackFileName),
-                    Path.Combine(dir, TinyAsrModelCatalog.VadFileName),
-                    2);
-                if (rc != 0)
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, ct);
+                CancellationToken effectiveToken = linkedCts.Token;
+
+                if (!_areModelsDownloaded())
                 {
-                    string err = _native.GetLastError();
-                    if (string.IsNullOrWhiteSpace(err)) err = $"Failed to load voice model (code {rc}).";
-                    UpdateStatus(err);
-                    return (false, err);
+                    var dl = await DownloadModelsAsync(effectiveToken).ConfigureAwait(false);
+                    if (!dl.Ok) return dl;
+                    if (_modelsLoaded)
+                    {
+                        TouchActivity();
+                        return dl;
+                    }
                 }
 
-                _modelsLoaded = true;
-                TouchActivity();
-                UpdateStatus("Offline · Ready");
-                return (true, "Offline · Ready");
-            }, ct).ConfigureAwait(false);
+                if (IsDisposed)
+                {
+                    return (false, "Voice service is disposed.");
+                }
+
+                return await Task.Run(() =>
+                {
+                    if (IsDisposed || effectiveToken.IsCancellationRequested)
+                    {
+                        return (false, IsDisposed ? "Voice service is disposed." : "Model load canceled.");
+                    }
+
+                    UpdateStatus("Loading voice model...");
+                    string dir = _modelsDirProvider();
+                    int rc = _native.LoadModels(
+                        Path.Combine(dir, TinyAsrModelCatalog.EnglishPackFileName),
+                        Path.Combine(dir, TinyAsrModelCatalog.VadFileName),
+                        2);
+                    if (rc != 0)
+                    {
+                        string err = _native.GetLastError();
+                        if (string.IsNullOrWhiteSpace(err)) err = $"Failed to load voice model (code {rc}).";
+                        if (!IsDisposed) UpdateStatus(err);
+                        return (false, err);
+                    }
+
+                    if (IsDisposed)
+                    {
+                        try { _native.UnloadModels(); } catch { }
+                        return (false, "Voice service is disposed.");
+                    }
+
+                    _modelsLoaded = true;
+                    TouchActivity();
+                    UpdateStatus("Offline · Ready");
+                    return (true, "Offline · Ready");
+                }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (IsDisposed)
+            {
+                return (false, "Voice service is disposed.");
+            }
+            finally
+            {
+                EndGateOp();
+            }
         }
 
         public async Task<(bool Ok, string Message)> DownloadModelsAsync(CancellationToken ct = default)
         {
-            if (!await _downloadGate.WaitAsync(0, ct).ConfigureAwait(false))
+            if (!TryBeginGateOp())
             {
-                return (false, "Download already in progress...");
+                return (false, "Voice service is disposed.");
             }
 
-            _isDownloading = true;
-            _downloadPct = 0;
+            bool gateAcquired = false;
             try
             {
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, ct);
+                CancellationToken effectiveToken = linkedCts.Token;
+
+                if (!await _downloadGate.WaitAsync(0, effectiveToken).ConfigureAwait(false))
+                {
+                    return (false, "Download already in progress...");
+                }
+                gateAcquired = true;
+
+                if (IsDisposed)
+                {
+                    return (false, "Voice service is disposed.");
+                }
+
+                _isDownloading = true;
+                _downloadPct = 0;
+
                 string dir = _modelsDirProvider();
                 Directory.CreateDirectory(dir);
                 string vadPath = Path.Combine(dir, TinyAsrModelCatalog.VadFileName);
@@ -397,7 +470,7 @@ namespace IslandOS.UI
                     vadPath,
                     0,
                     10,
-                    ct).ConfigureAwait(false);
+                    effectiveToken).ConfigureAwait(false);
 
                 UpdateStatus("Downloading Telegram TinyASR English pack (32 MB)...");
                 await _downloadFileAsync(
@@ -406,7 +479,12 @@ namespace IslandOS.UI
                     asrPath,
                     10,
                     85,
-                    ct).ConfigureAwait(false);
+                    effectiveToken).ConfigureAwait(false);
+
+                if (IsDisposed)
+                {
+                    return (false, "Voice service is disposed.");
+                }
 
                 _downloadPct = 98;
                 UpdateStatus("Loading TinyASR model...");
@@ -415,8 +493,14 @@ namespace IslandOS.UI
                 {
                     string err = _native.GetLastError();
                     if (string.IsNullOrWhiteSpace(err)) err = $"TinyASR load error ({rc}).";
-                    UpdateStatus(err);
+                    if (!IsDisposed) UpdateStatus(err);
                     return (false, err);
+                }
+
+                if (IsDisposed)
+                {
+                    try { _native.UnloadModels(); } catch { }
+                    return (false, "Voice service is disposed.");
                 }
 
                 _modelsLoaded = true;
@@ -425,17 +509,33 @@ namespace IslandOS.UI
                 UpdateStatus("Offline · Ready");
                 return (true, "Offline · Ready");
             }
+            catch (OperationCanceledException) when (IsDisposed)
+            {
+                return (false, "Voice service is disposed.");
+            }
             catch (Exception ex)
             {
+                if (IsDisposed)
+                {
+                    return (false, "Voice service is disposed.");
+                }
+
                 string msg = $"TinyASR download failed: {ex.Message}";
                 UpdateStatus(msg);
                 return (false, msg);
             }
             finally
             {
-                _isDownloading = false;
-                Publish();
-                _downloadGate.Release();
+                if (gateAcquired)
+                {
+                    _isDownloading = false;
+                    if (!IsDisposed)
+                    {
+                        Publish();
+                    }
+                    _downloadGate.Release();
+                }
+                EndGateOp();
             }
         }
 
@@ -529,6 +629,8 @@ namespace IslandOS.UI
 
         public async Task<(bool Ok, string Message)> StartListeningAsync(bool assistantMode, bool autoStopOnSilence)
         {
+            if (IsDisposed) return (false, "Voice service is disposed.");
+
             Task<string> pendingStop;
             lock (_stopSync)
             {
@@ -540,54 +642,97 @@ namespace IslandOS.UI
                 try { await pendingStop.ConfigureAwait(false); } catch { }
             }
 
-            if (_disposed) return (false, "Voice service is disposed.");
+            if (IsDisposed) return (false, "Voice service is disposed.");
             if (_isListening) return (true, "Already listening.");
 
             var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
             if (!ready.Ok) return ready;
 
-            try { _native.SetNoiseCancellation(_noiseCancellationEnabled ? 1 : 0); } catch { }
+            string statusToPublish = null;
+            bool started = false;
+            string errorMessage = null;
+            bool alreadyListening = false;
+            bool disposedUnderLock = false;
 
-            int rc = _native.DictationStart(
-                TinyAsrModelCatalog.DefaultLanguageCode,
-                autoStopOnSilence ? 1 : 0);
-
-            if (rc != 0)
+            lock (_dictationLock)
             {
-                TouchActivity();
-                string err = _native.GetLastError();
-                if (string.IsNullOrWhiteSpace(err)) err = $"Could not start mic listening ({rc}).";
-                UpdateStatus(err);
-                return (false, err);
+                if (IsDisposed)
+                {
+                    disposedUnderLock = true;
+                }
+                else if (_isListening)
+                {
+                    alreadyListening = true;
+                }
+                else
+                {
+                    try { _native.SetNoiseCancellation(_noiseCancellationEnabled ? 1 : 0); } catch { }
+
+                    Array.Clear(_committedBuf, 0, _committedBuf.Length);
+                    Array.Clear(_partialBuf, 0, _partialBuf.Length);
+
+                    int rc = _native.DictationStart(
+                        TinyAsrModelCatalog.DefaultLanguageCode,
+                        autoStopOnSilence ? 1 : 0);
+
+                    if (rc != 0)
+                    {
+                        errorMessage = _native.GetLastError();
+                        if (string.IsNullOrWhiteSpace(errorMessage))
+                        {
+                            errorMessage = $"Could not start mic listening ({rc}).";
+                        }
+                    }
+                    else
+                    {
+                        _isListening = true;
+                        _isAssistantMode = assistantMode;
+                        _livePartial = "";
+                        started = true;
+                        statusToPublish = assistantMode ? "Listening for command..." : "Listening...";
+                    }
+                }
             }
 
-            _isListening = true;
-            _isAssistantMode = assistantMode;
-            _livePartial = "";
+            if (disposedUnderLock) return (false, "Voice service is disposed.");
+            if (alreadyListening) return (true, "Already listening.");
+
+            if (!started)
+            {
+                TouchActivity();
+                UpdateStatus(errorMessage);
+                return (false, errorMessage);
+            }
+
             TouchActivity();
-            UpdateStatus(assistantMode ? "Listening for command..." : "Listening...");
+            UpdateStatus(statusToPublish);
             return (true, _statusMessage);
         }
 
         public (string Committed, string Partial, bool IsActive, bool EouTriggered) PollListening()
         {
-            if (!_isListening) return ("", "", false, false);
+            if (IsDisposed || !_isListening) return ("", "", false, false);
 
-            Array.Clear(_committedBuf, 0, _committedBuf.Length);
-            Array.Clear(_partialBuf, 0, _partialBuf.Length);
+            lock (_dictationLock)
+            {
+                if (IsDisposed || !_isListening) return ("", "", false, false);
 
-            int rc = _native.DictationPoll(
-                _committedBuf, (UIntPtr)_committedBuf.Length,
-                _partialBuf, (UIntPtr)_partialBuf.Length,
-                out int isActive,
-                out int eouTriggered);
+                Array.Clear(_committedBuf, 0, _committedBuf.Length);
+                Array.Clear(_partialBuf, 0, _partialBuf.Length);
 
-            if (rc != 0) return ("", "", false, false);
+                int rc = _native.DictationPoll(
+                    _committedBuf, (UIntPtr)_committedBuf.Length,
+                    _partialBuf, (UIntPtr)_partialBuf.Length,
+                    out int isActive,
+                    out int eouTriggered);
 
-            string committed = ReadNullTerminatedUtf8(_committedBuf);
-            string partial = ReadNullTerminatedUtf8(_partialBuf);
-            _livePartial = partial;
-            return (committed, partial, isActive != 0, eouTriggered != 0);
+                if (rc != 0) return ("", "", false, false);
+
+                string committed = ReadNullTerminatedUtf8(_committedBuf);
+                string partial = ReadNullTerminatedUtf8(_partialBuf);
+                _livePartial = partial;
+                return (committed, partial, isActive != 0, eouTriggered != 0);
+            }
         }
 
         public string StopListening()
@@ -612,10 +757,19 @@ namespace IslandOS.UI
 
             try
             {
-                byte[] finalBuf = new byte[8192];
-                _native.DictationStop(finalBuf, (UIntPtr)finalBuf.Length);
-                string finalText = ReadNullTerminatedUtf8(finalBuf);
-                if (!_disposed)
+                string finalText;
+                lock (_dictationLock)
+                {
+                    _isListening = false;
+                    _livePartial = "";
+                    Array.Clear(_committedBuf, 0, _committedBuf.Length);
+                    Array.Clear(_partialBuf, 0, _partialBuf.Length);
+
+                    _native.DictationStop(_committedBuf, (UIntPtr)_committedBuf.Length);
+                    finalText = ReadNullTerminatedUtf8(_committedBuf);
+                }
+
+                if (!IsDisposed)
                 {
                     TouchActivity();
                     UpdateStatus("Offline · Ready");
@@ -661,12 +815,19 @@ namespace IslandOS.UI
             {
                 string finalText = await Task.Run(() =>
                 {
-                    byte[] finalBuf = new byte[8192];
-                    _native.DictationStop(finalBuf, (UIntPtr)finalBuf.Length);
-                    return ReadNullTerminatedUtf8(finalBuf);
+                    lock (_dictationLock)
+                    {
+                        _isListening = false;
+                        _livePartial = "";
+                        Array.Clear(_committedBuf, 0, _committedBuf.Length);
+                        Array.Clear(_partialBuf, 0, _partialBuf.Length);
+
+                        _native.DictationStop(_committedBuf, (UIntPtr)_committedBuf.Length);
+                        return ReadNullTerminatedUtf8(_committedBuf);
+                    }
                 }).ConfigureAwait(false);
 
-                if (!_disposed)
+                if (!IsDisposed)
                 {
                     TouchActivity();
                     UpdateStatus("Offline · Ready");
@@ -697,6 +858,12 @@ namespace IslandOS.UI
 
         public async Task<(bool Ok, string SrtPath, string Message)> GenerateRecordingCaptionsAsync(string mp4Path)
         {
+            if (IsDisposed)
+            {
+                TryClearRecordingCaptionAudio();
+                return (false, "", "Voice service is disposed.");
+            }
+
             if (string.IsNullOrWhiteSpace(mp4Path))
             {
                 TryClearRecordingCaptionAudio();
@@ -1009,10 +1176,70 @@ namespace IslandOS.UI
             try { StatusChanged?.Invoke(GetSnapshot()); } catch { }
         }
 
+        private bool TryBeginGateOp()
+        {
+            lock (_gateLifecycleLock)
+            {
+                if (_gateDisposeRequested || IsDisposed)
+                {
+                    return false;
+                }
+
+                _activeGateOps++;
+                return true;
+            }
+        }
+
+        private void EndGateOp()
+        {
+            bool shouldDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                _activeGateOps--;
+                if (_gateDisposeRequested && _activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    _gateResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeGateManagedResources();
+            }
+        }
+
+        private void RequestGateDispose()
+        {
+            bool shouldDispose = false;
+            lock (_gateLifecycleLock)
+            {
+                _gateDisposeRequested = true;
+                if (_activeGateOps == 0 && !_gateResourcesDisposed)
+                {
+                    _gateResourcesDisposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                DisposeGateManagedResources();
+            }
+        }
+
+        private void DisposeGateManagedResources()
+        {
+            try { _disposeCts.Dispose(); } catch { }
+            try { _downloadGate.Dispose(); } catch { }
+        }
+
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { _disposeCts.Cancel(); } catch { }
+
+            Stopwatch disposeSw = Stopwatch.StartNew();
             try
             {
                 Task<string> pendingStop;
@@ -1034,11 +1261,28 @@ namespace IslandOS.UI
 
             if (_modelsLoaded)
             {
-                try { _native.UnloadModels(); } catch { }
-                _modelsLoaded = false;
-                Interlocked.Exchange(ref _lastActivityTick, 0);
+                bool dictationLocked = false;
+                try
+                {
+                    int remainingMs = Math.Max(0, _disposeStopTimeoutMs - (int)disposeSw.ElapsedMilliseconds);
+                    dictationLocked = Monitor.TryEnter(_dictationLock, remainingMs);
+                    if (_modelsLoaded)
+                    {
+                        try { _native.UnloadModels(); } catch { }
+                        _modelsLoaded = false;
+                        Interlocked.Exchange(ref _lastActivityTick, 0);
+                    }
+                }
+                finally
+                {
+                    if (dictationLocked)
+                    {
+                        Monitor.Exit(_dictationLock);
+                    }
+                }
             }
-            try { _downloadGate.Dispose(); } catch { }
+
+            RequestGateDispose();
         }
     }
 
