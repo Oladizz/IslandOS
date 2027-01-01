@@ -1307,11 +1307,17 @@ namespace IslandOS.UI
             if (badges.ShowRamBadge)
             {
                 CollapsedRamIndicator.Visibility = Visibility.Visible;
-                CollapsedRamText.Text = $"RAM {_latestRamPercent}%";
-                string snoozeSuffix = _ramAlertHysteresisPolicy.IsSnoozedForSession ? " (popups snoozed)" : "";
-                AutomationProperties.SetName(CollapsedRamIndicator, $"High RAM warning: {_latestRamPercent}% used{snoozeSuffix}. Open System module");
-                bool critical = _latestRamPercent >= 90;
+                RamSeverityInfo ramSeverity = RamSeverityPresentation.Resolve(
+                    _latestRamPercent,
+                    _ramAlertThreshold,
+                    _ramAlertHysteresisPolicy.IsSnoozedForSession);
+                CollapsedRamIcon.Glyph = ramSeverity.CollapsedPillIconGlyph;
+                CollapsedRamText.Text = ramSeverity.CollapsedPillText;
+                AutomationHelper.SetAccessibleName(CollapsedRamIndicator, ramSeverity.CollapsedPillAccessibleName);
+                ToolTipService.SetToolTip(CollapsedRamIndicator, ramSeverity.CollapsedPillToolTip);
+                bool critical = ramSeverity.Tier == RamSeverityTier.Critical;
                 CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
+                CollapsedRamIndicator.BorderBrush = critical ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
                 CollapsedRamIcon.Foreground = critical ? _brushRamCritical : _brushRamWarning;
                 CollapsedRamText.Foreground = critical ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
             }
@@ -5073,11 +5079,11 @@ namespace IslandOS.UI
 
             if (CollapsedRamIndicator != null)
             {
-                ToolTipService.SetToolTip(
-                    CollapsedRamIndicator,
-                    snoozed
-                        ? "High RAM warning (popups snoozed this session) — click to open System, right-click to resume"
-                        : "High RAM warning — click to open System, right-click to snooze popups");
+                RamSeverityInfo ramSeverity = RamSeverityPresentation.Resolve(
+                    _latestRamPercent,
+                    _ramAlertThreshold,
+                    snoozed);
+                ToolTipService.SetToolTip(CollapsedRamIndicator, ramSeverity.CollapsedPillToolTip);
             }
 
             if (SysRamSnoozeBtn != null)
@@ -7684,28 +7690,31 @@ namespace IslandOS.UI
 
         private void ApplyRamOnlySnapshot(RamMetricsSnapshot ram, bool allowAlerts)
         {
+            int previousRamPercent = _latestRamPercent;
             _latestRamPercent = ram.RamPercent;
+            RamSeverityInfo ramSeverity = RamSeverityPresentation.Resolve(ram.RamPercent, _ramAlertThreshold);
 
             // Update Idle Carousel Metrics Slide (only when RAM % or severity band changes)
             if (MetricsSlideText != null)
             {
-                int ramBand = ram.RamPercent >= 90 ? 2 : (ram.RamPercent >= _ramAlertThreshold ? 1 : 0);
+                int ramBand = (int)ramSeverity.Tier;
                 if (ram.RamPercent != _lastMetricsSlideRamPercent || ramBand != _lastMetricsSlideRamBand)
                 {
                     _lastMetricsSlideRamPercent = ram.RamPercent;
                     _lastMetricsSlideRamBand = ramBand;
-                    MetricsSlideText.Text = $"RAM {ram.RamPercent}%";
-                    MetricsSlideIcon.Foreground = ramBand == 2
+                    MetricsSlideText.Text = ramSeverity.MetricsSlideText;
+                    MetricsSlideIcon.Glyph = ramSeverity.MetricsSlideIconGlyph;
+                    MetricsSlideIcon.Foreground = ramSeverity.Tier == RamSeverityTier.Critical
                         ? _brushRamCritical
-                        : (ramBand == 1 ? _brushRamWarning : _brushMetricsNormal);
+                        : (ramSeverity.Tier == RamSeverityTier.Warning ? _brushRamWarning : _brushMetricsNormal);
                 }
             }
 
             // High RAM Detection & Collapsed Alert (Hysteresis + Critical Escalation + Session Snooze)
             bool wasRamHigh = _isRamHigh;
             bool wasRamCritical = _isRamCritical;
-            _isRamHigh = ram.RamPercent >= _ramAlertThreshold;
-            _isRamCritical = ram.RamPercent >= RamAlertHysteresisPolicy.CriticalThresholdPercent;
+            _isRamHigh = ramSeverity.Tier != RamSeverityTier.Normal;
+            _isRamCritical = ramSeverity.Tier == RamSeverityTier.Critical;
             bool announcedViaDeviceAlert = false;
             RamAlertDecision ramAlertDecision = _ramAlertHysteresisPolicy.Evaluate(
                 ram.RamPercent,
@@ -7719,7 +7728,7 @@ namespace IslandOS.UI
                 ShowDeviceAlert(
                     critical ? "RAM Critical" : "High RAM",
                     $"{ram.RamPercent}% ({ram.RamUsedGb:F1} GB)",
-                    "\uE7BA",
+                    critical ? RamSeverityPresentation.CriticalGlyph : RamSeverityPresentation.WarningGlyph,
                     critical ? Windows.UI.Color.FromArgb(255, 248, 113, 113) : Windows.UI.Color.FromArgb(255, 251, 191, 36),
                     "System",
                     4200);
@@ -7743,6 +7752,10 @@ namespace IslandOS.UI
             {
                 UpdateCollapsedState();
             }
+            else if (_ramAlertEnabled && _isRamHigh && previousRamPercent != ram.RamPercent)
+            {
+                UpdateCollapsedState(recalculateSize: false);
+            }
         }
 
         private void ApplySystemMetricsSnapshot(SystemMetricsSnapshot snap, bool allowAlerts)
@@ -7760,6 +7773,7 @@ namespace IslandOS.UI
             {
                 SysCpuText.Text = $"{snap.CpuPercent}%";
                 SysCpuBar.Value = snap.CpuPercent;
+                AutomationHelper.SetProgressAccessibility(SysCpuBar, "CPU usage");
                 SysUptimeText.Text = snap.Uptime.TotalDays >= 1
                     ? $"Up {(int)snap.Uptime.TotalDays}d {snap.Uptime.Hours}h"
                     : $"Up {snap.Uptime.Hours}h {snap.Uptime.Minutes}m";
@@ -7768,17 +7782,36 @@ namespace IslandOS.UI
                 SysRamBar.Value = snap.RamPercent;
                 SysRamDetailText.Text = $"{snap.RamUsedGb:F1} / {snap.RamTotalGb:F1} GB";
 
-                bool ramCrit = snap.RamPercent >= 90;
-                bool ramWarn = snap.RamPercent >= _ramAlertThreshold;
+                RamSeverityInfo ramSeverity = RamSeverityPresentation.Resolve(snap.RamPercent, _ramAlertThreshold);
+                bool ramCrit = ramSeverity.Tier == RamSeverityTier.Critical;
+                bool ramWarn = ramSeverity.Tier == RamSeverityTier.Warning;
                 SolidColorBrush ramBrush = ramCrit
                     ? _brushRamCritical
                     : (ramWarn ? _brushRamWarning : _brushRamNormal);
                 SolidColorBrush ramBorderBrush = ramCrit
-                    ? (ramWarn ? _brushRamCriticalBorderWarn : _brushRamCriticalBorderNormal)
+                    ? _brushRamCriticalBorderWarn
                     : (ramWarn ? _brushRamWarningBorder : _brushRamNormalBorder);
                 SysRamBar.Foreground = ramBrush;
+                AutomationHelper.SetProgressAccessibility(SysRamBar, ramSeverity.GaugeAccessibleName);
+                SysRamIcon.Glyph = ramSeverity.CardIconGlyph;
                 SysRamIcon.Foreground = ramBrush;
                 SysRamCard.BorderBrush = ramBorderBrush;
+                if (SysRamSeverityBadge != null && SysRamSeverityBadgeText != null)
+                {
+                    if (ramSeverity.ShowCardBadge)
+                    {
+                        SysRamSeverityBadge.Visibility = Visibility.Visible;
+                        SysRamSeverityBadge.Background = ramCrit ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
+                        SysRamSeverityBadge.BorderBrush = ramCrit ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
+                        SysRamSeverityBadgeText.Text = ramSeverity.CardBadgeText;
+                        SysRamSeverityBadgeText.Foreground = ramCrit ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
+                    }
+                    else
+                    {
+                        SysRamSeverityBadge.Visibility = Visibility.Collapsed;
+                        SysRamSeverityBadgeText.Text = string.Empty;
+                    }
+                }
 
                 SysNetDownText.Text = $"↓ {SystemMetricsCollector.FormatSpeed(snap.NetDownBytesPerSec)}";
                 SysNetUpText.Text = $"↑ {SystemMetricsCollector.FormatSpeed(snap.NetUpBytesPerSec)}";
@@ -12362,6 +12395,9 @@ namespace IslandOS.UI
             {
                 FocusProgressRing.Value = pct;
                 FocusProgressRing.Foreground = accent;
+                AutomationHelper.SetProgressAccessibility(
+                    FocusProgressRing,
+                    _isBreakPhase ? "Break timer progress" : "Focus timer progress");
             }
 
             if (TimerEtaText != null)

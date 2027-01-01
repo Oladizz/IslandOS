@@ -673,5 +673,77 @@ namespace IslandOS.UI.Tests
             Assert.Contains("_appWindow.Show(false)", cameraCs, StringComparison.Ordinal);
             Assert.DoesNotContain("_window.Activate()", cameraCs, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public void AllProgressControls_HaveAccessibleNameLabeledByOrRawView()
+        {
+            var doc = LoadMainWindowXaml();
+            var progressTypes = new HashSet<string>(StringComparer.Ordinal) { "ProgressBar", "ProgressRing" };
+            var progressControls = doc.Descendants()
+                .Where(e => progressTypes.Contains(e.Name.LocalName))
+                .ToList();
+
+            Assert.NotEmpty(progressControls);
+
+            var offendingControls = new List<string>();
+            foreach (var element in progressControls)
+            {
+                bool hasName = HasNonEmptyAttribute(element, "AutomationProperties.Name");
+                bool hasLabeledBy = HasNonEmptyAttribute(element, "AutomationProperties.LabeledBy");
+                bool isRaw = string.Equals(
+                    GetAttributeValue(element, "AutomationProperties.AccessibilityView"),
+                    "Raw",
+                    StringComparison.Ordinal);
+
+                if (!hasName && !hasLabeledBy && !isRaw)
+                {
+                    string controlName = element.Attribute(XamlNs + "Name")?.Value ?? "<unnamed>";
+                    int lineNumber = (element as System.Xml.IXmlLineInfo)?.LineNumber ?? -1;
+                    offendingControls.Add($"{element.Name.LocalName} '{controlName}' (line {lineNumber})");
+                }
+            }
+
+            Assert.True(
+                offendingControls.Count == 0,
+                "ProgressBar/ProgressRing elements missing AutomationProperties.Name, AutomationProperties.LabeledBy, or AccessibilityView='Raw': " +
+                string.Join(", ", offendingControls));
+        }
+
+        [Theory]
+        [InlineData("MediaProgressBar")]
+        [InlineData("FocusProgressRing")]
+        [InlineData("SysCpuBar")]
+        [InlineData("SysRamBar")]
+        public void MonitoringAndMediaProgressControls_ExposeExplicitUiaName(string xName)
+        {
+            var doc = LoadMainWindowXaml();
+            var element = FindByName(doc, xName);
+
+            Assert.NotNull(element);
+            Assert.True(HasNonEmptyAttribute(element, "AutomationProperties.Name"), $"{xName} must define AutomationProperties.Name.");
+            Assert.NotEqual("Raw", GetAttributeValue(element, "AutomationProperties.AccessibilityView"));
+        }
+
+        [Fact]
+        public void SysRamCard_DefinesSeverityBadge_AndAutomationHelperDefinesSetProgressAccessibility()
+        {
+            var doc = LoadMainWindowXaml();
+            var ramCard = FindByName(doc, "SysRamCard");
+            Assert.NotNull(ramCard);
+
+            var badge = FindByName(ramCard, "SysRamSeverityBadge");
+            var badgeText = FindByName(ramCard, "SysRamSeverityBadgeText");
+            Assert.NotNull(badge);
+            Assert.NotNull(badgeText);
+
+            string helperCs = File.ReadAllText(LocateUiFile("Accessibility", "AutomationHelper.cs"));
+            Assert.Contains("public static void SetProgressAccessibility(", helperCs, StringComparison.Ordinal);
+
+            string mainCs = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            Assert.Contains("RamSeverityPresentation.Resolve(", mainCs, StringComparison.Ordinal);
+            Assert.Contains("AutomationHelper.SetProgressAccessibility(", mainCs, StringComparison.Ordinal);
+            Assert.Contains("Break timer progress", mainCs, StringComparison.Ordinal);
+            Assert.Contains("Focus timer progress", mainCs, StringComparison.Ordinal);
+        }
     }
 }
