@@ -47,6 +47,18 @@ namespace IslandOS.UI
         }
 
         /// <summary>
+        /// Returns true when a classic Win32 Edit control has the ES_PASSWORD style flag set.
+        /// Used as a fallback when UI Automation is unavailable or times out.
+        /// </summary>
+        public static bool IsWin32PasswordEditClass(
+            ReadOnlySpan<char> className,
+            int windowStyle)
+        {
+            return className.Equals("Edit".AsSpan(), StringComparison.OrdinalIgnoreCase)
+                && (windowStyle & EditPasswordStyleFlag) != 0;
+        }
+
+        /// <summary>
         /// Classifies whether a focused external window class name represents a non-password editable text input
         /// using zero-allocation ReadOnlySpan&lt;char&gt; comparisons.
         /// </summary>

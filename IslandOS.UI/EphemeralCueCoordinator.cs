@@ -487,6 +487,36 @@ namespace IslandOS.UI
             ActiveCueChanged?.Invoke(this, new ActiveCueChangedEventArgs(previous, null, wasCoalescedInPlace: false));
         }
 
+        /// <summary>
+        /// Dismisses the active cue if its coalesce key matches, and removes any queued entries with the same key.
+        /// Returns true if an active or queued cue was removed.
+        /// </summary>
+        public bool DismissByCoalesceKey(string coalesceKey, bool promoteNext = true)
+        {
+            if (string.IsNullOrEmpty(coalesceKey))
+            {
+                return false;
+            }
+
+            bool removedAny = false;
+            for (int i = _queue.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_queue[i].CoalesceKey, coalesceKey, StringComparison.Ordinal))
+                {
+                    _queue.RemoveAt(i);
+                    removedAny = true;
+                }
+            }
+
+            if (_activeCue != null && string.Equals(_activeCue.CoalesceKey, coalesceKey, StringComparison.Ordinal))
+            {
+                DismissActive(promoteNext);
+                removedAny = true;
+            }
+
+            return removedAny;
+        }
+
         public void ClearAll()
         {
             StopTimer();
