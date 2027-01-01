@@ -5070,7 +5070,7 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _hoverCollapseDelayTimer?.Stop();
-            if (!_isExpanded && _cueCoordinator?.HasActiveCue == true)
+            if (!_isExpanded && _cueCoordinator != null)
             {
                 _cueCoordinator.SetPointerHovered(true);
             }
@@ -5833,10 +5833,7 @@ namespace IslandOS.UI
 
         private void ShowIsland_Click(object sender, RoutedEventArgs e)
         {
-            _isHidden = false;
-            _appWindow?.Show();
-            ExpandIsland(activationSource: IslandActivationSource.PointerClick);
-            SyncAudioWaveformState();
+            ToggleIslandVisibility(IslandActivationSource.PointerClick);
         }
 
         private async Task ShutdownDataGuardBeforeExitAsync()
@@ -14751,7 +14748,7 @@ namespace IslandOS.UI
                 {
                     RecordStatusText.Text = $"Recording error: {errText}";
                 }
-                ShowNotificationBanner("RECORDING ERROR", "Recording stopped unexpectedly", errText, "\uE783");
+                ShowNotificationBanner("RECORDING ERROR", "Recording stopped unexpectedly", errText, "\uE783", "Record");
             }
             else if (ok && !string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
             {
@@ -19483,7 +19480,7 @@ namespace IslandOS.UI
                         switch (intent.Target)
                         {
                             case "expand":
-                                ExpandIsland(activationSource: IslandActivationSource.KeyboardHotkey);
+                                ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.KeyboardHotkey);
                                 reply = "Expanded Island.";
                                 break;
                             case "collapse":

@@ -293,12 +293,18 @@ namespace IslandOS.UI
         public EphemeralCueEntry ActiveCue => _activeCue;
         public EphemeralCueKind? ActiveCueKind => _activeCue?.Kind;
         public bool HasActiveCue => _activeCue != null;
-        public bool HasActiveInteractiveCue => _activeCue != null;
+        public bool HasActiveInteractiveCue => _activeCue != null && IsInteractiveCueKind(_activeCue.Kind);
         public int PendingCount => _queue.Count;
         public bool IsPointerHovered => _isPointerHovered;
         public bool IsFocusPaused => _isFocusPaused;
-        public bool IsTimerPaused => _isPointerHovered || _isFocusPaused;
+        public bool IsTimerPaused => (_isPointerHovered && HasActiveInteractiveCue) || _isFocusPaused;
         public long RemainingDurationMs => _remainingDurationMs;
+
+        public static bool IsInteractiveCueKind(EphemeralCueKind kind)
+        {
+            return kind == EphemeralCueKind.NotificationBanner ||
+                   kind == EphemeralCueKind.OsdHud;
+        }
 
         public static bool IsPassiveCueSuppressed(UserNotificationState state)
         {
