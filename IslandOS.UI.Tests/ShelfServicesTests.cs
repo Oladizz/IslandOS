@@ -556,5 +556,267 @@ namespace IslandOS.UI.Tests
             Assert.Null(card.Thumbnail);
             Assert.Equal(0, loader.CacheCount);
         }
+
+        [Theory]
+        [InlineData(false, true, true, true)]
+        [InlineData(false, false, false, false)]
+        [InlineData(false, true, false, false)]
+        [InlineData(true, true, true, false)]
+        [InlineData(true, false, false, false)]
+        public void ShelfDragDwellCoordinator_ShouldAcceptDragPayload_ValidatesStorageItemsAndInternalDrag(
+            bool isDraggingFromShelf,
+            bool hasDataView,
+            bool containsStorageItems,
+            bool expectedAccepted)
+        {
+            bool actual = ShelfDragDwellCoordinator.ShouldAcceptDragPayload(
+                isDraggingFromShelf,
+                hasDataView,
+                containsStorageItems);
+
+            Assert.Equal(expectedAccepted, actual);
+        }
+
+        [Fact]
+        public void ShelfDragDwellCoordinator_DwellLifecycleAndCancellation_PreventsStaleExpansion()
+        {
+            var coordinator = new ShelfDragDwellCoordinator();
+
+            // Non-file payload is rejected and never arms dwell.
+            Assert.False(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: false,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.False(coordinator.IsPending);
+
+            // Valid file payload arms dwell when collapsed.
+            Assert.True(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: true,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.True(coordinator.IsPending);
+
+            // Nested DragEnter while already pending does not restart timer.
+            Assert.False(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: true,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.True(coordinator.IsPending);
+
+            // DragLeave / drop / cleanup cancels dwell so stale tick cannot expand.
+            Assert.True(coordinator.Cancel());
+            Assert.False(coordinator.IsPending);
+            Assert.False(coordinator.CompleteDwell(
+                isDraggingFromShelf: false,
+                isPointerStillInside: true,
+                isExpanded: false,
+                activeTab: "Media"));
+
+            // Re-arm and verify cursor leaving pill bounds before tick suppresses expansion.
+            Assert.True(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: true,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.False(coordinator.CompleteDwell(
+                isDraggingFromShelf: false,
+                isPointerStillInside: false,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.False(coordinator.IsPending);
+
+            // Re-arm and verify dragging from Shelf before tick suppresses expansion.
+            Assert.True(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: true,
+                isExpanded: true,
+                activeTab: "Media"));
+            Assert.False(coordinator.CompleteDwell(
+                isDraggingFromShelf: true,
+                isPointerStillInside: true,
+                isExpanded: true,
+                activeTab: "Media"));
+
+            // Re-arm and complete cleanly when cursor remains inside pill bounds.
+            Assert.True(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: true,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.True(coordinator.CompleteDwell(
+                isDraggingFromShelf: false,
+                isPointerStillInside: true,
+                isExpanded: false,
+                activeTab: "Media"));
+            Assert.False(coordinator.IsPending);
+
+            // Already expanded on Shelf does not arm dwell.
+            Assert.False(coordinator.TryBeginDwell(
+                isDraggingFromShelf: false,
+                hasDataView: true,
+                containsStorageItems: true,
+                isExpanded: true,
+                activeTab: "Shelf"));
+            Assert.False(coordinator.IsPending);
+        }
+
+        [Fact]
+        public void ShelfDropClassifier_FolderOnlyDrop_ReturnsFolderRejectionMessage()
+        {
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Drop\Projects",
+                @"C:\Drop\Photos"
+            };
+
+            var classification = ShelfDropClassifier.Classify(
+                candidatePaths: folders,
+                existingShelfPaths: Array.Empty<string>(),
+                fileExists: _ => false,
+                directoryExists: p => folders.Contains(p));
+
+            Assert.Empty(classification.ValidFiles);
+            Assert.Equal(2, classification.FolderCount);
+            Assert.Equal(0, classification.DuplicateCount);
+            Assert.Equal(0, classification.UnsupportedCount);
+            Assert.Equal("Folders aren't supported on Shelf", ShelfDropClassifier.FormatStatusMessage(classification));
+        }
+
+        [Fact]
+        public void ShelfDropClassifier_DuplicateFilesOnly_ReturnsSingularAndPluralMessages()
+        {
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Shelf\report.pdf",
+                @"C:\Shelf\notes.txt"
+            };
+
+            var singleDuplicate = ShelfDropClassifier.Classify(
+                candidatePaths: new[] { @"C:\Shelf\REPORT.PDF" },
+                existingShelfPaths: new[] { @"C:\Shelf\report.pdf" },
+                fileExists: p => files.Contains(p),
+                directoryExists: _ => false);
+
+            Assert.Empty(singleDuplicate.ValidFiles);
+            Assert.Equal(1, singleDuplicate.DuplicateCount);
+            Assert.Equal("File already on Shelf", ShelfDropClassifier.FormatStatusMessage(singleDuplicate));
+
+            var multiDuplicate = ShelfDropClassifier.Classify(
+                candidatePaths: new[] { @"C:\Shelf\report.pdf", @"C:\Shelf\notes.txt" },
+                existingShelfPaths: new[] { @"C:\Shelf\report.pdf", @"C:\Shelf\notes.txt" },
+                fileExists: p => files.Contains(p),
+                directoryExists: _ => false);
+
+            Assert.Empty(multiDuplicate.ValidFiles);
+            Assert.Equal(2, multiDuplicate.DuplicateCount);
+            Assert.Equal("Files already on Shelf", ShelfDropClassifier.FormatStatusMessage(multiDuplicate));
+        }
+
+        [Fact]
+        public void ShelfDropClassifier_MixedValidFilesAndFolders_ReturnsConciseFeedbackAndPreservesValidFiles()
+        {
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Drop\a.png",
+                @"C:\Drop\b.pdf",
+                @"C:\Drop\existing.txt"
+            };
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Drop\SubFolder"
+            };
+
+            // Valid files + folder
+            var mixedFilesAndFolder = ShelfDropClassifier.Classify(
+                candidatePaths: new[] { @"C:\Drop\a.png", @"C:\Drop\b.pdf", @"C:\Drop\SubFolder" },
+                existingShelfPaths: Array.Empty<string>(),
+                fileExists: p => files.Contains(p),
+                directoryExists: p => folders.Contains(p));
+
+            Assert.Equal(new[] { @"C:\Drop\a.png", @"C:\Drop\b.pdf" }, mixedFilesAndFolder.ValidFiles);
+            Assert.Equal(1, mixedFilesAndFolder.FolderCount);
+            Assert.Equal("Added 2 files (1 folder skipped)", ShelfDropClassifier.FormatStatusMessage(mixedFilesAndFolder));
+
+            // Valid file + folder + duplicate + unsupported
+            var mixedAll = ShelfDropClassifier.Classify(
+                candidatePaths: new[]
+                {
+                    @"C:\Drop\a.png",
+                    @"C:\Drop\a.png",
+                    @"C:\Drop\existing.txt",
+                    @"C:\Drop\SubFolder",
+                    "",
+                    @"C:\Drop\missing.bin"
+                },
+                existingShelfPaths: new[] { @"C:\Drop\existing.txt" },
+                fileExists: p => files.Contains(p),
+                directoryExists: p => folders.Contains(p));
+
+            Assert.Equal(new[] { @"C:\Drop\a.png" }, mixedAll.ValidFiles);
+            Assert.Equal(1, mixedAll.FolderCount);
+            Assert.Equal(2, mixedAll.DuplicateCount);
+            Assert.Equal(2, mixedAll.UnsupportedCount);
+            Assert.Equal(
+                "Added 1 file (1 folder, 2 duplicates, 2 unsupported skipped)",
+                ShelfDropClassifier.FormatStatusMessage(mixedAll));
+
+            // Pure valid files return null so UpdateShelfHeaderAndSize keeps default file count text.
+            var pureValid = ShelfDropClassifier.Classify(
+                candidatePaths: new[] { @"C:\Drop\a.png" },
+                existingShelfPaths: Array.Empty<string>(),
+                fileExists: p => files.Contains(p),
+                directoryExists: _ => false);
+
+            Assert.Single(pureValid.ValidFiles);
+            Assert.Equal(0, pureValid.SkippedCount);
+            Assert.Null(ShelfDropClassifier.FormatStatusMessage(pureValid));
+        }
+
+        [Fact]
+        public void ShelfDropClassifier_UnsupportedOrMixedZeroValidDrop_ReturnsClearFeedback()
+        {
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Drop\Docs"
+            };
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                @"C:\Drop\already.txt"
+            };
+
+            var emptyDrop = ShelfDropClassifier.Classify(
+                candidatePaths: Array.Empty<string>(),
+                existingShelfPaths: Array.Empty<string>(),
+                fileExists: _ => false,
+                directoryExists: _ => false);
+            Assert.Equal(ShelfDropClassifier.UnsupportedPayloadMessage, ShelfDropClassifier.FormatStatusMessage(emptyDrop));
+
+            var unsupportedOnly = ShelfDropClassifier.Classify(
+                candidatePaths: new[] { "", "   ", @"C:\Drop\nonexistent.xyz" },
+                existingShelfPaths: Array.Empty<string>(),
+                fileExists: _ => false,
+                directoryExists: _ => false);
+            Assert.Equal(3, unsupportedOnly.UnsupportedCount);
+            Assert.Equal(ShelfDropClassifier.UnsupportedPayloadMessage, ShelfDropClassifier.FormatStatusMessage(unsupportedOnly));
+
+            var folderAndDuplicate = ShelfDropClassifier.Classify(
+                candidatePaths: new[] { @"C:\Drop\Docs", @"C:\Drop\already.txt" },
+                existingShelfPaths: new[] { @"C:\Drop\already.txt" },
+                fileExists: p => files.Contains(p),
+                directoryExists: p => folders.Contains(p));
+            Assert.Empty(folderAndDuplicate.ValidFiles);
+            Assert.Equal(
+                "No files added (1 folder, 1 duplicate skipped)",
+                ShelfDropClassifier.FormatStatusMessage(folderAndDuplicate));
+        }
     }
 }

@@ -67,6 +67,8 @@ namespace IslandOS.UI
         private DispatcherTimer _postCollapseHygieneTimer;
         private DispatcherTimer _voiceIdleUnloadTimer;
         private DispatcherTimer _hoverExpandDwellTimer;
+        private DispatcherTimer _dragExpandDwellTimer;
+        private readonly ShelfDragDwellCoordinator _shelfDragDwellCoordinator = new ShelfDragDwellCoordinator();
         private DispatcherTimer _hoverCollapseDelayTimer;
         private DispatcherTimer _moreTabsHoverCloseTimer;
         private DispatcherTimer _clipboardSearchDebounceTimer;
@@ -1055,6 +1057,9 @@ namespace IslandOS.UI
 
                 _hoverExpandDwellTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs) };
                 _hoverExpandDwellTimer.Tick += HoverExpandDwellTimer_Tick;
+
+                _dragExpandDwellTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs) };
+                _dragExpandDwellTimer.Tick += DragExpandDwellTimer_Tick;
 
                 _hoverCollapseDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
                 _hoverCollapseDelayTimer.Tick += HoverCollapseDelayTimer_Tick;
@@ -5161,13 +5166,99 @@ namespace IslandOS.UI
             }
         }
 
+        private static bool HasStorageItemsPayload(DataPackageView dataView)
+        {
+            if (dataView == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return dataView.Contains(StandardDataFormats.StorageItems);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void CancelPendingDragDwell()
+        {
+            _dragExpandDwellTimer?.Stop();
+            _shelfDragDwellCoordinator.Cancel();
+        }
+
         private void Island_DragEnter(object sender, DragEventArgs e)
         {
-            if (_isDraggingFromShelf) return;
+            bool hasDataView = e.DataView != null;
+            bool hasStorageItems = HasStorageItemsPayload(e.DataView);
+            if (!ShelfDragDwellCoordinator.ShouldAcceptDragPayload(
+                    _isDraggingFromShelf,
+                    hasDataView,
+                    hasStorageItems))
+            {
+                CancelPendingDragDwell();
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
+
+            if (_shelfDragDwellCoordinator.TryBeginDwell(
+                    _isDraggingFromShelf,
+                    hasDataView,
+                    hasStorageItems,
+                    _isExpanded,
+                    _activeTab))
+            {
+                if (_dragExpandDwellTimer != null)
+                {
+                    _dragExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
+                    _dragExpandDwellTimer.Stop();
+                    _dragExpandDwellTimer.Start();
+                }
+            }
+        }
+
+        private void Island_DragLeave(object sender, DragEventArgs e)
+        {
+            if (GetCursorPos(out POINT pt) &&
+                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH))
+            {
+                return;
+            }
+
+            CancelPendingDragDwell();
+        }
+
+        private void DragExpandDwellTimer_Tick(object sender, object e)
+        {
+            _dragExpandDwellTimer?.Stop();
+
+            if (_hardwareMonitorsDisposed)
+            {
+                _shelfDragDwellCoordinator.Cancel();
+                return;
+            }
+
+            bool isInside = GetCursorPos(out POINT pt) &&
+                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
+
+            if (!_shelfDragDwellCoordinator.CompleteDwell(
+                    _isDraggingFromShelf,
+                    isPointerStillInside: isInside,
+                    _isExpanded,
+                    _activeTab))
+            {
+                return;
+            }
+
             CancelPendingHoverExpand(recalculateSize: false);
             _activeTab = "Shelf";
             EnsureShelfHydrated();
-            if (!_isExpanded) ExpandIsland("Shelf", IslandActivationSource.PointerHover);
+            if (!_isExpanded)
+            {
+                ExpandIsland("Shelf", IslandActivationSource.PointerHover);
+            }
             else
             {
                 SelectTabUI("Shelf");
@@ -9497,6 +9588,7 @@ namespace IslandOS.UI
             try { _postCollapseHygieneTimer?.Stop(); } catch { }
             try { _voiceIdleUnloadTimer?.Stop(); } catch { }
             try { _hoverExpandDwellTimer?.Stop(); } catch { }
+            try { CancelPendingDragDwell(); } catch { }
             try { _hoverCollapseDelayTimer?.Stop(); } catch { }
             try { _moreTabsHoverCloseTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
@@ -12527,6 +12619,7 @@ namespace IslandOS.UI
                     }
 
                     _isDraggingFromShelf = true;
+                    CancelPendingDragDwell();
                     args.Data.RequestedOperation = DataPackageOperation.Copy;
 
                     if (item.IsImage && !string.IsNullOrWhiteSpace(item.ImagePath) && File.Exists(item.ImagePath))
@@ -13952,6 +14045,7 @@ namespace IslandOS.UI
                 }
 
                 _isDraggingFromShelf = true;
+                CancelPendingDragDwell();
                 var deferral = args.GetDeferral();
                 try
                 {
@@ -14014,35 +14108,43 @@ namespace IslandOS.UI
 
         private void Shelf_DragOver(object sender, DragEventArgs e)
         {
-            e.AcceptedOperation = DataPackageOperation.Copy;
+            bool accept = ShelfDragDwellCoordinator.ShouldAcceptDragPayload(
+                _isDraggingFromShelf,
+                hasDataView: e.DataView != null,
+                containsStorageItems: HasStorageItemsPayload(e.DataView));
+            e.AcceptedOperation = accept ? DataPackageOperation.Copy : DataPackageOperation.None;
         }
 
         private void Shelf_Drop(object sender, DragEventArgs e)
         {
             RunUiAction(nameof(Shelf_Drop), async () =>
             {
+                CancelPendingDragDwell();
                 if (_isDraggingFromShelf) return;
                 EnsureShelfHydrated();
-                if (e.DataView.Contains(StandardDataFormats.StorageItems))
+                if (!HasStorageItemsPayload(e.DataView))
                 {
-                    var items = await e.DataView.GetStorageItemsAsync();
-                    var candidatePaths = items
-                        .Select(item => item.Path)
-                        .Where(path => !string.IsNullOrWhiteSpace(path))
-                        .ToList();
+                    ShowShelfStatusFeedback(ShelfDropClassifier.UnsupportedPayloadMessage);
+                    return;
+                }
 
-                    if (candidatePaths.Count == 0)
-                    {
-                        return;
-                    }
+                var items = await e.DataView.GetStorageItemsAsync();
+                var candidatePaths = items?.Select(item => item?.Path).ToList() ?? new List<string>();
+                var existingSnapshot = _shelfController.Files.ToList();
 
-                    var existingPaths = await Task.Run(() => candidatePaths.Where(File.Exists).ToList());
-                    var added = _shelfController.AddFiles(existingPaths);
-                    if (added.Count > 0)
-                    {
-                        SaveShelf();
-                        UpdateShelfHeaderAndSize();
-                    }
+                var classification = await Task.Run(() => ShelfDropClassifier.Classify(candidatePaths, existingSnapshot));
+                var added = _shelfController.AddFiles(classification.ValidFiles);
+                string feedbackMessage = ShelfDropClassifier.FormatStatusMessage(classification, added.Count);
+
+                if (added.Count > 0)
+                {
+                    SaveShelf();
+                    UpdateShelfHeaderAndSize(announce: string.IsNullOrEmpty(feedbackMessage));
+                }
+
+                if (!string.IsNullOrEmpty(feedbackMessage))
+                {
+                    ShowShelfStatusFeedback(feedbackMessage);
                 }
             });
         }
