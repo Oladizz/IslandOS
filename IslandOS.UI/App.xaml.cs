@@ -20,6 +20,7 @@ namespace IslandOS.UI
         {
             try
             {
+                UiExceptionGuard.CrashLogger = WriteCrashLog;
                 AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
                 AppDomain.CurrentDomain.ProcessExit += CurrentDomain_ProcessExit;
                 TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;

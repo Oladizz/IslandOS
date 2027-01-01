@@ -41,6 +41,7 @@
 
   <ItemGroup>
     <TrimmerRootAssembly Include="IslandOS" />
+    <TrimmerRootAssembly Include="IslandOS.AppCore" />
     <TrimmerRootAssembly Include="H.NotifyIcon.WinUI" />
     <TrimmerRootAssembly Include="H.NotifyIcon" />
   </ItemGroup>
@@ -52,6 +53,10 @@
     <Content Include="Assets\IslandOS.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\IslandOS.AppCore\IslandOS.AppCore.csproj" />
   </ItemGroup>
 
   <ItemGroup>
