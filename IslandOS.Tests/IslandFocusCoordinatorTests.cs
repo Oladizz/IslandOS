@@ -378,5 +378,120 @@ namespace IslandOS.Tests
             Assert.Contains(logged, entry => entry.Stage.Contains("SetNoActivateStyle") && entry.Ex.Message == "getStyle boom");
             Assert.Contains(logged, entry => entry.Stage.Contains("TryRestorePreviousForegroundWindow") && entry.Ex.Message == "isWindow boom");
         }
+
+        [Fact]
+        public void ShouldCollapseOnForegroundLoss_SuppressesCollapseDuringAndRightAfterSelfDemote()
+        {
+            var priorExternalHwnd = new IntPtr(0x1001);
+            var otherExternalHwnd = new IntPtr(0x3003);
+            var islandHwnd = new IntPtr(0x2002);
+            IntPtr currentForeground = priorExternalHwnd;
+            long nowTick = 10_000;
+            bool? collapseDuringSyncDeactivate = null;
+
+            IslandFocusCoordinator coordinator = null!;
+            coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => currentForeground,
+                isWindow: _ => true,
+                setForegroundWindow: hwnd =>
+                {
+                    currentForeground = hwnd;
+                    if (hwnd == priorExternalHwnd)
+                    {
+                        // Simulate synchronous WM_ACTIVATE(WA_INACTIVE) fired inside SetForegroundWindow
+                        collapseDuringSyncDeactivate = coordinator.ShouldCollapseOnForegroundLoss(
+                            isExpanded: true,
+                            isDragging: false,
+                            hasOpenPopups: false,
+                            lastExpandTick: 5_000,
+                            nowTick: nowTick,
+                            newForegroundHwnd: currentForeground,
+                            isNewForegroundSameProcess: false);
+                    }
+                    return true;
+                },
+                getWindowLong: (_, _) => 0,
+                setWindowLong: (_, _, s) => s,
+                getTickCount: () => nowTick);
+
+            coordinator.PromoteInputFocus(islandHwnd, IslandActivationSource.TextInput);
+            Assert.True(coordinator.DemoteInputFocus(islandHwnd, restorePreviousFocus: true));
+
+            // Synchronous deactivation inside DemoteInputFocus must NOT collapse
+            Assert.False(collapseDuringSyncDeactivate);
+
+            // Asynchronous EVENT_SYSTEM_FOREGROUND for the restored prior HWND within grace window must NOT collapse
+            nowTick += 60;
+            Assert.False(coordinator.ShouldCollapseOnForegroundLoss(
+                isExpanded: true,
+                isDragging: false,
+                hasOpenPopups: false,
+                lastExpandTick: 5_000,
+                nowTick: nowTick,
+                newForegroundHwnd: priorExternalHwnd,
+                isNewForegroundSameProcess: false));
+
+            // Clicking a DIFFERENT external window even within the grace window MUST collapse
+            Assert.True(coordinator.ShouldCollapseOnForegroundLoss(
+                isExpanded: true,
+                isDragging: false,
+                hasOpenPopups: false,
+                lastExpandTick: 5_000,
+                nowTick: nowTick,
+                newForegroundHwnd: otherExternalHwnd,
+                isNewForegroundSameProcess: false));
+
+            // After grace window expires, activating even the prior external window MUST collapse
+            nowTick += 400;
+            Assert.True(coordinator.ShouldCollapseOnForegroundLoss(
+                isExpanded: true,
+                isDragging: false,
+                hasOpenPopups: false,
+                lastExpandTick: 5_000,
+                nowTick: nowTick,
+                newForegroundHwnd: priorExternalHwnd,
+                isNewForegroundSameProcess: false));
+        }
+
+        [Fact]
+        public void ShouldCollapseOnForegroundLoss_SuppressesCollapseForSameProcessPopupOrOpenPopup()
+        {
+            var popupHwnd = new IntPtr(0x4004);
+            var externalHwnd = new IntPtr(0x1001);
+            var coordinator = new IslandFocusCoordinator(
+                getForegroundWindow: () => popupHwnd,
+                isWindow: _ => true,
+                setForegroundWindow: _ => true);
+
+            // Same-process popup HWND (e.g. WinUI 3 MenuFlyout) must NOT collapse
+            Assert.False(coordinator.ShouldCollapseOnForegroundLoss(
+                isExpanded: true,
+                isDragging: false,
+                hasOpenPopups: false,
+                lastExpandTick: 1_000,
+                nowTick: 5_000,
+                newForegroundHwnd: popupHwnd,
+                isNewForegroundSameProcess: true));
+
+            // Open popup / popup override active must NOT collapse
+            Assert.False(coordinator.ShouldCollapseOnForegroundLoss(
+                isExpanded: true,
+                isDragging: false,
+                hasOpenPopups: true,
+                lastExpandTick: 1_000,
+                nowTick: 5_000,
+                newForegroundHwnd: externalHwnd,
+                isNewForegroundSameProcess: false));
+
+            // Real external window click with no open popups MUST collapse
+            Assert.True(coordinator.ShouldCollapseOnForegroundLoss(
+                isExpanded: true,
+                isDragging: false,
+                hasOpenPopups: false,
+                lastExpandTick: 1_000,
+                nowTick: 5_000,
+                newForegroundHwnd: externalHwnd,
+                isNewForegroundSameProcess: false));
+        }
     }
 }
