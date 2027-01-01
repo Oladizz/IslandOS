@@ -34,7 +34,10 @@ namespace IslandOS.UI
         bool ShowPomodoroBadge,
         bool ShowTaskBadge,
         bool ShowMeetingBadge = false,
-        bool ShowKeepAwakeBadge = false)
+        bool ShowKeepAwakeBadge = false,
+        bool ShowMicMutedBadge = false,
+        bool ShowMicPrivacyBadge = false,
+        bool ShowCameraPrivacyBadge = false)
     {
         public static CollapsedStatusBadgesState None => default;
 
@@ -46,7 +49,10 @@ namespace IslandOS.UI
             + (ShowPomodoroBadge ? 1 : 0)
             + (ShowTaskBadge ? 1 : 0)
             + (ShowMeetingBadge ? 1 : 0)
-            + (ShowKeepAwakeBadge ? 1 : 0);
+            + (ShowKeepAwakeBadge ? 1 : 0)
+            + (ShowMicMutedBadge ? 1 : 0)
+            + (ShowMicPrivacyBadge ? 1 : 0)
+            + (ShowCameraPrivacyBadge ? 1 : 0);
 
         public bool HasAnyVisible => VisibleCount > 0;
     }
@@ -185,6 +191,8 @@ namespace IslandOS.UI
         public const double TaskBadgeWidthDip = 46;
         public const double MeetingBadgeWidthDip = 58;
         public const double KeepAwakeBadgeWidthDip = 58;
+        public const double MicMutedBadgeWidthDip = 22;
+        public const double PrivacyDotBadgeWidthDip = 12;
 
         public const double ExpandedTabLogicalWidthDip = 516;
         public const double CollapsedPillCornerRadiusDip = 21;
@@ -652,6 +660,9 @@ namespace IslandOS.UI
             if (badges.ShowTaskBadge) width += TaskBadgeWidthDip;
             if (badges.ShowMeetingBadge) width += MeetingBadgeWidthDip;
             if (badges.ShowKeepAwakeBadge) width += KeepAwakeBadgeWidthDip;
+            if (badges.ShowMicMutedBadge) width += MicMutedBadgeWidthDip;
+            if (badges.ShowMicPrivacyBadge) width += PrivacyDotBadgeWidthDip;
+            if (badges.ShowCameraPrivacyBadge) width += PrivacyDotBadgeWidthDip;
 
             width += (count - 1) * BadgeRailItemSpacingDip;
             return width;

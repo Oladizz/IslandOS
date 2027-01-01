@@ -272,7 +272,9 @@ namespace IslandOS.UI
         private int _lastVolumePercent = -1;
         private bool _lastVolumeMuted = false;
         private bool _lastMicMuted = false;
+        private bool _micMuteInitialized = false;
         private string _cachedAudioDeviceName = "";
+        private bool _audioOutputDeviceInitialized = false;
         private bool _suppressVolumeSlider = false;
         private int _lastBrightnessPercent = -1;
         private int _lastConfirmedBrightnessPercent = -1;
@@ -284,6 +286,11 @@ namespace IslandOS.UI
 
         // OS Callback Handles & Subscription State
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
+        private IntPtr _usbNotifyHandle = IntPtr.Zero;
+        private PrivacyIndicatorMonitor _privacyMonitor;
+        private PrivacyUsageState _privacyUsageState = PrivacyUsageState.None;
+        private readonly DeviceAlertDeduplicator _deviceAlertDeduplicator = new DeviceAlertDeduplicator();
+        private int _deviceAlertCoalesceVersion = 0;
         private bool _isCapsLockMonitoringActive = false;
         private bool _capsLockEventSubscribed = false;
         private readonly HardwareMonitorLifecycleController _hardwareMonitorLifecycle = new HardwareMonitorLifecycleController();
@@ -1105,6 +1112,9 @@ namespace IslandOS.UI
             bool showTasks = pendingTasks > 0;
             bool showMeeting = _activeUpcomingMeeting != null && !_isRecordingActive && !_isVoiceListeningActive;
             bool showKeepAwake = _desktopUtilityController.IsKeepAwakeActive && !_isRecordingActive && !_isVoiceListeningActive;
+            bool showMicMuted = _lastMicMuted && !_isRecordingActive && !_isVoiceListeningActive;
+            bool showMicPrivacy = _privacyUsageState.IsMicInUse && !_isRecordingActive && !_isVoiceListeningActive;
+            bool showCameraPrivacy = _privacyUsageState.IsCameraInUse && !_isRecordingActive && !_isVoiceListeningActive;
 
             return new CollapsedStatusBadgesState(
                 ShowRamBadge: showRam,
@@ -1114,7 +1124,10 @@ namespace IslandOS.UI
                 ShowPomodoroBadge: showPomodoro,
                 ShowTaskBadge: showTasks,
                 ShowMeetingBadge: showMeeting,
-                ShowKeepAwakeBadge: showKeepAwake);
+                ShowKeepAwakeBadge: showKeepAwake,
+                ShowMicMutedBadge: showMicMuted,
+                ShowMicPrivacyBadge: showMicPrivacy,
+                ShowCameraPrivacyBadge: showCameraPrivacy);
         }
 
         private void UpdateCollapsedState(bool recalculateSize = true)
@@ -1225,6 +1238,47 @@ namespace IslandOS.UI
                 else
                 {
                     CollapsedMeetingIndicator.Visibility = Visibility.Collapsed;
+                }
+            }
+
+            if (CollapsedMicMuteIndicator != null)
+            {
+                CollapsedMicMuteIndicator.Visibility = badges.ShowMicMutedBadge
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            }
+
+            if (CollapsedMicPrivacyIndicator != null)
+            {
+                if (badges.ShowMicPrivacyBadge)
+                {
+                    CollapsedMicPrivacyIndicator.Visibility = Visibility.Visible;
+                    string micLabel = string.IsNullOrWhiteSpace(_privacyUsageState.MicAppName)
+                        ? "Microphone in use"
+                        : $"Microphone in use by {_privacyUsageState.MicAppName}";
+                    ToolTipService.SetToolTip(CollapsedMicPrivacyIndicator, micLabel);
+                    AutomationProperties.SetName(CollapsedMicPrivacyIndicator, micLabel);
+                }
+                else
+                {
+                    CollapsedMicPrivacyIndicator.Visibility = Visibility.Collapsed;
+                }
+            }
+
+            if (CollapsedCameraPrivacyIndicator != null)
+            {
+                if (badges.ShowCameraPrivacyBadge)
+                {
+                    CollapsedCameraPrivacyIndicator.Visibility = Visibility.Visible;
+                    string camLabel = string.IsNullOrWhiteSpace(_privacyUsageState.CameraAppName)
+                        ? "Camera in use"
+                        : $"Camera in use by {_privacyUsageState.CameraAppName}";
+                    ToolTipService.SetToolTip(CollapsedCameraPrivacyIndicator, camLabel);
+                    AutomationProperties.SetName(CollapsedCameraPrivacyIndicator, camLabel);
+                }
+                else
+                {
+                    CollapsedCameraPrivacyIndicator.Visibility = Visibility.Collapsed;
                 }
             }
 
@@ -2042,8 +2096,9 @@ namespace IslandOS.UI
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
                 RegisterClipboardFormatListener();
 
-                // Event-driven OS callbacks for display brightness
+                // Event-driven OS callbacks for display brightness and USB device changes
                 _brightnessNotifyHandle = BrightnessController.RegisterBrightnessNotification(_hwnd);
+                _usbNotifyHandle = UsbDeviceMonitor.RegisterUsbDeviceNotification(_hwnd);
 
                 // Hover/click-outside hit-testing timer only runs while expanded (saves CPU when idle)
                 _instance = this;
@@ -2251,6 +2306,18 @@ namespace IslandOS.UI
                     if (BrightnessController.TryParsePowerBroadcastBrightness(lParam, out int brightnessPercent))
                     {
                         DispatcherQueue.TryEnqueue(() => OnBrightnessPowerSettingChanged(brightnessPercent));
+                    }
+                }
+                else if (uMsg == UsbDeviceMonitor.WM_DEVICECHANGE && lParam != IntPtr.Zero)
+                {
+                    if (!_hardwareMonitorsDisposed && UsbDeviceMonitor.TryParseDeviceChange(wParam, lParam, out UsbDeviceChangeEvent rawUsb))
+                    {
+                        _ = Task.Run(() =>
+                        {
+                            if (_hardwareMonitorsDisposed) return;
+                            UsbDeviceChangeEvent resolved = UsbDeviceMonitor.ResolveFriendlyName(rawUsb);
+                            OnUsbDeviceChanged(resolved);
+                        });
                     }
                 }
                 else if (uMsg == WM_INPUT && lParam != IntPtr.Zero)
@@ -4235,6 +4302,11 @@ namespace IslandOS.UI
             ExpandIsland("System");
         }
 
+        private void CollapsedMicMuteIndicator_Click(object sender, RoutedEventArgs e)
+        {
+            ExpandIsland("System");
+        }
+
         private void CollapsedDataGuardIndicator_Click(object sender, RoutedEventArgs e)
         {
             ExpandIsland("DataGuard");
@@ -5985,6 +6057,7 @@ namespace IslandOS.UI
                     AudioVolumeController.VolumeChanged += OnCoreAudioVolumeChanged;
                     AudioVolumeController.MicMuteChanged += OnCoreAudioMicMuteChanged;
                     AudioVolumeController.DefaultOutputDeviceChanged += OnCoreAudioOutputDeviceChanged;
+                    AudioVolumeController.AudioEndpointChanged += OnCoreAudioEndpointChanged;
                     AudioVolumeController.StartMonitoring();
 
                     _cachedAudioDeviceName = AudioVolumeController.GetDefaultOutputDeviceName();
@@ -6000,6 +6073,11 @@ namespace IslandOS.UI
 
                     BluetoothMonitor.ConnectedDevicesChanged += OnBluetoothDevicesChanged;
                     BluetoothMonitor.StartWatching();
+
+                    var privacyMonitor = new PrivacyIndicatorMonitor();
+                    privacyMonitor.PrivacyUsageChanged += OnPrivacyUsageChanged;
+                    _privacyMonitor = privacyMonitor;
+                    privacyMonitor.Start();
                 }
                 catch { }
             });
@@ -6033,10 +6111,29 @@ namespace IslandOS.UI
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_hardwareMonitorsDisposed) return;
+                bool initialized = _micMuteInitialized;
+                bool changed = initialized && micMuted != _lastMicMuted;
+                _micMuteInitialized = true;
                 _lastMicMuted = micMuted;
+
                 if (IsSystemPanelVisible)
                 {
                     UpdateMicMuteVisuals(micMuted);
+                }
+
+                UpdateCollapsedState();
+
+                if (changed && _showSystemHuds && !_isExpanded && !_isHidden)
+                {
+                    ShowDeviceAlert(
+                        "Microphone",
+                        micMuted ? "Muted" : "Unmuted",
+                        micMuted ? "\uF781" : "\uE720",
+                        micMuted
+                            ? Windows.UI.Color.FromArgb(255, 248, 113, 113)
+                            : Windows.UI.Color.FromArgb(255, 52, 211, 153),
+                        "System",
+                        1800);
                 }
             });
         }
@@ -6047,15 +6144,131 @@ namespace IslandOS.UI
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_hardwareMonitorsDisposed) return;
-                if (!string.IsNullOrWhiteSpace(deviceName))
+                if (string.IsNullOrWhiteSpace(deviceName)) return;
+
+                bool initialized = _audioOutputDeviceInitialized;
+                bool changed = initialized && !string.Equals(deviceName, _cachedAudioDeviceName, StringComparison.OrdinalIgnoreCase);
+                _audioOutputDeviceInitialized = true;
+                _cachedAudioDeviceName = deviceName;
+
+                if (IsSystemPanelVisible && SysAudioDeviceText != null)
                 {
-                    _cachedAudioDeviceName = deviceName;
-                    if (IsSystemPanelVisible && SysAudioDeviceText != null)
-                    {
-                        SysAudioDeviceText.Text = deviceName;
-                    }
+                    SysAudioDeviceText.Text = deviceName;
+                }
+
+                if (changed && _showSystemHuds && !_isExpanded && !_isHidden)
+                {
+                    SubmitDeduplicatedDeviceAlert(new DeviceAlertCandidate(
+                        DeviceAlertSource.DefaultAudioOutput,
+                        deviceName,
+                        IsConnected: true,
+                        TimestampMs: Environment.TickCount64));
                 }
             });
+        }
+
+        private void OnCoreAudioEndpointChanged(AudioEndpointChangeEvent evt)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+                SubmitDeduplicatedDeviceAlert(new DeviceAlertCandidate(
+                    DeviceAlertSource.AudioEndpoint,
+                    evt.DeviceName,
+                    evt.IsConnected,
+                    Environment.TickCount64));
+            });
+        }
+
+        private void OnUsbDeviceChanged(UsbDeviceChangeEvent evt)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+                SubmitDeduplicatedDeviceAlert(new DeviceAlertCandidate(
+                    DeviceAlertSource.UsbDevice,
+                    evt.DeviceName,
+                    evt.IsConnected,
+                    Environment.TickCount64));
+            });
+        }
+
+        private void OnPrivacyUsageChanged(PrivacyUsageState state)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed) return;
+                _privacyUsageState = state;
+                UpdateCollapsedState();
+            });
+        }
+
+        private void SubmitDeduplicatedDeviceAlert(DeviceAlertCandidate candidate)
+        {
+            DeviceAlertSubmitResult result = _deviceAlertDeduplicator.Submit(candidate);
+            if (result.EmitImmediately && result.ImmediateAlert.HasValue)
+            {
+                DisplayDeduplicatedDeviceAlert(result.ImmediateAlert.Value);
+            }
+
+            if (result.ScheduleCoalesceFlush)
+            {
+                int version = ++_deviceAlertCoalesceVersion;
+                int delayMs = (int)_deviceAlertDeduplicator.CoalesceWindowMs;
+                Task.Delay(delayMs).ContinueWith(_ =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_hardwareMonitorsDisposed || _deviceAlertCoalesceVersion != version) return;
+                        DeviceAlertCandidate? flushed = _deviceAlertDeduplicator.FlushPending(Environment.TickCount64);
+                        if (flushed.HasValue && _showSystemHuds && !_isExpanded && !_isHidden)
+                        {
+                            DisplayDeduplicatedDeviceAlert(flushed.Value);
+                        }
+                    });
+                });
+            }
+        }
+
+        private void DisplayDeduplicatedDeviceAlert(DeviceAlertCandidate alert)
+        {
+            switch (alert.Source)
+            {
+                case DeviceAlertSource.DefaultAudioOutput:
+                    ShowDeviceAlert(
+                        "Audio Output",
+                        alert.DeviceName,
+                        "\uE7F5",
+                        Windows.UI.Color.FromArgb(255, 56, 189, 248),
+                        "System",
+                        3400);
+                    break;
+                case DeviceAlertSource.AudioEndpoint:
+                    ShowDeviceAlert(
+                        alert.IsConnected ? "Audio Connected" : "Audio Disconnected",
+                        alert.DeviceName,
+                        "\uE7F5",
+                        alert.IsConnected
+                            ? Windows.UI.Color.FromArgb(255, 56, 189, 248)
+                            : Windows.UI.Color.FromArgb(255, 148, 163, 184),
+                        "System",
+                        3400);
+                    break;
+                case DeviceAlertSource.UsbDevice:
+                    ShowDeviceAlert(
+                        alert.IsConnected ? "USB Connected" : "USB Disconnected",
+                        alert.DeviceName,
+                        "\uE88E",
+                        alert.IsConnected
+                            ? Windows.UI.Color.FromArgb(255, 52, 211, 153)
+                            : Windows.UI.Color.FromArgb(255, 148, 163, 184),
+                        "System",
+                        3400);
+                    break;
+            }
         }
 
         private void OnBrightnessPowerSettingChanged(int brightnessPercent)
@@ -6511,8 +6724,10 @@ namespace IslandOS.UI
                 bool nextMute = !_lastMicMuted;
                 if (AudioVolumeController.TrySetMicMute(nextMute))
                 {
+                    _micMuteInitialized = true;
                     _lastMicMuted = nextMute;
                     UpdateMicMuteVisuals(nextMute);
+                    UpdateCollapsedState();
                 }
             }
             catch { }
@@ -7363,7 +7578,26 @@ namespace IslandOS.UI
                 AudioVolumeController.VolumeChanged -= OnCoreAudioVolumeChanged;
                 AudioVolumeController.MicMuteChanged -= OnCoreAudioMicMuteChanged;
                 AudioVolumeController.DefaultOutputDeviceChanged -= OnCoreAudioOutputDeviceChanged;
+                AudioVolumeController.AudioEndpointChanged -= OnCoreAudioEndpointChanged;
                 AudioVolumeController.StopMonitoring();
+            }
+            catch { }
+
+            try
+            {
+                _deviceAlertCoalesceVersion++;
+                _deviceAlertDeduplicator.Clear();
+            }
+            catch { }
+
+            try
+            {
+                if (_privacyMonitor != null)
+                {
+                    _privacyMonitor.PrivacyUsageChanged -= OnPrivacyUsageChanged;
+                    _privacyMonitor.Dispose();
+                    _privacyMonitor = null;
+                }
             }
             catch { }
 
@@ -7418,6 +7652,16 @@ namespace IslandOS.UI
                 {
                     BrightnessController.UnregisterBrightnessNotification(_brightnessNotifyHandle);
                     _brightnessNotifyHandle = IntPtr.Zero;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (_usbNotifyHandle != IntPtr.Zero)
+                {
+                    UsbDeviceMonitor.UnregisterUsbDeviceNotification(_usbNotifyHandle);
+                    _usbNotifyHandle = IntPtr.Zero;
                 }
             }
             catch { }
@@ -16529,8 +16773,10 @@ namespace IslandOS.UI
                     {
                         bool mute = intent.BoolValue ?? true;
                         AudioVolumeController.TrySetMicMute(mute);
+                        _micMuteInitialized = true;
                         _lastMicMuted = mute;
                         UpdateMicMuteVisuals(mute);
+                        UpdateCollapsedState();
                         reply = mute ? "Microphone muted." : "Microphone unmuted.";
                         break;
                     }

@@ -497,6 +497,8 @@ namespace IslandOS.UI
         private const int eMultimedia = 1;
         private const int eCommunications = 2;
         private const int CLSCTX_ALL = 23;
+        private const uint DEVICE_STATE_ACTIVE = 0x00000001;
+        private const uint DEVICE_STATE_NOTPRESENT = 0x00000004;
 
         [ComImport]
         [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
@@ -550,6 +552,9 @@ namespace IslandOS.UI
 
             [PreserveSig]
             int OpenPropertyStore(uint stgmAccess, out IPropertyStore ppProperties);
+
+            [PreserveSig]
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -664,9 +669,44 @@ namespace IslandOS.UI
         [ComVisible(true)]
         private sealed class DeviceNotificationClientSink : IMMNotificationClient
         {
-            public int OnDeviceStateChanged(string pwstrDeviceId, uint dwNewState) => 0;
-            public int OnDeviceAdded(string pwstrDeviceId) => 0;
-            public int OnDeviceRemoved(string pwstrDeviceId) => 0;
+            public int OnDeviceStateChanged(string pwstrDeviceId, uint dwNewState)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(pwstrDeviceId))
+                    {
+                        _commandQueue.EnqueueEndpointChange(AudioEndpointChangeKind.StateChanged, pwstrDeviceId, dwNewState);
+                    }
+                }
+                catch { }
+                return 0;
+            }
+
+            public int OnDeviceAdded(string pwstrDeviceId)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(pwstrDeviceId))
+                    {
+                        _commandQueue.EnqueueEndpointChange(AudioEndpointChangeKind.Added, pwstrDeviceId, DEVICE_STATE_ACTIVE);
+                    }
+                }
+                catch { }
+                return 0;
+            }
+
+            public int OnDeviceRemoved(string pwstrDeviceId)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(pwstrDeviceId))
+                    {
+                        _commandQueue.EnqueueEndpointChange(AudioEndpointChangeKind.Removed, pwstrDeviceId, DEVICE_STATE_NOTPRESENT);
+                    }
+                }
+                catch { }
+                return 0;
+            }
 
             public int OnDefaultDeviceChanged(int flow, int role, string pwstrDefaultDeviceId)
             {
@@ -716,6 +756,8 @@ namespace IslandOS.UI
         private static bool _isMonitoring;
         private static string _cachedOutputDeviceName = "";
         private static long _comActivationCount;
+        private static readonly Dictionary<string, string> _knownEndpointNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, bool> _endpointActiveStates = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
         private static readonly AudioCommandQueue _commandQueue = new AudioCommandQueue(
             new AudioCommandBackend
@@ -729,12 +771,15 @@ namespace IslandOS.UI
                 SetMicMute = SetMicMuteWorker,
                 TryReadVolume = TryReadVolumeWorker,
                 TryReadMicMute = TryReadMicMuteWorker,
+                ProcessEndpointChange = ProcessEndpointChangeWorker,
                 OnVolumeChanged = (vol, muted) =>
                     UiExceptionGuard.RaiseSafely("AudioVolumeController.VolumeChanged", VolumeChanged, vol, muted),
                 OnMicMuteChanged = muted =>
                     UiExceptionGuard.RaiseSafely("AudioVolumeController.MicMuteChanged", MicMuteChanged, muted),
                 OnDefaultOutputDeviceChanged = deviceName =>
                     UiExceptionGuard.RaiseSafely("AudioVolumeController.DefaultOutputDeviceChanged", DefaultOutputDeviceChanged, deviceName),
+                OnEndpointChanged = evt =>
+                    UiExceptionGuard.RaiseSafely("AudioVolumeController.AudioEndpointChanged", AudioEndpointChanged, evt),
                 OnRebindCompleted = result =>
                     DispatchReboundEndpoints(
                         result.Flow,
@@ -755,6 +800,7 @@ namespace IslandOS.UI
         public static event Action<int, bool> VolumeChanged;
         public static event Action<bool> MicMuteChanged;
         public static event Action<string> DefaultOutputDeviceChanged;
+        public static event Action<AudioEndpointChangeEvent> AudioEndpointChanged;
 
         private static readonly MonitorLifecycleState _lifecycle = new MonitorLifecycleState();
 
@@ -812,6 +858,8 @@ namespace IslandOS.UI
             SafeRelease(_enumerator);
             _enumerator = null;
             _cachedOutputDeviceName = "";
+            _knownEndpointNames.Clear();
+            _endpointActiveStates.Clear();
         }
 
         private static AudioStateSnapshot RefreshSnapshotWorker()
@@ -898,6 +946,7 @@ namespace IslandOS.UI
 
                 _renderDevice = device;
                 _cachedOutputDeviceName = ReadFriendlyNameWorker(device);
+                CacheEndpointMetadataWorker(device, _cachedOutputDeviceName, isActive: true);
 
                 Guid iid = IID_IAudioEndpointVolume;
                 hr = device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out object volObj);
@@ -932,6 +981,7 @@ namespace IslandOS.UI
                 if (hr != 0 || device == null) return;
 
                 _captureDevice = device;
+                CacheEndpointMetadataWorker(device, ReadFriendlyNameWorker(device), isActive: true);
 
                 Guid iid = IID_IAudioEndpointVolume;
                 hr = device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out object volObj);
@@ -1074,6 +1124,92 @@ namespace IslandOS.UI
                     micMuted,
                     logger);
             }
+        }
+
+        private static void CacheEndpointMetadataWorker(IMMDevice device, string friendlyName, bool isActive)
+        {
+            if (device == null) return;
+            try
+            {
+                if (device.GetId(out string deviceId) == 0 && !string.IsNullOrWhiteSpace(deviceId))
+                {
+                    if (!string.IsNullOrWhiteSpace(friendlyName))
+                    {
+                        _knownEndpointNames[deviceId] = friendlyName;
+                    }
+                    _endpointActiveStates[deviceId] = isActive;
+                }
+            }
+            catch { }
+        }
+
+        private static AudioEndpointChangeEvent? ProcessEndpointChangeWorker(AudioEndpointChangeWorkItem item)
+        {
+            if (!_isMonitoring || string.IsNullOrWhiteSpace(item.DeviceId))
+            {
+                return null;
+            }
+
+            bool isConnected = item.Kind switch
+            {
+                AudioEndpointChangeKind.Added => true,
+                AudioEndpointChangeKind.Removed => false,
+                AudioEndpointChangeKind.StateChanged => item.NewState == DEVICE_STATE_ACTIVE,
+                _ => false
+            };
+
+            if (_endpointActiveStates.TryGetValue(item.DeviceId, out bool prevActive) && prevActive == isConnected)
+            {
+                return null;
+            }
+
+            if (item.Kind == AudioEndpointChangeKind.Removed)
+            {
+                _endpointActiveStates.Remove(item.DeviceId);
+            }
+            else
+            {
+                _endpointActiveStates[item.DeviceId] = isConnected;
+            }
+
+            string friendlyName = "";
+            if (_enumerator != null)
+            {
+                IMMDevice device = null;
+                try
+                {
+                    if (_enumerator.GetDevice(item.DeviceId, out device) == 0 && device != null)
+                    {
+                        friendlyName = ReadFriendlyNameWorker(device);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    SafeRelease(device);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(friendlyName))
+            {
+                _knownEndpointNames[item.DeviceId] = friendlyName;
+            }
+            else if (_knownEndpointNames.TryGetValue(item.DeviceId, out string cachedName))
+            {
+                friendlyName = cachedName;
+            }
+
+            if (item.Kind == AudioEndpointChangeKind.Removed)
+            {
+                _knownEndpointNames.Remove(item.DeviceId);
+            }
+
+            return new AudioEndpointChangeEvent
+            {
+                DeviceId = item.DeviceId,
+                DeviceName = string.IsNullOrWhiteSpace(friendlyName) ? "Audio Device" : friendlyName,
+                IsConnected = isConnected
+            };
         }
 
         private static string ReadFriendlyNameWorker(IMMDevice device)
@@ -2546,4 +2682,1062 @@ namespace IslandOS.UI
         }
     }
 #endif
+
+    public readonly struct UsbDeviceChangeEvent
+    {
+        public string DevicePath { get; init; }
+        public string DeviceName { get; init; }
+        public bool IsConnected { get; init; }
+        public string VendorId { get; init; }
+        public string ProductId { get; init; }
+        public string InstanceId { get; init; }
+    }
+
+    public static class UsbDeviceMonitor
+    {
+        public const uint WM_DEVICECHANGE = 0x0219;
+        public const int DBT_DEVICEARRIVAL = 0x8000;
+        public const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
+        private const int DBT_DEVTYP_DEVICEINTERFACE = 0x00000005;
+        private const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+        private static readonly UIntPtr HKEY_LOCAL_MACHINE = new UIntPtr(0x80000002u);
+        private const uint KEY_READ = 0x20019;
+        private const uint REG_SZ = 1;
+        private const uint REG_EXPAND_SZ = 2;
+
+        // GUID_DEVINTERFACE_USB_DEVICE
+        public static readonly Guid GUID_DEVINTERFACE_USB_DEVICE = new Guid("A5DCBF10-6530-11D2-901F-00C04FB951ED");
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DEV_BROADCAST_HDR
+        {
+            public uint dbch_size;
+            public uint dbch_devicetype;
+            public uint dbch_reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DEV_BROADCAST_DEVICEINTERFACE
+        {
+            public uint dbcc_size;
+            public uint dbcc_devicetype;
+            public uint dbcc_reserved;
+            public Guid dbcc_classguid;
+            public char dbcc_name;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr RegisterDeviceNotification(IntPtr hRecipient, IntPtr NotificationFilter, uint Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnregisterDeviceNotification(IntPtr Handle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegOpenKeyExW")]
+        private static extern int RegOpenKeyEx(UIntPtr hKey, string lpSubKey, uint ulOptions, uint samDesired, out IntPtr phkResult);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegQueryValueExW")]
+        private static extern int RegQueryValueEx(IntPtr hKey, string lpValueName, IntPtr lpReserved, out uint lpType, byte[] lpData, ref uint lpcbData);
+
+        [DllImport("advapi32.dll")]
+        private static extern int RegCloseKey(IntPtr hKey);
+
+        private static readonly ConcurrentDictionary<string, string> _friendlyNameCache =
+            new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        public static IntPtr RegisterUsbDeviceNotification(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !OperatingSystem.IsWindows())
+            {
+                return IntPtr.Zero;
+            }
+
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                var filter = new DEV_BROADCAST_DEVICEINTERFACE
+                {
+                    dbcc_size = (uint)Marshal.SizeOf<DEV_BROADCAST_DEVICEINTERFACE>(),
+                    dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE,
+                    dbcc_reserved = 0,
+                    dbcc_classguid = GUID_DEVINTERFACE_USB_DEVICE,
+                    dbcc_name = '\0'
+                };
+
+                buffer = Marshal.AllocHGlobal((int)filter.dbcc_size);
+                Marshal.StructureToPtr(filter, buffer, false);
+                return RegisterDeviceNotification(hwnd, buffer, DEVICE_NOTIFY_WINDOW_HANDLE);
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+        }
+
+        public static void UnregisterUsbDeviceNotification(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero || !OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            try
+            {
+                UnregisterDeviceNotification(handle);
+            }
+            catch { }
+        }
+
+        public static bool TryParseDeviceChange(IntPtr wParam, IntPtr lParam, out UsbDeviceChangeEvent change)
+        {
+            change = default;
+            if (lParam == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            int eventCode = unchecked((int)wParam.ToInt64());
+            if (eventCode != DBT_DEVICEARRIVAL && eventCode != DBT_DEVICEREMOVECOMPLETE)
+            {
+                return false;
+            }
+
+            try
+            {
+                var hdr = Marshal.PtrToStructure<DEV_BROADCAST_HDR>(lParam);
+                if (hdr.dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE)
+                {
+                    return false;
+                }
+
+                const int nameOffset = 28; // sizeof(uint)*3 + sizeof(Guid)
+                if (hdr.dbch_size <= nameOffset)
+                {
+                    return false;
+                }
+
+                int maxChars = (int)((hdr.dbch_size - nameOffset) / 2);
+                string devicePath = Marshal.PtrToStringUni(IntPtr.Add(lParam, nameOffset), maxChars);
+                if (devicePath != null)
+                {
+                    int nul = devicePath.IndexOf('\0');
+                    if (nul >= 0)
+                    {
+                        devicePath = devicePath.Substring(0, nul);
+                    }
+                }
+
+                return TryParseDeviceInterfacePath(devicePath, eventCode == DBT_DEVICEARRIVAL, out change);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool TryParseDeviceInterfacePath(string devicePath, bool isConnected, out UsbDeviceChangeEvent change)
+        {
+            change = default;
+            if (string.IsNullOrWhiteSpace(devicePath))
+            {
+                return false;
+            }
+
+            string normalized = devicePath.Trim();
+            if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                normalized = normalized.Substring(4);
+            }
+
+            string[] parts = normalized.Split('#', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2 || !string.Equals(parts[0], "USB", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string vidPid = parts[1];
+            string vid = ExtractTokenValue(vidPid, "VID_");
+            string pid = ExtractTokenValue(vidPid, "PID_");
+            string instanceId = parts.Length >= 3 ? parts[2] : "";
+
+            string fallbackName = !string.IsNullOrWhiteSpace(vid) && !string.IsNullOrWhiteSpace(pid)
+                ? $"USB Device ({vid}:{pid})"
+                : "USB Device";
+
+            change = new UsbDeviceChangeEvent
+            {
+                DevicePath = devicePath,
+                DeviceName = fallbackName,
+                IsConnected = isConnected,
+                VendorId = vid,
+                ProductId = pid,
+                InstanceId = instanceId
+            };
+            return true;
+        }
+
+        public static UsbDeviceChangeEvent ResolveFriendlyName(UsbDeviceChangeEvent rawEvent)
+        {
+            string cacheKey = BuildCacheKey(rawEvent);
+            if (!rawEvent.IsConnected && !string.IsNullOrEmpty(cacheKey) &&
+                _friendlyNameCache.TryGetValue(cacheKey, out string cachedName) &&
+                !string.IsNullOrWhiteSpace(cachedName))
+            {
+                return new UsbDeviceChangeEvent
+                {
+                    DevicePath = rawEvent.DevicePath,
+                    DeviceName = cachedName,
+                    IsConnected = rawEvent.IsConnected,
+                    VendorId = rawEvent.VendorId,
+                    ProductId = rawEvent.ProductId,
+                    InstanceId = rawEvent.InstanceId
+                };
+            }
+
+            string resolved = null;
+            if (OperatingSystem.IsWindows() &&
+                !string.IsNullOrWhiteSpace(rawEvent.VendorId) &&
+                !string.IsNullOrWhiteSpace(rawEvent.ProductId) &&
+                !string.IsNullOrWhiteSpace(rawEvent.InstanceId))
+            {
+                string subKey = $@"SYSTEM\CurrentControlSet\Enum\USB\VID_{rawEvent.VendorId}&PID_{rawEvent.ProductId}\{rawEvent.InstanceId}";
+                resolved = TryReadRegistryString(HKEY_LOCAL_MACHINE, subKey, "FriendlyName")
+                    ?? TryReadRegistryString(HKEY_LOCAL_MACHINE, subKey, "DeviceDesc");
+                resolved = CleanDeviceDescription(resolved);
+            }
+
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                if (!string.IsNullOrEmpty(cacheKey))
+                {
+                    _friendlyNameCache[cacheKey] = resolved;
+                }
+
+                return new UsbDeviceChangeEvent
+                {
+                    DevicePath = rawEvent.DevicePath,
+                    DeviceName = resolved,
+                    IsConnected = rawEvent.IsConnected,
+                    VendorId = rawEvent.VendorId,
+                    ProductId = rawEvent.ProductId,
+                    InstanceId = rawEvent.InstanceId
+                };
+            }
+
+            return rawEvent;
+        }
+
+        public static string CleanDeviceDescription(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return "";
+            }
+
+            string trimmed = raw.Trim();
+            int semiIdx = trimmed.LastIndexOf(';');
+            if (semiIdx >= 0 && semiIdx + 1 < trimmed.Length)
+            {
+                trimmed = trimmed.Substring(semiIdx + 1).Trim();
+            }
+
+            return trimmed;
+        }
+
+        private static string BuildCacheKey(UsbDeviceChangeEvent evt)
+        {
+            if (!string.IsNullOrWhiteSpace(evt.VendorId) && !string.IsNullOrWhiteSpace(evt.ProductId))
+            {
+                return $"{evt.VendorId}:{evt.ProductId}:{evt.InstanceId}";
+            }
+            return evt.DevicePath ?? "";
+        }
+
+        private static string ExtractTokenValue(string segment, string prefix)
+        {
+            if (string.IsNullOrWhiteSpace(segment)) return "";
+            int idx = segment.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return "";
+            int start = idx + prefix.Length;
+            int end = segment.IndexOf('&', start);
+            string value = end >= 0 ? segment.Substring(start, end - start) : segment.Substring(start);
+            return value.Trim().ToUpperInvariant();
+        }
+
+        private static string TryReadRegistryString(UIntPtr root, string subKey, string valueName)
+        {
+            IntPtr hKey = IntPtr.Zero;
+            try
+            {
+                if (RegOpenKeyEx(root, subKey, 0, KEY_READ, out hKey) != 0 || hKey == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                uint size = 0;
+                int probe = RegQueryValueEx(hKey, valueName, IntPtr.Zero, out uint type, null, ref size);
+                if (probe != 0 || size < 2 || (type != REG_SZ && type != REG_EXPAND_SZ))
+                {
+                    return null;
+                }
+
+                byte[] buf = new byte[size];
+                if (RegQueryValueEx(hKey, valueName, IntPtr.Zero, out type, buf, ref size) != 0)
+                {
+                    return null;
+                }
+
+                return System.Text.Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0');
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (hKey != IntPtr.Zero)
+                {
+                    try { RegCloseKey(hKey); } catch { }
+                }
+            }
+        }
+    }
+
+    public readonly record struct PrivacyUsageState(
+        bool IsMicInUse,
+        bool IsCameraInUse,
+        string MicAppName,
+        string CameraAppName)
+    {
+        public static PrivacyUsageState None => new PrivacyUsageState(false, false, "", "");
+    }
+
+    public readonly record struct ConsentStoreEntry(
+        string SubkeyName,
+        bool IsNonPackaged,
+        long LastUsedTimeStart,
+        long LastUsedTimeStop);
+
+    public sealed class PrivacyIndicatorMonitor : IDisposable
+    {
+        private const string MicConsentStoreSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+        private const string CameraConsentStoreSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
+        private const string NonPackagedSubKeyName = "NonPackaged";
+
+        private static readonly UIntPtr HKEY_CURRENT_USER = new UIntPtr(0x80000001u);
+        private const uint KEY_READ = 0x20019;
+        private const uint KEY_NOTIFY = 0x0010;
+        private const uint REG_NOTIFY_CHANGE_NAME = 0x00000001;
+        private const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
+        private const uint REG_QWORD = 11;
+        private const int ERROR_NO_MORE_ITEMS = 259;
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegOpenKeyExW")]
+        private static extern int RegOpenKeyEx(UIntPtr hKey, string lpSubKey, uint ulOptions, uint samDesired, out IntPtr phkResult);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegOpenKeyExW")]
+        private static extern int RegOpenSubKeyEx(IntPtr hKey, string lpSubKey, uint ulOptions, uint samDesired, out IntPtr phkResult);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegEnumKeyExW")]
+        private static extern int RegEnumKeyEx(
+            IntPtr hKey,
+            uint dwIndex,
+            char[] lpName,
+            ref uint lpcchName,
+            IntPtr lpReserved,
+            IntPtr lpClass,
+            IntPtr lpcchClass,
+            IntPtr lpftLastWriteTime);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegQueryValueExW")]
+        private static extern int RegQueryValueEx(IntPtr hKey, string lpValueName, IntPtr lpReserved, out uint lpType, byte[] lpData, ref uint lpcbData);
+
+        [DllImport("advapi32.dll")]
+        private static extern int RegNotifyChangeKeyValue(
+            IntPtr hKey,
+            [MarshalAs(UnmanagedType.Bool)] bool bWatchSubtree,
+            uint dwNotifyFilter,
+            IntPtr hEvent,
+            [MarshalAs(UnmanagedType.Bool)] bool fAsynchronous);
+
+        [DllImport("advapi32.dll")]
+        private static extern int RegCloseKey(IntPtr hKey);
+
+        private readonly MonitorLifecycleState _lifecycle = new MonitorLifecycleState();
+        private readonly string _currentProcessExePath;
+        private ManualResetEvent _stopEvent;
+        private AutoResetEvent _micNotifyEvent;
+        private AutoResetEvent _cameraNotifyEvent;
+        private Thread _workerThread;
+        private PrivacyUsageState _lastState = PrivacyUsageState.None;
+
+        public event Action<PrivacyUsageState> PrivacyUsageChanged;
+
+        public PrivacyIndicatorMonitor(string currentProcessExePath = null)
+        {
+            _currentProcessExePath = currentProcessExePath ?? Environment.ProcessPath ?? "";
+        }
+
+        public void Start()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            if (!_lifecycle.TryStart())
+            {
+                return;
+            }
+
+            try
+            {
+                _stopEvent = new ManualResetEvent(false);
+                _micNotifyEvent = new AutoResetEvent(false);
+                _cameraNotifyEvent = new AutoResetEvent(false);
+
+                _workerThread = new Thread(WatchLoop)
+                {
+                    Name = "IslandOS.PrivacyRegistryWatcher",
+                    IsBackground = true
+                };
+                _workerThread.Start();
+            }
+            catch
+            {
+                _lifecycle.ResetForFailure();
+                DisposeHandles();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!_lifecycle.TryStop())
+            {
+                return;
+            }
+
+            try { _stopEvent?.Set(); } catch { }
+
+            Thread worker = _workerThread;
+            _workerThread = null;
+            if (worker != null && worker != Thread.CurrentThread)
+            {
+                try { worker.Join(TimeSpan.FromSeconds(1)); } catch { }
+            }
+
+            DisposeHandles();
+        }
+
+        private void DisposeHandles()
+        {
+            try { _stopEvent?.Dispose(); } catch { }
+            try { _micNotifyEvent?.Dispose(); } catch { }
+            try { _cameraNotifyEvent?.Dispose(); } catch { }
+            _stopEvent = null;
+            _micNotifyEvent = null;
+            _cameraNotifyEvent = null;
+        }
+
+        private void WatchLoop()
+        {
+            IntPtr micKey = IntPtr.Zero;
+            IntPtr camKey = IntPtr.Zero;
+            try
+            {
+                RegOpenKeyEx(HKEY_CURRENT_USER, MicConsentStoreSubKey, 0, KEY_READ | KEY_NOTIFY, out micKey);
+                RegOpenKeyEx(HKEY_CURRENT_USER, CameraConsentStoreSubKey, 0, KEY_READ | KEY_NOTIFY, out camKey);
+
+                if (micKey == IntPtr.Zero && camKey == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                var waitHandles = new List<WaitHandle>(3) { _stopEvent };
+                int micWaitIdx = -1;
+                int camWaitIdx = -1;
+
+                if (micKey != IntPtr.Zero && ArmRegistryWatcher(micKey, _micNotifyEvent))
+                {
+                    micWaitIdx = waitHandles.Count;
+                    waitHandles.Add(_micNotifyEvent);
+                }
+
+                if (camKey != IntPtr.Zero && ArmRegistryWatcher(camKey, _cameraNotifyEvent))
+                {
+                    camWaitIdx = waitHandles.Count;
+                    waitHandles.Add(_cameraNotifyEvent);
+                }
+
+                if (waitHandles.Count <= 1)
+                {
+                    return;
+                }
+
+                WaitHandle[] handleArray = waitHandles.ToArray();
+
+                // Initial snapshot after arming so active external capture is visible immediately.
+                RefreshAndPublish(micKey, camKey);
+
+                while (_lifecycle.IsRunning)
+                {
+                    int signaled;
+                    try
+                    {
+                        signaled = WaitHandle.WaitAny(handleArray);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+
+                    if (signaled == 0 || !_lifecycle.IsRunning)
+                    {
+                        break;
+                    }
+
+                    if (signaled == micWaitIdx && micKey != IntPtr.Zero)
+                    {
+                        ArmRegistryWatcher(micKey, _micNotifyEvent);
+                    }
+                    else if (signaled == camWaitIdx && camKey != IntPtr.Zero)
+                    {
+                        ArmRegistryWatcher(camKey, _cameraNotifyEvent);
+                    }
+
+                    RefreshAndPublish(micKey, camKey);
+                }
+            }
+            catch
+            {
+                // Graceful shutdown / missing registry keys on headless systems.
+            }
+            finally
+            {
+                if (micKey != IntPtr.Zero)
+                {
+                    try { RegCloseKey(micKey); } catch { }
+                }
+                if (camKey != IntPtr.Zero)
+                {
+                    try { RegCloseKey(camKey); } catch { }
+                }
+            }
+        }
+
+        private static bool ArmRegistryWatcher(IntPtr hKey, EventWaitHandle waitEvent)
+        {
+            if (hKey == IntPtr.Zero || waitEvent == null) return false;
+            try
+            {
+                IntPtr rawHandle = waitEvent.SafeWaitHandle.DangerousGetHandle();
+                int result = RegNotifyChangeKeyValue(
+                    hKey,
+                    bWatchSubtree: true,
+                    dwNotifyFilter: REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                    hEvent: rawHandle,
+                    fAsynchronous: true);
+                return result == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void RefreshAndPublish(IntPtr micKey, IntPtr camKey)
+        {
+            IReadOnlyList<ConsentStoreEntry> micEntries = micKey != IntPtr.Zero ? ReadConsentStoreEntries(micKey) : Array.Empty<ConsentStoreEntry>();
+            IReadOnlyList<ConsentStoreEntry> camEntries = camKey != IntPtr.Zero ? ReadConsentStoreEntries(camKey) : Array.Empty<ConsentStoreEntry>();
+
+            PrivacyUsageState next = EvaluateConsentStoreEntries(micEntries, camEntries, _currentProcessExePath);
+            if (next != _lastState)
+            {
+                _lastState = next;
+                UiExceptionGuard.RaiseSafely("PrivacyIndicatorMonitor.PrivacyUsageChanged", PrivacyUsageChanged, next);
+            }
+        }
+
+        private static List<ConsentStoreEntry> ReadConsentStoreEntries(IntPtr rootKey)
+        {
+            var entries = new List<ConsentStoreEntry>();
+            ReadSubkeysInto(rootKey, isNonPackaged: false, entries);
+
+            IntPtr nonPackagedKey = IntPtr.Zero;
+            try
+            {
+                if (RegOpenSubKeyEx(rootKey, NonPackagedSubKeyName, 0, KEY_READ, out nonPackagedKey) == 0 &&
+                    nonPackagedKey != IntPtr.Zero)
+                {
+                    ReadSubkeysInto(nonPackagedKey, isNonPackaged: true, entries);
+                }
+            }
+            catch { }
+            finally
+            {
+                if (nonPackagedKey != IntPtr.Zero)
+                {
+                    try { RegCloseKey(nonPackagedKey); } catch { }
+                }
+            }
+
+            return entries;
+        }
+
+        private static void ReadSubkeysInto(IntPtr parentKey, bool isNonPackaged, List<ConsentStoreEntry> destination)
+        {
+            char[] nameBuf = new char[512];
+            for (uint index = 0; index < 2048; index++)
+            {
+                uint nameLen = (uint)nameBuf.Length;
+                int enumRes = RegEnumKeyEx(parentKey, index, nameBuf, ref nameLen, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (enumRes == ERROR_NO_MORE_ITEMS)
+                {
+                    break;
+                }
+                if (enumRes != 0 || nameLen == 0)
+                {
+                    continue;
+                }
+
+                string subkeyName = new string(nameBuf, 0, (int)nameLen);
+                if (!isNonPackaged && string.Equals(subkeyName, NonPackagedSubKeyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                IntPtr childKey = IntPtr.Zero;
+                try
+                {
+                    if (RegOpenSubKeyEx(parentKey, subkeyName, 0, KEY_READ, out childKey) == 0 && childKey != IntPtr.Zero)
+                    {
+                        long start = TryReadQword(childKey, "LastUsedTimeStart");
+                        long stop = TryReadQword(childKey, "LastUsedTimeStop");
+                        destination.Add(new ConsentStoreEntry(subkeyName, isNonPackaged, start, stop));
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (childKey != IntPtr.Zero)
+                    {
+                        try { RegCloseKey(childKey); } catch { }
+                    }
+                }
+            }
+        }
+
+        private static long TryReadQword(IntPtr hKey, string valueName)
+        {
+            byte[] buf = new byte[8];
+            uint size = 8;
+            if (RegQueryValueEx(hKey, valueName, IntPtr.Zero, out uint type, buf, ref size) == 0 &&
+                type == REG_QWORD &&
+                size == 8)
+            {
+                return BitConverter.ToInt64(buf, 0);
+            }
+            return 0;
+        }
+
+        public static PrivacyUsageState EvaluateConsentStoreEntries(
+            IReadOnlyList<ConsentStoreEntry> micEntries,
+            IReadOnlyList<ConsentStoreEntry> cameraEntries,
+            string currentProcessExePath = null)
+        {
+            bool micActive = TryFindActiveEntry(micEntries, currentProcessExePath, out string micApp);
+            bool camActive = TryFindActiveEntry(cameraEntries, currentProcessExePath, out string camApp);
+            return new PrivacyUsageState(micActive, camActive, micApp, camApp);
+        }
+
+        private static bool TryFindActiveEntry(
+            IReadOnlyList<ConsentStoreEntry> entries,
+            string currentProcessExePath,
+            out string appName)
+        {
+            appName = "";
+            if (entries == null || entries.Count == 0)
+            {
+                return false;
+            }
+
+            long latestStart = 0;
+            bool found = false;
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                ConsentStoreEntry entry = entries[i];
+                if (entry.LastUsedTimeStart <= 0 || entry.LastUsedTimeStop != 0)
+                {
+                    continue;
+                }
+
+                if (IsSelfOwnedEntry(entry.SubkeyName, currentProcessExePath))
+                {
+                    continue;
+                }
+
+                if (!found || entry.LastUsedTimeStart >= latestStart)
+                {
+                    found = true;
+                    latestStart = entry.LastUsedTimeStart;
+                    appName = FormatAppDisplayName(entry.SubkeyName, entry.IsNonPackaged);
+                }
+            }
+
+            return found;
+        }
+
+        public static bool IsSelfOwnedEntry(string subkeyName, string currentProcessExePath = null)
+        {
+            if (string.IsNullOrWhiteSpace(subkeyName))
+            {
+                return false;
+            }
+
+            if (subkeyName.EndsWith("#IslandOS.exe", StringComparison.OrdinalIgnoreCase) ||
+                subkeyName.EndsWith(@"\IslandOS.exe", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(subkeyName, "IslandOS.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(currentProcessExePath))
+            {
+                string escapedCurrent = currentProcessExePath.Replace('\\', '#');
+                if (string.Equals(subkeyName, escapedCurrent, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static string FormatAppDisplayName(string subkeyName, bool isNonPackaged)
+        {
+            if (string.IsNullOrWhiteSpace(subkeyName))
+            {
+                return "App";
+            }
+
+            if (isNonPackaged)
+            {
+                string normalized = subkeyName.Replace('#', '\\');
+                int slashIdx = normalized.LastIndexOf('\\');
+                string fileName = slashIdx >= 0 ? normalized.Substring(slashIdx + 1) : normalized;
+                if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    fileName = fileName.Substring(0, fileName.Length - 4);
+                }
+                fileName = fileName.Trim();
+                if (fileName.Length == 0)
+                {
+                    return "App";
+                }
+                return char.ToUpperInvariant(fileName[0]) + fileName.Substring(1);
+            }
+
+            // Packaged app (PackageFamilyName, e.g. Microsoft.WindowsCamera_8wekyb3d8bbwe)
+            string name = subkeyName;
+            int underscoreIdx = name.IndexOf('_');
+            if (underscoreIdx > 0)
+            {
+                name = name.Substring(0, underscoreIdx);
+            }
+            int dotIdx = name.LastIndexOf('.');
+            if (dotIdx >= 0 && dotIdx + 1 < name.Length)
+            {
+                name = name.Substring(dotIdx + 1);
+            }
+            return string.IsNullOrWhiteSpace(name) ? "App" : name;
+        }
+    }
+
+    public enum DeviceAlertSource
+    {
+        UsbDevice = 0,
+        AudioEndpoint = 1,
+        DefaultAudioOutput = 2
+    }
+
+    public readonly record struct DeviceAlertCandidate(
+        DeviceAlertSource Source,
+        string DeviceName,
+        bool IsConnected,
+        long TimestampMs);
+
+    public readonly record struct DeviceAlertSubmitResult(
+        bool EmitImmediately,
+        DeviceAlertCandidate? ImmediateAlert,
+        bool ScheduleCoalesceFlush);
+
+    /// <summary>
+    /// Coalesces and deduplicates overlapping CoreAudio (default output, non-default endpoint)
+    /// and Win32 USB WM_DEVICECHANGE alerts so plugging/unplugging a USB audio headset
+    /// produces a single clear collapsed alert instead of duplicate alerts.
+    /// </summary>
+    public sealed class DeviceAlertDeduplicator
+    {
+        private readonly object _lock = new object();
+        private readonly long _coalesceWindowMs;
+        private readonly long _dedupWindowMs;
+        private readonly List<DeviceAlertCandidate> _recentEmitted = new List<DeviceAlertCandidate>();
+        private DeviceAlertCandidate? _pending;
+
+        public long CoalesceWindowMs => _coalesceWindowMs;
+
+        public DeviceAlertDeduplicator(long coalesceWindowMs = 180, long dedupWindowMs = 1500)
+        {
+            _coalesceWindowMs = Math.Max(0, coalesceWindowMs);
+            _dedupWindowMs = Math.Max(100, dedupWindowMs);
+        }
+
+        public DeviceAlertSubmitResult Submit(DeviceAlertCandidate candidate)
+        {
+            lock (_lock)
+            {
+                PruneExpiredLocked(candidate.TimestampMs);
+
+                if (candidate.Source == DeviceAlertSource.DefaultAudioOutput)
+                {
+                    // Default output switch supersedes any pending lower-priority audio/USB connect burst.
+                    if (_pending.HasValue && _pending.Value.IsConnected == candidate.IsConnected)
+                    {
+                        _pending = null;
+                    }
+
+                    if (IsDuplicateOfRecentLocked(candidate))
+                    {
+                        return new DeviceAlertSubmitResult(false, null, false);
+                    }
+
+                    _recentEmitted.Add(candidate);
+                    return new DeviceAlertSubmitResult(true, candidate, false);
+                }
+
+                if (IsDuplicateOfRecentLocked(candidate))
+                {
+                    return new DeviceAlertSubmitResult(false, null, false);
+                }
+
+                if (!_pending.HasValue)
+                {
+                    _pending = candidate;
+                    return new DeviceAlertSubmitResult(false, null, true);
+                }
+
+                DeviceAlertCandidate current = _pending.Value;
+                if (current.IsConnected == candidate.IsConnected)
+                {
+                    if (ShouldReplacePending(current, candidate))
+                    {
+                        _pending = candidate;
+                    }
+                    return new DeviceAlertSubmitResult(false, null, false);
+                }
+
+                // Direction changed (e.g. quick unplug -> replug): emit previous immediately and queue new.
+                _pending = candidate;
+                _recentEmitted.Add(current);
+                return new DeviceAlertSubmitResult(true, current, true);
+            }
+        }
+
+        public DeviceAlertCandidate? FlushPending(long nowMs)
+        {
+            lock (_lock)
+            {
+                PruneExpiredLocked(nowMs);
+                if (!_pending.HasValue)
+                {
+                    return null;
+                }
+
+                DeviceAlertCandidate candidate = _pending.Value;
+                _pending = null;
+
+                if (IsDuplicateOfRecentLocked(candidate))
+                {
+                    return null;
+                }
+
+                _recentEmitted.Add(candidate);
+                return candidate;
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_lock)
+            {
+                _pending = null;
+                _recentEmitted.Clear();
+            }
+        }
+
+        private void PruneExpiredLocked(long nowMs)
+        {
+            for (int i = _recentEmitted.Count - 1; i >= 0; i--)
+            {
+                if (nowMs - _recentEmitted[i].TimestampMs > _dedupWindowMs)
+                {
+                    _recentEmitted.RemoveAt(i);
+                }
+            }
+        }
+
+        private bool IsDuplicateOfRecentLocked(DeviceAlertCandidate candidate)
+        {
+            for (int i = 0; i < _recentEmitted.Count; i++)
+            {
+                DeviceAlertCandidate recent = _recentEmitted[i];
+                if (candidate.TimestampMs - recent.TimestampMs > _dedupWindowMs)
+                {
+                    continue;
+                }
+
+                if (recent.IsConnected != candidate.IsConnected)
+                {
+                    continue;
+                }
+
+                // Same device name or overlapping device tokens (e.g. "Headset (HyperX)" vs "HyperX")
+                if (AreDeviceNamesRelated(recent.DeviceName, candidate.DeviceName))
+                {
+                    return true;
+                }
+
+                // USB + CoreAudio overlap for the same USB audio headset where USB reports a generic name
+                bool crossBusAudioUsb =
+                    (recent.Source == DeviceAlertSource.DefaultAudioOutput || recent.Source == DeviceAlertSource.AudioEndpoint)
+                    && candidate.Source == DeviceAlertSource.UsbDevice;
+                bool crossBusUsbAudio =
+                    recent.Source == DeviceAlertSource.UsbDevice
+                    && (candidate.Source == DeviceAlertSource.AudioEndpoint || candidate.Source == DeviceAlertSource.DefaultAudioOutput);
+
+                if (crossBusAudioUsb && IsGenericUsbName(candidate.DeviceName))
+                {
+                    return true;
+                }
+
+                if (crossBusUsbAudio && IsGenericUsbName(recent.DeviceName) &&
+                    candidate.Source == DeviceAlertSource.AudioEndpoint)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ShouldReplacePending(DeviceAlertCandidate current, DeviceAlertCandidate incoming)
+        {
+            if (incoming.Source > current.Source)
+            {
+                return true;
+            }
+            if (incoming.Source < current.Source)
+            {
+                return false;
+            }
+
+            // Same source priority: prefer a specific friendly name over a generic placeholder.
+            return IsGenericUsbName(current.DeviceName) && !IsGenericUsbName(incoming.DeviceName);
+        }
+
+        internal static bool IsGenericUsbName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return true;
+            string n = name.Trim();
+            return n.StartsWith("USB Device", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "USB Composite Device", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "USB Audio Device", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "USB Input Device", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "Audio Device", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool AreDeviceNamesRelated(string a, string b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            {
+                return false;
+            }
+
+            string na = NormalizeName(a);
+            string nb = NormalizeName(b);
+            if (na.Length == 0 || nb.Length == 0)
+            {
+                return false;
+            }
+
+            if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase) ||
+                na.Contains(nb, StringComparison.OrdinalIgnoreCase) ||
+                nb.Contains(na, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string[] tokensA = na.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            string[] tokensB = nb.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            int sharedMeaningful = 0;
+            for (int i = 0; i < tokensA.Length; i++)
+            {
+                string t = tokensA[i];
+                if (t.Length < 3 || IsStopWord(t)) continue;
+                for (int j = 0; j < tokensB.Length; j++)
+                {
+                    if (string.Equals(t, tokensB[j], StringComparison.OrdinalIgnoreCase))
+                    {
+                        sharedMeaningful++;
+                        break;
+                    }
+                }
+            }
+
+            return sharedMeaningful >= 1;
+        }
+
+        private static bool IsStopWord(string token)
+        {
+            return string.Equals(token, "usb", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "audio", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "device", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "headset", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "speakers", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "microphone", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "earphone", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "composite", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizeName(string name)
+        {
+            Span<char> buf = name.Length <= 256 ? stackalloc char[name.Length] : new char[name.Length];
+            int len = 0;
+            bool lastSpace = true;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (char.IsLetterOrDigit(c))
+                {
+                    buf[len++] = char.ToLowerInvariant(c);
+                    lastSpace = false;
+                }
+                else if (!lastSpace)
+                {
+                    buf[len++] = ' ';
+                    lastSpace = true;
+                }
+            }
+            if (len > 0 && buf[len - 1] == ' ') len--;
+            return new string(buf.Slice(0, len));
+        }
+    }
 }

@@ -1,8 +1,29 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 
 namespace IslandOS.UI
 {
+    public enum AudioEndpointChangeKind
+    {
+        Added = 0,
+        Removed = 1,
+        StateChanged = 2
+    }
+
+    public readonly struct AudioEndpointChangeWorkItem
+    {
+        public AudioEndpointChangeKind Kind { get; init; }
+        public string DeviceId { get; init; }
+        public uint NewState { get; init; }
+    }
+
+    public readonly struct AudioEndpointChangeEvent
+    {
+        public string DeviceId { get; init; }
+        public string DeviceName { get; init; }
+        public bool IsConnected { get; init; }
+    }
     public readonly struct AudioStateSnapshot
     {
         public bool HasVolume { get; init; }
@@ -35,10 +56,12 @@ namespace IslandOS.UI
         public Func<bool, bool> SetMicMute { get; init; }
         public Func<(bool Success, int Percent, bool IsMuted)> TryReadVolume { get; init; }
         public Func<(bool Success, bool IsMuted)> TryReadMicMute { get; init; }
+        public Func<AudioEndpointChangeWorkItem, AudioEndpointChangeEvent?> ProcessEndpointChange { get; init; }
 
         public Action<int, bool> OnVolumeChanged { get; init; }
         public Action<bool> OnMicMuteChanged { get; init; }
         public Action<string> OnDefaultOutputDeviceChanged { get; init; }
+        public Action<AudioEndpointChangeEvent> OnEndpointChanged { get; init; }
         public Action<AudioRebindResult> OnRebindCompleted { get; init; }
         public Action<string, Exception> OnError { get; init; }
     }
@@ -74,6 +97,8 @@ namespace IslandOS.UI
         private bool _pendingRefresh;
         private bool _pendingRebindRender;
         private bool _pendingRebindCapture;
+        private readonly Queue<AudioEndpointChangeWorkItem> _pendingEndpointChanges = new Queue<AudioEndpointChangeWorkItem>();
+        private const int MaxPendingEndpointChanges = 64;
 
         private bool _hasPendingVolume;
         private int _pendingVolumePercent;
@@ -122,6 +147,7 @@ namespace IslandOS.UI
                 _pendingRefresh = false;
                 _pendingRebindRender = false;
                 _pendingRebindCapture = false;
+                _pendingEndpointChanges.Clear();
                 _hasPendingVolume = false;
                 _hasPendingMute = false;
                 _hasPendingMicMute = false;
@@ -170,6 +196,27 @@ namespace IslandOS.UI
                 {
                     return;
                 }
+                MarkBusyAndEnsureWorkerLocked();
+            }
+            SignalWorker();
+        }
+
+        public void EnqueueEndpointChange(AudioEndpointChangeKind kind, string deviceId, uint newState = 0)
+        {
+            if (string.IsNullOrWhiteSpace(deviceId)) return;
+            lock (_stateLock)
+            {
+                if (_disposed || !_isMonitoringRequested) return;
+                if (_pendingEndpointChanges.Count >= MaxPendingEndpointChanges)
+                {
+                    _pendingEndpointChanges.Dequeue();
+                }
+                _pendingEndpointChanges.Enqueue(new AudioEndpointChangeWorkItem
+                {
+                    Kind = kind,
+                    DeviceId = deviceId,
+                    NewState = newState
+                });
                 MarkBusyAndEnsureWorkerLocked();
             }
             SignalWorker();
@@ -388,6 +435,7 @@ namespace IslandOS.UI
                 _pendingRefresh = false;
                 _pendingRebindRender = false;
                 _pendingRebindCapture = false;
+                _pendingEndpointChanges.Clear();
                 _hasPendingVolume = false;
                 _hasPendingMute = false;
                 _hasPendingMicMute = false;
@@ -450,6 +498,7 @@ namespace IslandOS.UI
                 || _pendingRefresh
                 || _pendingRebindRender
                 || _pendingRebindCapture
+                || _pendingEndpointChanges.Count > 0
                 || _hasPendingVolume
                 || _hasPendingMute
                 || _hasPendingMicMute;
@@ -464,6 +513,8 @@ namespace IslandOS.UI
                 bool runRefresh = false;
                 bool runRebindRender = false;
                 bool runRebindCapture = false;
+                bool runEndpointChange = false;
+                AudioEndpointChangeWorkItem endpointChangeItem = default;
                 bool runSetVolume = false;
                 int volumeToSet = 0;
                 bool runSetMute = false;
@@ -513,6 +564,11 @@ namespace IslandOS.UI
                         capturedMicVersion = _micWriteVersion;
                         runRebindCapture = true;
                     }
+                    else if (_pendingEndpointChanges.Count > 0)
+                    {
+                        endpointChangeItem = _pendingEndpointChanges.Dequeue();
+                        runEndpointChange = true;
+                    }
                     else if (_hasPendingVolume || _hasPendingMute)
                     {
                         if (_hasPendingVolume)
@@ -551,7 +607,7 @@ namespace IslandOS.UI
                 }
 
                 if (!runStop && !runStart && !runRefresh && !runRebindRender && !runRebindCapture
-                    && !runSetVolume && !runSetMute && !runSetMicMute)
+                    && !runEndpointChange && !runSetVolume && !runSetMute && !runSetMicMute)
                 {
                     try
                     {
@@ -581,6 +637,10 @@ namespace IslandOS.UI
                     else if (runRebindCapture)
                     {
                         ExecuteRebind(FlowCapture, capturedVolVersion, capturedMicVersion);
+                    }
+                    else if (runEndpointChange)
+                    {
+                        ExecuteEndpointChange(endpointChangeItem);
                     }
                     else if (runSetVolume || runSetMute)
                     {
@@ -680,6 +740,24 @@ namespace IslandOS.UI
             {
                 _backend.OnMicMuteChanged?.Invoke(micMuted);
             }
+        }
+
+        private void ExecuteEndpointChange(AudioEndpointChangeWorkItem item)
+        {
+            if (_backend.ProcessEndpointChange == null) return;
+
+            AudioEndpointChangeEvent? resolved = _backend.ProcessEndpointChange(item);
+            if (!resolved.HasValue) return;
+
+            lock (_stateLock)
+            {
+                if (_disposed || _pendingStop || !_isMonitoringRequested)
+                {
+                    return;
+                }
+            }
+
+            _backend.OnEndpointChanged?.Invoke(resolved.Value);
         }
 
         private void ExecuteRebind(int flow, long capturedVolVersion, long capturedMicVersion)
