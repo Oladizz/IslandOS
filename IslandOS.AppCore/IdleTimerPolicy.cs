@@ -154,6 +154,16 @@ namespace IslandOS.UI
         }
 
         /// <summary>
+        /// Determines whether input state cue monitoring (Caps Lock, Num Lock, password cues, and keyboard layout)
+        /// should run. Explicitly decoupled from <see cref="ShouldRunTextFocusTimer"/> so default HotkeyOnly users
+        /// receive cues without enabling voice dictation modes.
+        /// </summary>
+        public static bool ShouldMonitorInputStateCues(bool showSystemHuds, bool isHidden, bool isExpanded)
+        {
+            return ShouldMonitorCapsLock(showSystemHuds, isHidden, isExpanded);
+        }
+
+        /// <summary>
         /// Computes the delay until the next wall-clock minute boundary (with a 50ms cushion
         /// so DateTime.Now reliably reflects the new minute when the timer fires).
         /// </summary>

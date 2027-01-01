@@ -32,13 +32,6 @@ jobs:
       with:
         global-json-file: global.json
 
-    - name: Run Unit Tests
-      run: |
-        dotnet test IslandOS.Tests/IslandOS.Tests.csproj --configuration Release
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        dotnet test IslandOS.UI.Tests/IslandOS.UI.Tests.csproj --configuration Release
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       with:
@@ -57,6 +50,13 @@ jobs:
     - name: Build Rust Core (DLL)
       working-directory: IslandOS.Core
       run: cargo build --release
+
+    - name: Run Unit Tests
+      run: |
+        dotnet test IslandOS.Tests/IslandOS.Tests.csproj --configuration Release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet test IslandOS.UI.Tests/IslandOS.UI.Tests.csproj --configuration Release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Restore NuGet Packages
       run: |

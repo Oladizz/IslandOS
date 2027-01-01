@@ -745,4 +745,271 @@ namespace IslandOS.UI
             return removedItems;
         }
     }
+
+    /// <summary>
+    /// Coordinates drag-enter payload validation and dwell-before-expand state for Shelf drops.
+    /// Pure logic with no WinUI/Win32 dependencies.
+    /// </summary>
+    public sealed class ShelfDragDwellCoordinator
+    {
+        public bool IsPending { get; private set; }
+
+        public static bool ShouldAcceptDragPayload(
+            bool isDraggingFromShelf,
+            bool hasDataView,
+            bool containsStorageItems)
+        {
+            return !isDraggingFromShelf && hasDataView && containsStorageItems;
+        }
+
+        /// <summary>
+        /// Begins a drag dwell session when a valid file payload enters the island and Shelf is not already active.
+        /// Returns true only when transitioning from idle to pending so nested DragEnter events do not reset the timer.
+        /// </summary>
+        public bool TryBeginDwell(
+            bool isDraggingFromShelf,
+            bool hasDataView,
+            bool containsStorageItems,
+            bool isExpanded,
+            string activeTab)
+        {
+            if (!ShouldAcceptDragPayload(isDraggingFromShelf, hasDataView, containsStorageItems))
+            {
+                IsPending = false;
+                return false;
+            }
+
+            if (isExpanded && string.Equals(activeTab, "Shelf", StringComparison.Ordinal))
+            {
+                IsPending = false;
+                return false;
+            }
+
+            if (IsPending)
+            {
+                return false;
+            }
+
+            IsPending = true;
+            return true;
+        }
+
+        /// <summary>
+        /// Cancels any pending drag dwell session. Returns true if a dwell was active.
+        /// </summary>
+        public bool Cancel()
+        {
+            bool wasPending = IsPending;
+            IsPending = false;
+            return wasPending;
+        }
+
+        /// <summary>
+        /// Evaluates whether the island should expand or switch to Shelf when the drag dwell timer elapses.
+        /// </summary>
+        public bool CompleteDwell(
+            bool isDraggingFromShelf,
+            bool isPointerStillInside,
+            bool isExpanded,
+            string activeTab)
+        {
+            if (!IsPending)
+            {
+                return false;
+            }
+
+            IsPending = false;
+
+            if (isDraggingFromShelf || !isPointerStillInside)
+            {
+                return false;
+            }
+
+            if (isExpanded && string.Equals(activeTab, "Shelf", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Result of classifying storage item paths dropped onto the Shelf.
+    /// </summary>
+    public sealed class ShelfDropClassification
+    {
+        public ShelfDropClassification(
+            IReadOnlyList<string> validFiles,
+            int folderCount,
+            int duplicateCount,
+            int unsupportedCount)
+        {
+            ValidFiles = validFiles ?? Array.Empty<string>();
+            FolderCount = Math.Max(0, folderCount);
+            DuplicateCount = Math.Max(0, duplicateCount);
+            UnsupportedCount = Math.Max(0, unsupportedCount);
+        }
+
+        public IReadOnlyList<string> ValidFiles { get; }
+        public int FolderCount { get; }
+        public int DuplicateCount { get; }
+        public int UnsupportedCount { get; }
+        public int SkippedCount => FolderCount + DuplicateCount + UnsupportedCount;
+        public int TotalCount => ValidFiles.Count + SkippedCount;
+    }
+
+    /// <summary>
+    /// Classifies dropped paths into valid files, folders, duplicates, and unsupported entries,
+    /// and formats concise status messages for Shelf drop feedback.
+    /// </summary>
+    public static class ShelfDropClassifier
+    {
+        public const string UnsupportedPayloadMessage = "Only files can be dropped onto Shelf";
+
+        public static ShelfDropClassification Classify(
+            IEnumerable<string> candidatePaths,
+            IEnumerable<string> existingShelfPaths,
+            Func<string, bool> fileExists = null,
+            Func<string, bool> directoryExists = null)
+        {
+            var isFile = fileExists ?? File.Exists;
+            var isDirectory = directoryExists ?? Directory.Exists;
+
+            var knownNormalized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (existingShelfPaths != null)
+            {
+                foreach (string existing in existingShelfPaths)
+                {
+                    string normalized = ShelfPathNormalizer.Normalize(existing);
+                    if (!string.IsNullOrEmpty(normalized))
+                    {
+                        knownNormalized.Add(normalized);
+                    }
+                }
+            }
+
+            var validFiles = new List<string>();
+            int folderCount = 0;
+            int duplicateCount = 0;
+            int unsupportedCount = 0;
+
+            if (candidatePaths != null)
+            {
+                foreach (string rawPath in candidatePaths)
+                {
+                    if (string.IsNullOrWhiteSpace(rawPath))
+                    {
+                        unsupportedCount++;
+                        continue;
+                    }
+
+                    if (isFile(rawPath))
+                    {
+                        string normalized = ShelfPathNormalizer.Normalize(rawPath);
+                        if (string.IsNullOrEmpty(normalized))
+                        {
+                            unsupportedCount++;
+                        }
+                        else if (!knownNormalized.Add(normalized))
+                        {
+                            duplicateCount++;
+                        }
+                        else
+                        {
+                            validFiles.Add(rawPath);
+                        }
+                    }
+                    else if (isDirectory(rawPath))
+                    {
+                        folderCount++;
+                    }
+                    else
+                    {
+                        unsupportedCount++;
+                    }
+                }
+            }
+
+            return new ShelfDropClassification(validFiles, folderCount, duplicateCount, unsupportedCount);
+        }
+
+        public static string FormatStatusMessage(
+            ShelfDropClassification classification,
+            int? addedCountOverride = null)
+        {
+            if (classification == null)
+            {
+                return UnsupportedPayloadMessage;
+            }
+
+            int addedCount = addedCountOverride.HasValue
+                ? Math.Clamp(addedCountOverride.Value, 0, classification.ValidFiles.Count)
+                : classification.ValidFiles.Count;
+
+            int extraDuplicates = Math.Max(0, classification.ValidFiles.Count - addedCount);
+            int folderCount = classification.FolderCount;
+            int duplicateCount = classification.DuplicateCount + extraDuplicates;
+            int unsupportedCount = classification.UnsupportedCount;
+            int skippedCount = folderCount + duplicateCount + unsupportedCount;
+
+            if (addedCount > 0)
+            {
+                if (skippedCount == 0)
+                {
+                    return null;
+                }
+
+                return $"Added {FormatCount(addedCount, "file", "files")} ({FormatSkippedSummary(folderCount, duplicateCount, unsupportedCount)} skipped)";
+            }
+
+            if (skippedCount == 0)
+            {
+                return UnsupportedPayloadMessage;
+            }
+
+            if (folderCount > 0 && duplicateCount == 0 && unsupportedCount == 0)
+            {
+                return "Folders aren't supported on Shelf";
+            }
+
+            if (duplicateCount > 0 && folderCount == 0 && unsupportedCount == 0)
+            {
+                return duplicateCount == 1 ? "File already on Shelf" : "Files already on Shelf";
+            }
+
+            if (unsupportedCount > 0 && folderCount == 0 && duplicateCount == 0)
+            {
+                return UnsupportedPayloadMessage;
+            }
+
+            return $"No files added ({FormatSkippedSummary(folderCount, duplicateCount, unsupportedCount)} skipped)";
+        }
+
+        private static string FormatSkippedSummary(int folderCount, int duplicateCount, int unsupportedCount)
+        {
+            var parts = new List<string>(3);
+            if (folderCount > 0)
+            {
+                parts.Add(FormatCount(folderCount, "folder", "folders"));
+            }
+
+            if (duplicateCount > 0)
+            {
+                parts.Add(FormatCount(duplicateCount, "duplicate", "duplicates"));
+            }
+
+            if (unsupportedCount > 0)
+            {
+                parts.Add($"{unsupportedCount} unsupported");
+            }
+
+            return string.Join(", ", parts);
+        }
+
+        private static string FormatCount(int count, string singular, string plural)
+        {
+            return $"{count} {(count == 1 ? singular : plural)}";
+        }
+    }
 }

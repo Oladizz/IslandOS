@@ -154,6 +154,31 @@ namespace IslandOS.UI
                     State: isOn ? SemanticCueState.Active : SemanticCueState.Inactive);
             }
 
+            if (string.Equals(safeTitle, InputStateCuePolicy.CapsLockWarningTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                return new DeviceAlertCueVisual(
+                    Glyph: WarningGlyph,
+                    ValueText: string.IsNullOrWhiteSpace(safeSubtitle) ? "CAPS ON" : safeSubtitle,
+                    State: SemanticCueState.Warning);
+            }
+
+            if (string.Equals(safeTitle, InputStateCuePolicy.NumLockTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                bool isOn = string.Equals(safeSubtitle, "ON", StringComparison.OrdinalIgnoreCase);
+                return new DeviceAlertCueVisual(
+                    Glyph: isOn ? LockGlyph : UnlockGlyph,
+                    ValueText: isOn ? "NUM ON" : "NUM OFF",
+                    State: isOn ? SemanticCueState.Active : SemanticCueState.Inactive);
+            }
+
+            if (string.Equals(safeTitle, InputStateCuePolicy.KeyboardLayoutTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                return new DeviceAlertCueVisual(
+                    Glyph: fallbackGlyph,
+                    ValueText: safeSubtitle,
+                    State: SemanticCueState.Active);
+            }
+
             if (string.Equals(safeTitle, "RAM Critical", StringComparison.OrdinalIgnoreCase))
             {
                 return new DeviceAlertCueVisual(

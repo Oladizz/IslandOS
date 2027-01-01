@@ -154,11 +154,11 @@ namespace IslandOS.UI
             return System.Text.Encoding.UTF8.GetString(buf, 0, count);
         }
 
-        [DllImport("islandos_core.dll", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern float islandos_get_live_mic_level();
 
-        [DllImport("islandos_core.dll", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern float islandos_recorder_get_last_test_peak();
     }

@@ -291,6 +291,88 @@ namespace IslandOS.Tests
             Assert.Equal("ci", loadedCaseInsensitive.Value);
         }
 
+        [Fact]
+        public async Task ScheduleSaveEncrypted_CoalescesEncryptsOffCallerThreadAndFlushesOnShutdown()
+        {
+            using var store = new AsyncJsonStore(
+                defaultDebounceDelay: TimeSpan.FromSeconds(30),
+                serializerContext: IslandOSJsonContext.Default);
+            string path = Path.Combine(_tempDir, "clipboard_history.dat");
+
+            int encryptCallCount = 0;
+            int encryptThreadId = -1;
+
+            static byte[] XorProtect(byte[] data)
+            {
+                byte[] copy = new byte[data.Length];
+                for (int i = 0; i < data.Length; i++) copy[i] = (byte)(data[i] ^ 0x5A);
+                return copy;
+            }
+
+            byte[] TrackingProtect(byte[] data)
+            {
+                Interlocked.Increment(ref encryptCallCount);
+                Volatile.Write(ref encryptThreadId, Environment.CurrentManagedThreadId);
+                return XorProtect(data);
+            }
+
+            // Schedule rapid consecutive snapshots from a dedicated thread to simulate the UI thread.
+            int dedicatedCallerThreadId = -1;
+            var uiThread = new Thread(() =>
+            {
+                dedicatedCallerThreadId = Environment.CurrentManagedThreadId;
+                for (int i = 1; i <= 10; i++)
+                {
+                    var snapshot = new List<PersistedClipboardItem>
+                    {
+                        new PersistedClipboardItem
+                        {
+                            Id = $"clip-{i}",
+                            Text = $"secret-copy-{i}",
+                            SourceApp = "Notepad",
+                            TimeString = "10:15",
+                            IsPinned = false
+                        }
+                    };
+
+                    store.ScheduleSaveEncrypted(
+                        path,
+                        snapshot,
+                        IslandOSJsonContext.Default.ListPersistedClipboardItem,
+                        protectFunc: TrackingProtect);
+                }
+
+                // Because debounce is 30s, encryption must not have executed synchronously on the caller thread.
+                Assert.Equal(0, Volatile.Read(ref encryptCallCount));
+            });
+            uiThread.Start();
+            uiThread.Join();
+
+            // Flush via FlushAll (the shutdown path used on Window.Closed) so encryption executes off the caller thread.
+            store.FlushAll(TimeSpan.FromSeconds(3));
+
+            Assert.True(dedicatedCallerThreadId > 0);
+            Assert.NotEqual(dedicatedCallerThreadId, Volatile.Read(ref encryptThreadId));
+            Assert.Equal(1, Volatile.Read(ref encryptCallCount));
+            Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+
+            // Raw file on disk must not contain plaintext.
+            string rawDiskText = await File.ReadAllTextAsync(path);
+            Assert.DoesNotContain("secret-copy-10", rawDiskText);
+
+            // Round-trip decrypt via ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration.
+            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<PersistedClipboardItem>(
+                encryptedPath: path,
+                legacyPlaintextPath: null,
+                jsonTypeInfo: IslandOSJsonContext.Default.ListPersistedClipboardItem,
+                protectFunc: XorProtect,
+                unprotectFunc: XorProtect);
+
+            Assert.Single(loaded);
+            Assert.Equal("clip-10", loaded[0].Id);
+            Assert.Equal("secret-copy-10", loaded[0].Text);
+        }
+
         private sealed class BlockingSyncContext : SynchronizationContext
         {
             public override void Post(SendOrPostCallback d, object state)

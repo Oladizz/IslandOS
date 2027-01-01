@@ -48,13 +48,13 @@ namespace IslandOS.UI.Accessibility
             return $"{baseLabel} ({shortcutText.Trim()})";
         }
 
-        public static string GetVoiceTriggerHotkeyOnlyLabel(string shortcutText = "Ctrl+Shift+Space") =>
+        public static string GetVoiceTriggerHotkeyOnlyLabel(string shortcutText = "Ctrl+Alt+Shift+Space") =>
             FormatLabelWithShortcut("Shortcut only", shortcutText);
 
-        public static string GetRecordStartTooltip(string shortcutText = "Ctrl+Shift+R") =>
+        public static string GetRecordStartTooltip(string shortcutText = "Ctrl+Alt+Shift+R") =>
             FormatLabelWithShortcut("Start Recording", shortcutText);
 
-        public static string GetRecordStopTooltip(string shortcutText = "Ctrl+Shift+R") =>
+        public static string GetRecordStopTooltip(string shortcutText = "Ctrl+Alt+Shift+R") =>
             FormatLabelWithShortcut("Stop Recording", shortcutText);
 
         public static string GetRecorderPauseAccessibleName(bool isPaused, string shortcutText = "Ctrl+Shift+P") =>

@@ -75,6 +75,57 @@ namespace IslandOS.UI
     public static class ClipboardCapturePolicy
     {
         public const int MaxUnpinnedItems = 25;
+        public const int MaxCapturedTextLength = 16_384;
+
+        /// <summary>
+        /// Truncates captured clipboard text to <paramref name="maxLength"/> UTF-16 code units
+        /// without splitting a UTF-16 surrogate pair at the boundary.
+        /// </summary>
+        public static string TruncateCapturedText(string text, int maxLength = MaxCapturedTextLength)
+        {
+            if (maxLength <= 0)
+            {
+                return string.Empty;
+            }
+
+            if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+            {
+                return text;
+            }
+
+            int cutLength = maxLength;
+            if (char.IsHighSurrogate(text[cutLength - 1]))
+            {
+                cutLength--;
+            }
+
+            return text.Substring(0, cutLength);
+        }
+
+        /// <summary>
+        /// Computes a deterministic 32-bit FNV-1a hash over UTF-16 characters so cache filenames
+        /// remain stable across process restarts.
+        /// </summary>
+        internal static uint ComputeFnv1a32(string text)
+        {
+            const uint fnvOffsetBasis = 2166136261u;
+            const uint fnvPrime = 16777619u;
+
+            uint hash = fnvOffsetBasis;
+            if (!string.IsNullOrEmpty(text))
+            {
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char c = text[i];
+                    hash ^= (byte)(c & 0xFF);
+                    hash *= fnvPrime;
+                    hash ^= (byte)(c >> 8);
+                    hash *= fnvPrime;
+                }
+            }
+
+            return hash;
+        }
 
         /// <summary>
         /// Computes the deterministic local cache path used for an Explorer-copied image file.
@@ -92,9 +143,15 @@ namespace IslandOS.UI
                 return null;
             }
 
-            int hashCode = sourcePath.GetHashCode();
-            uint absHash = hashCode == int.MinValue ? (uint)int.MaxValue + 1U : (uint)Math.Abs(hashCode);
-            string destName = $"file_{absHash:X8}_{fileName}";
+            string normalizedPath = (SafeGetFullPath(sourcePath) ?? sourcePath)
+                .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            if (OperatingSystem.IsWindows())
+            {
+                normalizedPath = normalizedPath.ToUpperInvariant();
+            }
+
+            uint hash = ComputeFnv1a32(normalizedPath);
+            string destName = $"file_{hash:X8}_{fileName}";
             return Path.Combine(clipboardImagesDir, destName);
         }
 

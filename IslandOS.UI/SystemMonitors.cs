@@ -1712,23 +1712,44 @@ namespace IslandOS.UI
         }
     }
 
-    public static class CapsLockMonitor
+    /// <summary>
+    /// Privacy-safe input state monitor for Caps Lock toggles, Num Lock toggles,
+    /// typing-burst ticks (only while Caps Lock is ON), foreground window switches,
+    /// keyboard layout changes (via <c>SetWinEventHook(EVENT_SYSTEM_FOREGROUND)</c> and <c>GetKeyboardLayout</c>),
+    /// and lazy off-thread UI Automation password field detection with Win32 <c>ES_PASSWORD</c> fallback.
+    /// Never buffers, stores, transmits, or logs virtual key codes, scan codes, or character data.
+    /// </summary>
+    public static class InputStateCueMonitor
     {
-        private const string WindowClassName = "IslandOS_CapsLockRawInputWindow";
+        private const string WindowClassName = "IslandOS_InputStateCueRawInputWindow";
         private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+        private static readonly IntPtr LayoutCheckTimerId = new IntPtr(1);
+        private const uint LayoutCheckDelayMs = 60;
 
         private const uint WM_CLOSE = 0x0010;
         private const uint WM_QUIT = 0x0012;
         private const uint WM_INPUT = 0x00FF;
+        private const uint WM_TIMER = 0x0113;
+
+        private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
 
         private const uint RID_INPUT = 0x10000003;
-        internal const uint RIM_TYPEKEYBOARD = 1;
+        internal const uint RIM_TYPEKEYBOARD = InputStateCuePolicy.RIM_TYPEKEYBOARD;
         private const uint RIDEV_REMOVE = 0x00000001;
         private const uint RIDEV_INPUTSINK = 0x00000100;
         private const ushort HID_USAGE_PAGE_GENERIC = 0x01;
         private const ushort HID_USAGE_GENERIC_KEYBOARD = 0x06;
-        internal const ushort VK_CAPITAL = 0x14;
+        internal const ushort VK_CAPITAL = InputStateCuePolicy.VK_CAPITAL;
+        internal const ushort VK_NUMLOCK = InputStateCuePolicy.VK_NUMLOCK;
         private const int ERROR_CLASS_ALREADY_EXISTS = 1410;
+        private const int GWL_STYLE = -16;
+
+        private static readonly Guid CLSID_CUIAutomation = new Guid("ff48dba4-60ef-4201-aa87-54103eef594e");
+        private const int UIA_ProcessIdPropertyId = 30002;
+        private const int UIA_IsPasswordPropertyId = 30019; // IUIAutomationElement::CurrentIsPassword
+        private const int UIA_NativeWindowHandlePropertyId = 30020;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RAWINPUTDEVICE
@@ -1796,22 +1817,124 @@ namespace IslandOS.UI
             public uint lPrivate;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public RECT rcCaret;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UiaPoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [ComImport]
+        [Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomationCacheRequest
+        {
+            [PreserveSig] int AddProperty(int propertyId);
+            [PreserveSig] int AddPattern(int patternId);
+            [PreserveSig] int Clone(out IUIAutomationCacheRequest clonedRequest);
+            [PreserveSig] int get_TreeScope(out int scope);
+            [PreserveSig] int put_TreeScope(int scope);
+            [PreserveSig] int get_TreeFilter(out IntPtr filter);
+            [PreserveSig] int put_TreeFilter(IntPtr filter);
+            [PreserveSig] int get_AutomationElementMode(out int mode);
+            [PreserveSig] int put_AutomationElementMode(int mode);
+        }
+
+        [ComImport]
+        [Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomationElement
+        {
+            [PreserveSig] int SetFocus();
+            [PreserveSig] int GetRuntimeId(out IntPtr runtimeId);
+            [PreserveSig] int FindFirst(int scope, IntPtr condition, out IUIAutomationElement found);
+            [PreserveSig] int FindAll(int scope, IntPtr condition, out IntPtr found);
+            [PreserveSig] int FindFirstBuildCache(int scope, IntPtr condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement found);
+            [PreserveSig] int FindAllBuildCache(int scope, IntPtr condition, IUIAutomationCacheRequest cacheRequest, out IntPtr found);
+            [PreserveSig] int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement updatedElement);
+            [PreserveSig] int GetCurrentPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+            [PreserveSig] int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+            [PreserveSig] int GetCachedPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+            [PreserveSig] int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+        }
+
+        [ComImport]
+        [Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomation
+        {
+            [PreserveSig] int CompareElements(IUIAutomationElement el1, IUIAutomationElement el2, out int areSame);
+            [PreserveSig] int CompareRuntimeIds(IntPtr runtimeId1, IntPtr runtimeId2, out int areSame);
+            [PreserveSig] int GetRootElement(out IUIAutomationElement root);
+            [PreserveSig] int ElementFromHandle(IntPtr hwnd, out IUIAutomationElement element);
+            [PreserveSig] int ElementFromPoint(UiaPoint pt, out IUIAutomationElement element);
+            [PreserveSig] int GetFocusedElement(out IUIAutomationElement element);
+            [PreserveSig] int GetRootElementBuildCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement root);
+            [PreserveSig] int ElementFromHandleBuildCache(IntPtr hwnd, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+            [PreserveSig] int ElementFromPointBuildCache(UiaPoint pt, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+            [PreserveSig] int GetFocusedElementBuildCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+            [PreserveSig] int CreateTreeWalker(IntPtr pCondition, out IntPtr walker);
+            [PreserveSig] int get_ControlViewWalker(out IntPtr walker);
+            [PreserveSig] int get_ContentViewWalker(out IntPtr walker);
+            [PreserveSig] int get_RawViewWalker(out IntPtr walker);
+            [PreserveSig] int get_RawViewCondition(out IntPtr condition);
+            [PreserveSig] int get_ControlViewCondition(out IntPtr condition);
+            [PreserveSig] int get_ContentViewCondition(out IntPtr condition);
+            [PreserveSig] int CreateCacheRequest(out IUIAutomationCacheRequest cacheRequest);
+        }
+
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+        private delegate void WinEventDelegate(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
 
         [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint GetCurrentThreadId();
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool UnregisterClass(string lpClassName, IntPtr hInstance);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr CreateWindowEx(
             uint dwExStyle,
             string lpClassName,
@@ -1827,34 +1950,43 @@ namespace IslandOS.UI
             IntPtr lpParam);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DestroyWindow(IntPtr hWnd);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr DefWindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool TranslateMessage(ref MSG lpMsg);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr DispatchMessage(ref MSG lpMsg);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern void PostQuitMessage(int nExitCode);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool RegisterRawInputDevices(
             [In] RAWINPUTDEVICE[] pRawInputDevices,
@@ -1862,6 +1994,7 @@ namespace IslandOS.UI
             uint cbSize);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint GetRawInputData(
             IntPtr hRawInput,
             uint uiCommand,
@@ -1869,8 +2002,67 @@ namespace IslandOS.UI
             ref uint pcbSize,
             uint cbSizeHeader);
 
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern short GetKeyState(int nVirtKey);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetKeyboardLayout(uint idThread);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr SetWinEventHook(
+            uint eventMin,
+            uint eventMax,
+            IntPtr hmodWinEventProc,
+            WinEventDelegate lpfnWinEventProc,
+            uint idProcess,
+            uint idThread,
+            uint dwFlags);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool KillTimer(IntPtr hWnd, IntPtr uIDEvent);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int GetClassName(IntPtr hWnd, ref char lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
         private static readonly object _syncRoot = new object();
         private static readonly WndProcDelegate _wndProc = WindowProc;
+        private static readonly WinEventDelegate _winEventProc = OnWinEvent;
 
         private static Thread _thread;
         private static ManualResetEventSlim _readyEvent;
@@ -1880,10 +2072,39 @@ namespace IslandOS.UI
         private static bool _stopRequested;
 
         public static event Action CapsLockKeyEvent;
+        public static event Action NumLockKeyEvent;
+        public static event Action TypingBurstTick;
+        public static event Action<IntPtr> ForegroundChanged;
+        public static event Action<string> KeyboardLayoutDetected;
 
         internal static bool ShouldDispatchCapsLock(uint rawInputType, ushort vKey)
         {
             return rawInputType == RIM_TYPEKEYBOARD && vKey == VK_CAPITAL;
+        }
+
+        internal static bool ShouldDispatchNumLock(uint rawInputType, ushort vKey)
+        {
+            return rawInputType == RIM_TYPEKEYBOARD && vKey == VK_NUMLOCK;
+        }
+
+        public static IntPtr GetCurrentForegroundWindow()
+        {
+            if (!OperatingSystem.IsWindows()) return IntPtr.Zero;
+            try
+            {
+                return GetForegroundWindow();
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        public static bool TryGetCurrentKeyboardLayoutCode(out string isoCode)
+        {
+            isoCode = string.Empty;
+            if (!OperatingSystem.IsWindows()) return false;
+            return TryQueryKeyboardLayoutForWindow(IntPtr.Zero, out isoCode);
         }
 
         public static void StartMonitoring()
@@ -1901,7 +2122,7 @@ namespace IslandOS.UI
 
                 var thread = new Thread(() => RunMessageLoop(readyEvent))
                 {
-                    Name = "IslandOS.CapsLockMonitor",
+                    Name = "IslandOS.InputStateCueMonitor",
                     IsBackground = true,
                     Priority = ThreadPriority.BelowNormal
                 };
@@ -1966,10 +2187,310 @@ namespace IslandOS.UI
             }
         }
 
+        /// <summary>
+        /// Pure fallback orchestrator for password-field detection.
+        /// Skips all UI Automation and Win32 probes when Caps Lock is OFF.
+        /// </summary>
+        internal static bool ResolvePasswordFieldWithFallback(
+            bool isCapsLockOn,
+            Func<(bool Resolved, bool IsPassword)> uiaProbe,
+            Func<bool> win32Fallback)
+        {
+            if (!isCapsLockOn)
+            {
+                return false;
+            }
+
+            if (uiaProbe != null)
+            {
+                try
+                {
+                    var uiaResult = uiaProbe();
+                    if (uiaResult.Resolved)
+                    {
+                        return uiaResult.IsPassword;
+                    }
+                }
+                catch
+                {
+                    // Fall through to Win32 ES_PASSWORD fallback
+                }
+            }
+
+            if (win32Fallback != null)
+            {
+                try
+                {
+                    return win32Fallback();
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Lazily checks whether the focused external element is a password field using UI Automation
+        /// (<c>IUIAutomationElement::CurrentIsPassword</c>) on a background thread with a strict timeout,
+        /// falling back to the Win32 <c>ES_PASSWORD</c> style check when UIA is unavailable or times out.
+        /// Never runs when <paramref name="isCapsLockOn"/> is false.
+        /// </summary>
+        public static bool IsFocusedElementPasswordField(
+            bool isCapsLockOn,
+            IntPtr foregroundHwnd,
+            IntPtr islandHwnd,
+            int timeoutMs = InputStateCuePolicy.DefaultUiaTimeoutMs)
+        {
+            if (!isCapsLockOn || !OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
+            return ResolvePasswordFieldWithFallback(
+                isCapsLockOn: true,
+                uiaProbe: () => TryCheckPasswordViaUiaWithTimeout(foregroundHwnd, islandHwnd, timeoutMs),
+                win32Fallback: () => DetectWin32PasswordField(foregroundHwnd, islandHwnd));
+        }
+
+        private static (bool Resolved, bool IsPassword) TryCheckPasswordViaUiaWithTimeout(
+            IntPtr foregroundHwnd,
+            IntPtr islandHwnd,
+            int timeoutMs)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return (false, false);
+            }
+
+            int ownPid = Environment.ProcessId;
+            int clampedTimeout = Math.Clamp(timeoutMs, 50, 1000);
+
+            var probeTask = Task.Run(() =>
+            {
+                IUIAutomation automation = null;
+                IUIAutomationCacheRequest cacheReq = null;
+                IUIAutomationElement focused = null;
+                try
+                {
+                    automation = CreateAutomationInstance();
+                    if (automation == null)
+                    {
+                        return (Resolved: false, IsPassword: false);
+                    }
+
+                    if (automation.CreateCacheRequest(out cacheReq) == 0 && cacheReq != null)
+                    {
+                        cacheReq.AddProperty(UIA_ProcessIdPropertyId);
+                        cacheReq.AddProperty(UIA_IsPasswordPropertyId);
+                        cacheReq.AddProperty(UIA_NativeWindowHandlePropertyId);
+                    }
+
+                    int hr = cacheReq != null
+                        ? automation.GetFocusedElementBuildCache(cacheReq, out focused)
+                        : automation.GetFocusedElement(out focused);
+
+                    if (hr != 0 || focused == null)
+                    {
+                        return (Resolved: false, IsPassword: false);
+                    }
+
+                    int pid = ReadUiaIntProperty(focused, UIA_ProcessIdPropertyId, 0);
+                    if (pid == ownPid)
+                    {
+                        return (Resolved: true, IsPassword: false);
+                    }
+
+                    IntPtr nativeHwnd = ReadUiaHwndProperty(focused, UIA_NativeWindowHandlePropertyId);
+                    IntPtr fg = foregroundHwnd != IntPtr.Zero ? foregroundHwnd : GetForegroundWindow();
+                    if (nativeHwnd == islandHwnd || (nativeHwnd == IntPtr.Zero && (fg == IntPtr.Zero || fg == islandHwnd)))
+                    {
+                        return (Resolved: true, IsPassword: false);
+                    }
+
+                    bool isPassword = ReadUiaBoolProperty(focused, UIA_IsPasswordPropertyId, false);
+                    return (Resolved: true, IsPassword: isPassword);
+                }
+                catch
+                {
+                    return (Resolved: false, IsPassword: false);
+                }
+                finally
+                {
+                    SafeReleaseCom(focused);
+                    SafeReleaseCom(cacheReq);
+                    SafeReleaseCom(automation);
+                }
+            });
+
+            if (!probeTask.Wait(clampedTimeout))
+            {
+                return (false, false);
+            }
+
+            return probeTask.Result;
+        }
+
+        [UnconditionalSuppressMessage(
+            "Trimming",
+            "IL2072",
+            Justification = "UI Automation CUIAutomation is activated lazily from its Windows COM CLSID; COM interfaces are preserved via DynamicDependency.")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomation))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomationElement))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IUIAutomationCacheRequest))]
+        private static IUIAutomation CreateAutomationInstance()
+        {
+            if (!OperatingSystem.IsWindows()) return null;
+            try
+            {
+                Type uiaType = Type.GetTypeFromCLSID(CLSID_CUIAutomation);
+                if (uiaType == null) return null;
+                return Activator.CreateInstance(uiaType) as IUIAutomation;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static object ReadUiaPropertyCore(IUIAutomationElement element, int propertyId)
+        {
+            if (element.GetCachedPropertyValue(propertyId, out object cached) == 0 && cached != null)
+            {
+                return cached;
+            }
+
+            if (element.GetCurrentPropertyValue(propertyId, out object current) == 0)
+            {
+                return current;
+            }
+
+            return null;
+        }
+
+        private static int ReadUiaIntProperty(IUIAutomationElement element, int propertyId, int defaultValue)
+        {
+            object val = ReadUiaPropertyCore(element, propertyId);
+            return val is int i ? i : defaultValue;
+        }
+
+        private static bool ReadUiaBoolProperty(IUIAutomationElement element, int propertyId, bool defaultValue)
+        {
+            object val = ReadUiaPropertyCore(element, propertyId);
+            return val is bool b ? b : defaultValue;
+        }
+
+        private static IntPtr ReadUiaHwndProperty(IUIAutomationElement element, int propertyId)
+        {
+            object val = ReadUiaPropertyCore(element, propertyId);
+            if (val is IntPtr ptr) return ptr;
+            if (val is int i) return new IntPtr(i);
+            if (val is long l) return new IntPtr(l);
+            return IntPtr.Zero;
+        }
+
+        private static void SafeReleaseCom(object comObj)
+        {
+            if (comObj == null || !OperatingSystem.IsWindows()) return;
+            try
+            {
+                if (Marshal.IsComObject(comObj))
+                {
+                    Marshal.ReleaseComObject(comObj);
+                }
+            }
+            catch { }
+        }
+
+        private static bool DetectWin32PasswordField(IntPtr foregroundHwnd, IntPtr islandHwnd)
+        {
+            if (!OperatingSystem.IsWindows()) return false;
+            try
+            {
+                IntPtr fg = foregroundHwnd != IntPtr.Zero ? foregroundHwnd : GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == islandHwnd) return false;
+
+                uint tid = GetWindowThreadProcessId(fg, out _);
+                if (tid == 0) return false;
+
+                var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+                if (!GetGUIThreadInfo(tid, ref info)) return false;
+
+                IntPtr focusHwnd = info.hwndFocus != IntPtr.Zero ? info.hwndFocus : fg;
+                Span<char> classNameBuffer = stackalloc char[TinyAsrPolicy.ClassNameStackBufferLength];
+                int len = GetClassName(focusHwnd, ref MemoryMarshal.GetReference(classNameBuffer), classNameBuffer.Length);
+                if (len <= 0) return false;
+
+                ReadOnlySpan<char> cls = classNameBuffer.Slice(0, Math.Min(len, classNameBuffer.Length));
+                int style = GetWindowLong(focusHwnd, GWL_STYLE);
+                return TinyAsrPolicy.IsWin32PasswordEditClass(cls, style);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TryQueryKeyboardLayoutForWindow(IntPtr hwnd, out string isoCode)
+        {
+            isoCode = string.Empty;
+            if (!OperatingSystem.IsWindows()) return false;
+            try
+            {
+                IntPtr target = hwnd != IntPtr.Zero ? hwnd : GetForegroundWindow();
+                if (target == IntPtr.Zero) return false;
+
+                uint tid = GetWindowThreadProcessId(target, out _);
+                if (tid == 0) return false;
+
+                IntPtr hkl = GetKeyboardLayout(tid);
+                return InputStateCuePolicy.TryFormatKeyboardLayoutCode(hkl, out isoCode);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsLayoutModifierHeldForKey(ushort vKey)
+        {
+            bool winHeld = (GetAsyncKeyState(InputStateCuePolicy.VK_LWIN) & 0x8000) != 0
+                || (GetAsyncKeyState(InputStateCuePolicy.VK_RWIN) & 0x8000) != 0;
+            if (vKey == InputStateCuePolicy.VK_SPACE)
+            {
+                return winHeld;
+            }
+
+            bool shiftHeld = (GetAsyncKeyState(InputStateCuePolicy.VK_SHIFT) & 0x8000) != 0;
+            bool altHeld = (GetAsyncKeyState(InputStateCuePolicy.VK_MENU) & 0x8000) != 0;
+            bool ctrlHeld = (GetAsyncKeyState(InputStateCuePolicy.VK_CONTROL) & 0x8000) != 0;
+
+            if (vKey == InputStateCuePolicy.VK_SHIFT || vKey == InputStateCuePolicy.VK_LSHIFT || vKey == InputStateCuePolicy.VK_RSHIFT)
+            {
+                return altHeld || ctrlHeld;
+            }
+
+            if (vKey == InputStateCuePolicy.VK_MENU || vKey == InputStateCuePolicy.VK_LMENU || vKey == InputStateCuePolicy.VK_RMENU ||
+                vKey == InputStateCuePolicy.VK_CONTROL || vKey == InputStateCuePolicy.VK_LCONTROL || vKey == InputStateCuePolicy.VK_RCONTROL)
+            {
+                return shiftHeld;
+            }
+
+            if (vKey == InputStateCuePolicy.VK_LWIN || vKey == InputStateCuePolicy.VK_RWIN)
+            {
+                return (GetAsyncKeyState(InputStateCuePolicy.VK_SPACE) & 0x8000) != 0;
+            }
+
+            return false;
+        }
+
         private static void RunMessageLoop(ManualResetEventSlim readyEvent)
         {
             IntPtr hInstance = IntPtr.Zero;
             IntPtr hwnd = IntPtr.Zero;
+            IntPtr foregroundHook = IntPtr.Zero;
             bool classRegistered = false;
             bool rawInputRegistered = false;
 
@@ -2029,6 +2550,15 @@ namespace IslandOS.UI
                     return;
                 }
 
+                foregroundHook = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero,
+                    _winEventProc,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+
                 bool shouldRun;
                 lock (_syncRoot)
                 {
@@ -2057,10 +2587,15 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
-                UiExceptionGuard.LogException("CapsLockMonitor.RunMessageLoop failed", ex);
+                UiExceptionGuard.LogException("InputStateCueMonitor.RunMessageLoop failed", ex);
             }
             finally
             {
+                if (foregroundHook != IntPtr.Zero)
+                {
+                    try { UnhookWinEvent(foregroundHook); } catch { }
+                }
+
                 if (rawInputRegistered)
                 {
                     try
@@ -2082,6 +2617,7 @@ namespace IslandOS.UI
 
                 if (hwnd != IntPtr.Zero)
                 {
+                    try { KillTimer(hwnd, LayoutCheckTimerId); } catch { }
                     try { DestroyWindow(hwnd); } catch { }
                 }
 
@@ -2105,11 +2641,44 @@ namespace IslandOS.UI
             }
         }
 
+        private static void OnWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            if (eventType != EVENT_SYSTEM_FOREGROUND || hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            RaiseEventSafely(ForegroundChanged, hwnd, "InputStateCueMonitor.ForegroundChanged subscriber failed");
+
+            if (TryQueryKeyboardLayoutForWindow(hwnd, out string isoCode))
+            {
+                RaiseEventSafely(KeyboardLayoutDetected, isoCode, "InputStateCueMonitor.KeyboardLayoutDetected subscriber failed");
+            }
+        }
+
         private static IntPtr WindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam)
         {
             if (uMsg == WM_CLOSE)
             {
+                try { KillTimer(hWnd, LayoutCheckTimerId); } catch { }
                 PostQuitMessage(0);
+                return IntPtr.Zero;
+            }
+
+            if (uMsg == WM_TIMER && wParam == LayoutCheckTimerId)
+            {
+                try { KillTimer(hWnd, LayoutCheckTimerId); } catch { }
+                if (TryQueryKeyboardLayoutForWindow(IntPtr.Zero, out string isoCode))
+                {
+                    RaiseEventSafely(KeyboardLayoutDetected, isoCode, "InputStateCueMonitor.KeyboardLayoutDetected subscriber failed");
+                }
                 return IntPtr.Zero;
             }
 
@@ -2121,14 +2690,38 @@ namespace IslandOS.UI
                     uint size = (uint)Marshal.SizeOf<RAWINPUT_KEYBOARD>();
                     uint headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
                     uint read = GetRawInputData(lParam, RID_INPUT, ref raw, ref size, headerSize);
-                    if (read != uint.MaxValue && ShouldDispatchCapsLock(raw.Header.dwType, raw.Keyboard.VKey))
+                    if (read != uint.MaxValue)
                     {
-                        RaiseCapsLockKeyEventSafely();
+                        bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                        bool layoutModifierHeld = IsLayoutModifierHeldForKey(raw.Keyboard.VKey);
+                        RawKeyboardCueAction action = InputStateCuePolicy.ClassifyRawKeyboardInput(
+                            raw.Header.dwType,
+                            raw.Keyboard.VKey,
+                            raw.Keyboard.Flags,
+                            isCapsLockOn,
+                            layoutModifierHeld);
+
+                        // Raw keyboard struct goes out of scope immediately; zero key codes or scan codes are retained.
+                        switch (action)
+                        {
+                            case RawKeyboardCueAction.CapsLockToggle:
+                                RaiseEventSafely(CapsLockKeyEvent, "InputStateCueMonitor.CapsLockKeyEvent subscriber failed");
+                                break;
+                            case RawKeyboardCueAction.NumLockToggle:
+                                RaiseEventSafely(NumLockKeyEvent, "InputStateCueMonitor.NumLockKeyEvent subscriber failed");
+                                break;
+                            case RawKeyboardCueAction.TypingBurstTick:
+                                RaiseEventSafely(TypingBurstTick, "InputStateCueMonitor.TypingBurstTick subscriber failed");
+                                break;
+                            case RawKeyboardCueAction.LayoutHotkeyCheck:
+                                SetTimer(hWnd, LayoutCheckTimerId, LayoutCheckDelayMs, IntPtr.Zero);
+                                break;
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
-                    UiExceptionGuard.LogException("CapsLockMonitor.WindowProc WM_INPUT failed", ex);
+                    UiExceptionGuard.LogException("InputStateCueMonitor.WindowProc WM_INPUT failed", ex);
                 }
                 return IntPtr.Zero;
             }
@@ -2136,9 +2729,8 @@ namespace IslandOS.UI
             return DefWindowProc(hWnd, uMsg, wParam, lParam);
         }
 
-        private static void RaiseCapsLockKeyEventSafely()
+        private static void RaiseEventSafely(Action handler, string errorContext)
         {
-            var handler = CapsLockKeyEvent;
             if (handler == null) return;
 
             foreach (Delegate subscriber in handler.GetInvocationList())
@@ -2152,10 +2744,53 @@ namespace IslandOS.UI
                 }
                 catch (Exception ex)
                 {
-                    UiExceptionGuard.LogException("CapsLockMonitor.CapsLockKeyEvent subscriber failed", ex);
+                    UiExceptionGuard.LogException(errorContext, ex);
                 }
             }
         }
+
+        private static void RaiseEventSafely<T>(Action<T> handler, T arg, string errorContext)
+        {
+            if (handler == null) return;
+
+            foreach (Delegate subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<T>)subscriber)(arg);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    UiExceptionGuard.LogException(errorContext, ex);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Backward-compatible facade forwarding to <see cref="InputStateCueMonitor"/>.
+    /// </summary>
+    public static class CapsLockMonitor
+    {
+        internal const uint RIM_TYPEKEYBOARD = InputStateCueMonitor.RIM_TYPEKEYBOARD;
+        internal const ushort VK_CAPITAL = InputStateCueMonitor.VK_CAPITAL;
+
+        public static event Action CapsLockKeyEvent
+        {
+            add => InputStateCueMonitor.CapsLockKeyEvent += value;
+            remove => InputStateCueMonitor.CapsLockKeyEvent -= value;
+        }
+
+        internal static bool ShouldDispatchCapsLock(uint rawInputType, ushort vKey)
+        {
+            return InputStateCueMonitor.ShouldDispatchCapsLock(rawInputType, vKey);
+        }
+
+        public static void StartMonitoring() => InputStateCueMonitor.StartMonitoring();
+        public static void StopMonitoring() => InputStateCueMonitor.StopMonitoring();
     }
 
 #if !ISLANDOS_NO_WINRT

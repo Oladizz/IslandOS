@@ -2112,4 +2112,121 @@ mod tests {
         assert_eq!(islandos_recorder_is_recording(), 0);
         assert!(RECORDER_MANAGER.last_error().is_empty());
     }
+
+    #[test]
+    fn recorder_start_and_test_mic_reject_null_empty_and_invalid_utf8_paths() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_diagnostics();
+
+        let invalid_utf8: [u8; 3] = [0xFF, 0xFE, 0x00];
+        let whitespace = std::ffi::CString::new("   ").unwrap();
+
+        // islandos_recorder_start
+        assert_eq!(islandos_recorder_start(std::ptr::null(), 0, 30, 0, 0, 0), -1);
+        assert_eq!(
+            islandos_recorder_start(invalid_utf8.as_ptr() as *const c_char, 0, 30, 0, 0, 0),
+            -2
+        );
+        assert_eq!(islandos_recorder_start(whitespace.as_ptr(), 0, 30, 0, 0, 0), -2);
+        assert_eq!(islandos_recorder_is_recording(), 0);
+
+        // islandos_recorder_test_mic
+        assert_eq!(islandos_recorder_test_mic(std::ptr::null(), 1000, 1), -1);
+        assert_eq!(
+            islandos_recorder_test_mic(invalid_utf8.as_ptr() as *const c_char, 1000, 1),
+            -2
+        );
+        assert_eq!(islandos_recorder_test_mic(whitespace.as_ptr(), 1000, 1), -2);
+    }
+
+    #[test]
+    fn recorder_error_and_warning_ffi_handle_null_zero_len_and_multibyte_utf8() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_diagnostics();
+
+        set_last_error("Err: 日本語 😀");
+        set_last_warning("Warn: café 😀");
+
+        // Null and zero-length buffers
+        assert_eq!(islandos_recorder_get_last_error(std::ptr::null_mut(), 64), 0);
+        assert_eq!(islandos_recorder_get_last_warning(std::ptr::null_mut(), 64), 0);
+        let mut one = [0xAAu8; 1];
+        assert_eq!(islandos_recorder_get_last_error(one.as_mut_ptr(), 0), 0);
+        assert_eq!(islandos_recorder_get_last_warning(one.as_mut_ptr(), 0), 0);
+        assert_eq!(one[0], 0xAA);
+
+        // 1-byte buffer writes only NUL
+        assert_eq!(islandos_recorder_get_last_error(one.as_mut_ptr(), 1), 0);
+        assert_eq!(one[0], 0);
+        one[0] = 0xAA;
+        assert_eq!(islandos_recorder_get_last_warning(one.as_mut_ptr(), 1), 0);
+        assert_eq!(one[0], 0);
+
+        // "Err: " (5 bytes) + "日" (3 bytes). max_len = 8 -> max 7 payload bytes -> backs up to 5 ("Err: ").
+        let mut err_buf = [0xFFu8; 8];
+        let err_len = islandos_recorder_get_last_error(err_buf.as_mut_ptr(), err_buf.len());
+        assert_eq!(err_len, 5);
+        assert_eq!(err_buf[err_len], 0);
+        assert_eq!(std::str::from_utf8(&err_buf[..err_len]).unwrap(), "Err: ");
+
+        // "Warn: caf" (9 bytes) + "é" (2 bytes). max_len = 11 -> max 10 payload bytes -> backs up to 9 ("Warn: caf").
+        let mut warn_buf = [0xFFu8; 11];
+        let warn_len = islandos_recorder_get_last_warning(warn_buf.as_mut_ptr(), warn_buf.len());
+        assert_eq!(warn_len, 9);
+        assert_eq!(warn_buf[warn_len], 0);
+        assert_eq!(std::str::from_utf8(&warn_buf[..warn_len]).unwrap(), "Warn: caf");
+    }
+
+    #[test]
+    fn recorder_controls_and_metering_ffi_behave_correctly_when_idle_and_active() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
+        clear_diagnostics();
+        let _ = islandos_recorder_stop();
+
+        // Idle state checks
+        assert_eq!(islandos_recorder_is_recording(), 0);
+        assert_eq!(islandos_recorder_get_elapsed_ms(), 0);
+        assert_eq!(islandos_recorder_set_paused(1), -1);
+        assert_eq!(islandos_recorder_set_mic(1), -1);
+        assert_eq!(islandos_recorder_set_system_audio(1), -1);
+        assert_eq!(islandos_recorder_set_noise_cancellation(1), -1);
+        assert_eq!(islandos_recorder_set_captions(1), -1);
+        assert_eq!(islandos_recorder_stop(), 0);
+
+        // Live mic level & test peak metering
+        reset_live_mic_level();
+        assert_eq!(islandos_get_live_mic_level(), 0.0);
+        set_mic_test_peak(0.42);
+        assert!((islandos_recorder_get_last_test_peak() - 0.42).abs() < 1e-6);
+        set_mic_test_peak(0.0);
+        assert_eq!(islandos_recorder_get_last_test_peak(), 0.0);
+
+        // Active mock session (no audio/video hardware required)
+        let started = RECORDER_MANAGER.start_session(
+            true,
+            false,
+            true,
+            Duration::from_secs(2),
+            |worker_shared, ready_tx| {
+                thread::spawn(move || {
+                    let _ = ready_tx.send(Ok(()));
+                    while !worker_shared.stop_requested.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    worker_shared.is_recording.store(false, Ordering::Release);
+                })
+            },
+        );
+        assert!(started.is_ok());
+        assert_eq!(islandos_recorder_is_recording(), 1);
+        assert_eq!(islandos_recorder_set_paused(1), 0);
+        assert_eq!(islandos_recorder_set_paused(0), 0);
+        assert_eq!(islandos_recorder_set_mic(0), 0);
+        assert_eq!(islandos_recorder_set_system_audio(1), 0);
+        assert_eq!(islandos_recorder_set_noise_cancellation(0), 0);
+        assert_eq!(islandos_recorder_set_captions(1), 0);
+
+        assert_eq!(islandos_recorder_stop(), 0);
+        assert_eq!(islandos_recorder_is_recording(), 0);
+    }
 }

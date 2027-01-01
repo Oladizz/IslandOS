@@ -45,6 +45,7 @@ namespace IslandOS.UI
         private IntPtr _hwnd;
         private static MainWindow _instance;
         private readonly GlobalHotkeyManager _hotkeyManager = new GlobalHotkeyManager(logger: Program.WriteAppLog);
+        private readonly HotkeyCaptureHook _hotkeyCaptureHook;
         private bool _hotkeySettingsLoaded;
         private HotkeyAction? _capturingHotkeyAction;
         private string _hotkeyStatusBannerMessage;
@@ -66,6 +67,8 @@ namespace IslandOS.UI
         private DispatcherTimer _postCollapseHygieneTimer;
         private DispatcherTimer _voiceIdleUnloadTimer;
         private DispatcherTimer _hoverExpandDwellTimer;
+        private DispatcherTimer _dragExpandDwellTimer;
+        private readonly ShelfDragDwellCoordinator _shelfDragDwellCoordinator = new ShelfDragDwellCoordinator();
         private DispatcherTimer _hoverCollapseDelayTimer;
         private DispatcherTimer _moreTabsHoverCloseTimer;
         private DispatcherTimer _clipboardSearchDebounceTimer;
@@ -365,7 +368,7 @@ namespace IslandOS.UI
             string StateLabel,
             string BatteryText);
 
-        private sealed record ClipboardChipCuePayload(bool IsImage);
+        private sealed record ClipboardChipCuePayload(bool IsImage, int BatchCount = 1);
 
         // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
         private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
@@ -396,6 +399,10 @@ namespace IslandOS.UI
         private bool _suppressOsdSlider = false;
         private bool _lastCapsLockState = false;
         private bool _capsLockInitialized = false;
+        private bool _lastNumLockState = false;
+        private bool _numLockInitialized = false;
+        private readonly InputStateCueTracker _inputCueTracker = new InputStateCueTracker();
+        private int _passwordCheckGeneration = 0;
 
         // OS Callback Handles & Subscription State
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
@@ -535,6 +542,9 @@ namespace IslandOS.UI
         private DownloadsWatcherService _downloadsWatcherService;
         private UnifiedDownloadFeed _unifiedDownloadFeed;
         private UnifiedDownloadSnapshot _latestDownloadSnapshot = UnifiedDownloadSnapshot.Idle;
+        private UnifiedDownloadItem _pendingDownloadFlyoutItem;
+        private UnifiedDownloadItem _capturedDownloadFlyoutItem;
+        private long _downloadFlyoutGeneration;
         private bool _watchDownloadsFolder = true;
 
         // Telegram TinyASR Voice Typing, Captions & Siri-like Assistant State
@@ -627,6 +637,7 @@ namespace IslandOS.UI
         private string _notificationTargetTab = null;
         private NotificationBannerAction _notificationAction = null;
         private bool _isClipboardChipActive = false;
+        private int _clipboardChipBatchCount = 0;
         private HashSet<uint> _seenSystemNotificationIds = new HashSet<uint>();
         private bool _systemNotificationsInitialized = false;
         private bool _systemNotificationAccessGranted = false;
@@ -986,6 +997,7 @@ namespace IslandOS.UI
         private const ushort RI_KEY_BREAK = 0x0001;
         private const ushort VK_ESCAPE = 0x1B;
         private const ushort VK_CAPITAL = 0x14;
+        private const ushort VK_NUMLOCK = 0x90;
 
         public delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
         private SubclassProc _subclassProc;
@@ -1015,6 +1027,7 @@ namespace IslandOS.UI
             {
                 this.InitializeComponent();
                 InitializeCachedBrushes();
+                _hotkeyCaptureHook = new HotkeyCaptureHook(OnHotkeyCaptureHookEvent, logger: Program.WriteAppLog);
                 _formValidationPresenter = new FormValidationPresenter(() => RecalculateTargetSize());
                 _accessibilityAnnouncer = new AccessibilityAnnouncer(
                     RootLayout,
@@ -1045,6 +1058,9 @@ namespace IslandOS.UI
 
                 _hoverExpandDwellTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs) };
                 _hoverExpandDwellTimer.Tick += HoverExpandDwellTimer_Tick;
+
+                _dragExpandDwellTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs) };
+                _dragExpandDwellTimer.Tick += DragExpandDwellTimer_Tick;
 
                 _hoverCollapseDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
                 _hoverCollapseDelayTimer.Tick += HoverCollapseDelayTimer_Tick;
@@ -1972,6 +1988,15 @@ namespace IslandOS.UI
             _isDeviceAlertActive = current?.Kind == EphemeralCueKind.DeviceAlert;
             _isBatteryAlertActive = current?.Kind == EphemeralCueKind.BatteryAlert;
             _isClipboardChipActive = current?.Kind == EphemeralCueKind.ClipboardChip;
+            if (!_isClipboardChipActive)
+            {
+                _clipboardChipBatchCount = 0;
+                if (ClipboardChipCountText != null)
+                {
+                    ClipboardChipCountText.Text = string.Empty;
+                    ClipboardChipCountText.Visibility = Visibility.Collapsed;
+                }
+            }
 
             bool leavingNotification = previous?.Kind == EphemeralCueKind.NotificationBanner && !_isNotificationShowing;
             if (leavingNotification)
@@ -2254,6 +2279,8 @@ namespace IslandOS.UI
 
         private void ApplyClipboardChipCue(ClipboardChipCuePayload payload)
         {
+            _clipboardChipBatchCount = Math.Max(1, payload.BatchCount);
+
             if (ClipboardChipIcon != null)
             {
                 ClipboardChipIcon.Glyph = payload.IsImage ? SemanticCuePolicy.ImageCopyGlyph : SemanticCuePolicy.CopyGlyph;
@@ -2264,12 +2291,26 @@ namespace IslandOS.UI
             {
                 KineticIconAnimator.PlayScaleSpringPop(ClipboardChipCheckIcon);
             }
+            if (ClipboardChipCountText != null)
+            {
+                if (_clipboardChipBatchCount > 1)
+                {
+                    ClipboardChipCountText.Text = $"Copied ({_clipboardChipBatchCount})";
+                    ClipboardChipCountText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    ClipboardChipCountText.Text = string.Empty;
+                    ClipboardChipCountText.Visibility = Visibility.Collapsed;
+                }
+            }
 
             UpdateCollapsedState();
 
-            _accessibilityAnnouncer?.AnnounceStatus(
-                payload.IsImage ? "Image copied to clipboard" : "Copied to clipboard",
-                actionCompleted: true);
+            string announcement = _clipboardChipBatchCount > 1
+                ? $"Copied ({_clipboardChipBatchCount}) items to clipboard"
+                : (payload.IsImage ? "Image copied to clipboard" : "Copied to clipboard");
+            _accessibilityAnnouncer?.AnnounceStatus(announcement, actionCompleted: true);
         }
 
         private void HideNotificationBanner(bool restorePreviousFocus = false)
@@ -2732,7 +2773,7 @@ namespace IslandOS.UI
             {
                 return true;
             }
-            return _isPopupInputOverrideActive || (_isExpanded && HasOpenPopups());
+            return _isPopupInputOverrideActive || HasOpenPopups();
         }
 
         private void UpdateCompositorPassthroughRegions(
@@ -2817,6 +2858,7 @@ namespace IslandOS.UI
 
         private void WindowPopup_Opened(object sender, object e)
         {
+            CancelPendingHoverExpand(recalculateSize: !_isExpanded);
             UpdateCompositorPassthroughRegions(hasOpenPopupOverride: true);
         }
 
@@ -3504,7 +3546,7 @@ namespace IslandOS.UI
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.ClipboardChip:
-                        _targetWidth = 96;
+                        _targetWidth = _clipboardChipBatchCount > 1 ? 142 : 96;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.TopLine:
@@ -4282,8 +4324,12 @@ namespace IslandOS.UI
         {
             if (_capturingHotkeyAction != null && e.Key == VirtualKey.Escape)
             {
-                EndHotkeyCapture(demoteFocus: true);
                 e.Handled = true;
+                if (!_hotkeyCaptureHook.IsActive)
+                {
+                    _hotkeyStatusBannerMessage = null;
+                    EndHotkeyCapture(demoteFocus: true);
+                }
                 return;
             }
 
@@ -5017,7 +5063,8 @@ namespace IslandOS.UI
                 deviceAlertTargetTab: _deviceAlertTargetTab,
                 isBatteryAlertActive: _isBatteryAlertActive,
                 isMediaActive: _isMediaActive,
-                isTimerRunning: _isTimerRunning);
+                isTimerRunning: _isTimerRunning,
+                isClipboardChipActive: _isClipboardChipActive);
         }
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -5035,7 +5082,8 @@ namespace IslandOS.UI
                     _isOsdHudActive,
                     _isRecordingActive,
                     isNotificationShowing: _isNotificationShowing,
-                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true))
+                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
             {
                 TryGetCursorDipPosition(e, out double xDip, out double yDip);
                 bool swellChanged = _hoverIntentCoordinator.OnPointerEntered(
@@ -5084,7 +5132,8 @@ namespace IslandOS.UI
                     _isOsdHudActive,
                     _isRecordingActive,
                     isNotificationShowing: _isNotificationShowing,
-                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true))
+                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
             {
                 CancelPendingHoverExpand(recalculateSize: !_isExpanded);
                 return;
@@ -5144,13 +5193,99 @@ namespace IslandOS.UI
             }
         }
 
+        private static bool HasStorageItemsPayload(DataPackageView dataView)
+        {
+            if (dataView == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return dataView.Contains(StandardDataFormats.StorageItems);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void CancelPendingDragDwell()
+        {
+            _dragExpandDwellTimer?.Stop();
+            _shelfDragDwellCoordinator.Cancel();
+        }
+
         private void Island_DragEnter(object sender, DragEventArgs e)
         {
-            if (_isDraggingFromShelf) return;
+            bool hasDataView = e.DataView != null;
+            bool hasStorageItems = HasStorageItemsPayload(e.DataView);
+            if (!ShelfDragDwellCoordinator.ShouldAcceptDragPayload(
+                    _isDraggingFromShelf,
+                    hasDataView,
+                    hasStorageItems))
+            {
+                CancelPendingDragDwell();
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
+
+            if (_shelfDragDwellCoordinator.TryBeginDwell(
+                    _isDraggingFromShelf,
+                    hasDataView,
+                    hasStorageItems,
+                    _isExpanded,
+                    _activeTab))
+            {
+                if (_dragExpandDwellTimer != null)
+                {
+                    _dragExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
+                    _dragExpandDwellTimer.Stop();
+                    _dragExpandDwellTimer.Start();
+                }
+            }
+        }
+
+        private void Island_DragLeave(object sender, DragEventArgs e)
+        {
+            if (GetCursorPos(out POINT pt) &&
+                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH))
+            {
+                return;
+            }
+
+            CancelPendingDragDwell();
+        }
+
+        private void DragExpandDwellTimer_Tick(object sender, object e)
+        {
+            _dragExpandDwellTimer?.Stop();
+
+            if (_hardwareMonitorsDisposed)
+            {
+                _shelfDragDwellCoordinator.Cancel();
+                return;
+            }
+
+            bool isInside = GetCursorPos(out POINT pt) &&
+                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
+
+            if (!_shelfDragDwellCoordinator.CompleteDwell(
+                    _isDraggingFromShelf,
+                    isPointerStillInside: isInside,
+                    _isExpanded,
+                    _activeTab))
+            {
+                return;
+            }
+
             CancelPendingHoverExpand(recalculateSize: false);
             _activeTab = "Shelf";
             EnsureShelfHydrated();
-            if (!_isExpanded) ExpandIsland("Shelf", IslandActivationSource.PointerHover);
+            if (!_isExpanded)
+            {
+                ExpandIsland("Shelf", IslandActivationSource.PointerHover);
+            }
             else
             {
                 SelectTabUI("Shelf");
@@ -5404,7 +5539,11 @@ namespace IslandOS.UI
                 if (snap.State == DownloadVisualState.Completed && !string.IsNullOrWhiteSpace(item.FinalFilePath))
                 {
                     SyncDownloadActionFlyoutItems(item);
-                    CollapsedDownloadActionFlyout?.ShowAt(CollapsedDownloadIndicator);
+                    if (CollapsedDownloadActionFlyout != null)
+                    {
+                        _pendingDownloadFlyoutItem = item;
+                        CollapsedDownloadActionFlyout.ShowAt(CollapsedDownloadIndicator);
+                    }
                     return;
                 }
 
@@ -5449,9 +5588,40 @@ namespace IslandOS.UI
             }
         }
 
+        private void CollapsedDownloadActionFlyout_Opening(object sender, object e)
+        {
+            _downloadFlyoutGeneration++;
+            _capturedDownloadFlyoutItem = _pendingDownloadFlyoutItem ?? _latestDownloadSnapshot?.PrimaryDownload;
+            _pendingDownloadFlyoutItem = null;
+            SyncDownloadActionFlyoutItems(_capturedDownloadFlyoutItem);
+            _unifiedDownloadFeed?.PauseCompletionExpiry();
+            WindowPopup_Opened(sender, e);
+        }
+
+        private void CollapsedDownloadActionFlyout_Closed(object sender, object e)
+        {
+            long closedGeneration = _downloadFlyoutGeneration;
+            _unifiedDownloadFeed?.ResumeCompletionExpiry();
+            WindowPopup_Closed(sender, e);
+            DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_downloadFlyoutGeneration == closedGeneration)
+                {
+                    _capturedDownloadFlyoutItem = null;
+                }
+            });
+        }
+
+        private UnifiedDownloadItem ConsumeCapturedDownloadFlyoutItem()
+        {
+            UnifiedDownloadItem item = _capturedDownloadFlyoutItem ?? _latestDownloadSnapshot?.PrimaryDownload;
+            _capturedDownloadFlyoutItem = null;
+            return item;
+        }
+
         private void CollapsedDownloadOpenFile_Click(object sender, RoutedEventArgs e)
         {
-            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            var item = ConsumeCapturedDownloadFlyoutItem();
             if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
             {
                 return;
@@ -5463,11 +5633,15 @@ namespace IslandOS.UI
 
         private void CollapsedDownloadAddToShelf_Click(object sender, RoutedEventArgs e)
         {
-            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            var item = ConsumeCapturedDownloadFlyoutItem();
             if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
             {
                 return;
             }
+
+            string displayTitle = string.IsNullOrWhiteSpace(item.Title)
+                ? Path.GetFileName(item.FinalFilePath)
+                : item.Title;
 
             EnsureShelfHydrated();
             var added = _shelfController.AddFiles(new[] { item.FinalFilePath });
@@ -5476,17 +5650,38 @@ namespace IslandOS.UI
                 SaveShelf();
                 UpdateShelfHeaderAndSize();
                 _accessibilityAnnouncer?.AnnounceStatus(
-                    $"Added {item.Title} to Shelf",
+                    $"Added {displayTitle} to Shelf",
                     UnifiedDownloadFeed.DownloadAnnouncementActivityId,
                     actionCompleted: true);
+                _unifiedDownloadFeed?.DismissCompletionCue();
+                ShowNotificationBanner(
+                    "SHELF",
+                    "Added to Shelf",
+                    $"{displayTitle} — click to open Shelf",
+                    "\uE8F1",
+                    targetTab: "Shelf",
+                    isPassive: false);
             }
-
-            _unifiedDownloadFeed?.DismissCompletionCue();
+            else
+            {
+                _accessibilityAnnouncer?.AnnounceStatus(
+                    $"{displayTitle} is already on Shelf",
+                    UnifiedDownloadFeed.DownloadAnnouncementActivityId,
+                    actionCompleted: true);
+                _unifiedDownloadFeed?.DismissCompletionCue();
+                ShowNotificationBanner(
+                    "SHELF",
+                    "Already on Shelf",
+                    $"{displayTitle} — click to open Shelf",
+                    "\uE8F1",
+                    targetTab: "Shelf",
+                    isPassive: false);
+            }
         }
 
         private void CollapsedDownloadReveal_Click(object sender, RoutedEventArgs e)
         {
-            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            var item = ConsumeCapturedDownloadFlyoutItem();
             if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
             {
                 return;
@@ -5502,6 +5697,7 @@ namespace IslandOS.UI
 
         private void CollapsedDownloadDismiss_Click(object sender, RoutedEventArgs e)
         {
+            _capturedDownloadFlyoutItem = null;
             _unifiedDownloadFeed?.DismissCompletionCue();
         }
 
@@ -5685,6 +5881,14 @@ namespace IslandOS.UI
 
         private void MainWindow_Closed(object sender, WindowEventArgs args)
         {
+            try
+            {
+                EndHotkeyCapture(demoteFocus: false);
+            }
+            finally
+            {
+                _hotkeyCaptureHook?.Dispose();
+            }
             _accessibilityAnnouncer?.Dispose();
             CleanupHardwareMonitors();
             FlushAndDisposeShutdownResources();
@@ -7177,10 +7381,27 @@ namespace IslandOS.UI
                 captureButton.PreviewKeyDown += (s, args) => HotkeyCaptureButton_PreviewKeyDown(action, captureButton, args);
                 captureButton.LostFocus += (_, _) =>
                 {
-                    if (_capturingHotkeyAction == action)
+                    if (_capturingHotkeyAction != action)
                     {
-                        EndHotkeyCapture(demoteFocus: true);
+                        return;
                     }
+
+                    if (_hotkeyCaptureHook.IsActive)
+                    {
+                        var focused = captureButton.XamlRoot != null
+                            ? FocusManager.GetFocusedElement(captureButton.XamlRoot)
+                            : null;
+                        if (focused == null || ReferenceEquals(focused, captureButton))
+                        {
+                            // Ignore transient shell focus changes while the low-level capture hook is active.
+                            return;
+                        }
+
+                        EndHotkeyCapture(demoteFocus: false);
+                        return;
+                    }
+
+                    EndHotkeyCapture(demoteFocus: true);
                 };
                 Grid.SetColumn(captureButton, 1);
                 rowGrid.Children.Add(captureButton);
@@ -7238,21 +7459,40 @@ namespace IslandOS.UI
                 EndHotkeyCapture(demoteFocus: false);
             }
 
-            _capturingHotkeyAction = action;
-            _hotkeyStatusBannerMessage = null;
-            _hotkeyManager.SuspendForCapture();
-            RefreshHotkeySettingsUi();
-            PromoteInputFocusForTextInput(captureButton);
+            try
+            {
+                _capturingHotkeyAction = action;
+                _hotkeyStatusBannerMessage = null;
+                _hotkeyManager.SuspendForCapture();
+                _hotkeyCaptureHook.Start();
+                RefreshHotkeySettingsUi();
+                PromoteInputFocusForTextInput(captureButton);
+            }
+            catch
+            {
+                EndHotkeyCapture(demoteFocus: false);
+                throw;
+            }
         }
 
         private void EndHotkeyCapture(bool demoteFocus)
         {
-            if (_capturingHotkeyAction == null)
+            bool wasCapturing = _capturingHotkeyAction != null;
+            try
+            {
+                _capturingHotkeyAction = null;
+                _hotkeyCaptureHook?.Stop();
+            }
+            finally
+            {
+                _hotkeyCaptureHook?.Stop();
+            }
+
+            if (!wasCapturing)
             {
                 return;
             }
 
-            _capturingHotkeyAction = null;
             _hotkeyManager.ResumeAfterCapture();
             RefreshHotkeySettingsUi();
             RefreshHotkeyLabelsAndTooltips();
@@ -7262,6 +7502,59 @@ namespace IslandOS.UI
                 bool stillForeground = _focusCoordinator.IsIslandForeground(_hwnd);
                 _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: stillForeground);
                 UpdateWindowSwitcherVisibility(_isExpanded);
+            }
+        }
+
+        private void OnHotkeyCaptureHookEvent(CapturedHotkeyEvent captured)
+        {
+            var queue = DispatcherQueue;
+            if (queue == null)
+            {
+                return;
+            }
+
+            queue.TryEnqueue(() =>
+            {
+                var activeAction = _capturingHotkeyAction;
+                if (activeAction == null)
+                {
+                    return;
+                }
+
+                ProcessCapturedHotkey(activeAction.Value, captured.Modifiers, captured.VirtualKey, captured.IsEscape);
+            });
+        }
+
+        private void ProcessCapturedHotkey(HotkeyAction action, uint modifiers, uint virtualKey, bool isEscape)
+        {
+            if (_capturingHotkeyAction != action)
+            {
+                return;
+            }
+
+            if (isEscape)
+            {
+                _hotkeyStatusBannerMessage = null;
+                EndHotkeyCapture(demoteFocus: true);
+                return;
+            }
+
+            if (GlobalHotkeyManager.IsModifierOnlyVirtualKey(virtualKey))
+            {
+                return;
+            }
+
+            var result = _hotkeyManager.TryUpdateBinding(action, modifiers, virtualKey);
+            if (result.Success)
+            {
+                _hotkeyStatusBannerMessage = null;
+                SaveSettings();
+                EndHotkeyCapture(demoteFocus: true);
+            }
+            else
+            {
+                _hotkeyStatusBannerMessage = result.ValidationError;
+                RefreshHotkeySettingsUi();
             }
         }
 
@@ -7299,9 +7592,14 @@ namespace IslandOS.UI
 
             e.Handled = true;
 
+            if (_hotkeyCaptureHook.IsActive)
+            {
+                return;
+            }
+
             if (e.Key == VirtualKey.Escape)
             {
-                EndHotkeyCapture(demoteFocus: true);
+                ProcessCapturedHotkey(action, HotkeyModifiers.None, 0x1B, isEscape: true);
                 return;
             }
 
@@ -7312,18 +7610,7 @@ namespace IslandOS.UI
             }
 
             uint modifiers = GetCurrentHotkeyModifiers();
-            var result = _hotkeyManager.TryUpdateBinding(action, modifiers, vk);
-            if (result.Success)
-            {
-                _hotkeyStatusBannerMessage = null;
-                SaveSettings();
-                EndHotkeyCapture(demoteFocus: true);
-            }
-            else
-            {
-                _hotkeyStatusBannerMessage = result.ValidationError;
-                EndHotkeyCapture(demoteFocus: true);
-            }
+            ProcessCapturedHotkey(action, modifiers, vk, isEscape: false);
         }
 
         private void RefreshHotkeySettingsUi()
@@ -7677,13 +7964,8 @@ namespace IslandOS.UI
         {
             try
             {
-                if (!_capsLockEventSubscribed)
-                {
-                    CapsLockMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
-                    _capsLockEventSubscribed = true;
-                }
-                _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
-                _capsLockInitialized = true;
+                SubscribeInputStateCueEvents();
+                InitializeInputStateBaselines();
                 SyncCapsLockMonitoring();
                 var initialRam = _metricsCollector.CollectRamOnly();
                 ApplyRamOnlySnapshot(initialRam, allowAlerts: false);
@@ -7931,6 +8213,45 @@ namespace IslandOS.UI
             }
         }
 
+        private void SubscribeInputStateCueEvents()
+        {
+            if (_capsLockEventSubscribed) return;
+            InputStateCueMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
+            InputStateCueMonitor.NumLockKeyEvent += OnNumLockKeyEvent;
+            InputStateCueMonitor.TypingBurstTick += OnInputTypingBurstTick;
+            InputStateCueMonitor.ForegroundChanged += OnInputForegroundChanged;
+            InputStateCueMonitor.KeyboardLayoutDetected += OnKeyboardLayoutDetected;
+            _capsLockEventSubscribed = true;
+        }
+
+        private void UnsubscribeInputStateCueEvents()
+        {
+            if (!_capsLockEventSubscribed) return;
+            InputStateCueMonitor.CapsLockKeyEvent -= OnCapsLockKeyEvent;
+            InputStateCueMonitor.NumLockKeyEvent -= OnNumLockKeyEvent;
+            InputStateCueMonitor.TypingBurstTick -= OnInputTypingBurstTick;
+            InputStateCueMonitor.ForegroundChanged -= OnInputForegroundChanged;
+            InputStateCueMonitor.KeyboardLayoutDetected -= OnKeyboardLayoutDetected;
+            _capsLockEventSubscribed = false;
+        }
+
+        private void InitializeInputStateBaselines()
+        {
+            try
+            {
+                _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                _capsLockInitialized = true;
+                _lastNumLockState = (GetKeyState(VK_NUMLOCK) & 0x0001) != 0;
+                _numLockInitialized = true;
+                _inputCueTracker.Reset();
+                if (InputStateCueMonitor.TryGetCurrentKeyboardLayoutCode(out string initialLayout))
+                {
+                    _inputCueTracker.UpdateKeyboardLayout(initialLayout, out _);
+                }
+            }
+            catch { }
+        }
+
         private void OnCapsLockKeyEvent()
         {
             if (_hardwareMonitorsDisposed) return;
@@ -7946,6 +8267,13 @@ namespace IslandOS.UI
                 if (_capsLockInitialized && caps != _lastCapsLockState)
                 {
                     _lastCapsLockState = caps;
+                    if (!caps)
+                    {
+                        _inputCueTracker.OnCapsLockTurnedOff();
+                        Interlocked.Increment(ref _passwordCheckGeneration);
+                        _cueCoordinator?.DismissByCoalesceKey(InputStateCuePolicy.CapsLockWarningCoalesceKey, promoteNext: false);
+                    }
+
                     if (!_isExpanded && !_isHidden)
                     {
                         ShowDeviceAlert(
@@ -7962,6 +8290,192 @@ namespace IslandOS.UI
                 {
                     _lastCapsLockState = caps;
                     _capsLockInitialized = true;
+                }
+            }
+            catch { }
+        }
+
+        private void OnNumLockKeyEvent()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(HandleNumLockRawInput);
+        }
+
+        private void HandleNumLockRawInput()
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds) return;
+            try
+            {
+                bool num = (GetKeyState(VK_NUMLOCK) & 0x0001) != 0;
+                if (_numLockInitialized && num != _lastNumLockState)
+                {
+                    _lastNumLockState = num;
+                    if (!_isExpanded && !_isHidden)
+                    {
+                        ShowDeviceAlert(
+                            InputStateCuePolicy.NumLockTitle,
+                            num ? "ON" : "OFF",
+                            "\uE75F",
+                            num ? Windows.UI.Color.FromArgb(255, 56, 189, 248) : Windows.UI.Color.FromArgb(255, 148, 163, 184),
+                            "System",
+                            1800);
+                        KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, num ? 12.0f : -12.0f);
+                    }
+                }
+                else if (!_numLockInitialized)
+                {
+                    _lastNumLockState = num;
+                    _numLockInitialized = true;
+                }
+            }
+            catch { }
+        }
+
+        private void OnInputForegroundChanged(IntPtr hwnd)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() => HandleInputForegroundChanged(hwnd));
+        }
+
+        private void HandleInputForegroundChanged(IntPtr hwnd)
+        {
+            if (_hardwareMonitorsDisposed) return;
+
+            bool changed = _inputCueTracker.OnForegroundChanged(hwnd);
+            if (!changed || !_showSystemHuds || _isExpanded || _isHidden || hwnd == IntPtr.Zero || hwnd == _hwnd)
+            {
+                return;
+            }
+
+            try
+            {
+                bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                if (!_inputCueTracker.ShouldCheckPasswordOnFocus(hwnd, isCapsLockOn))
+                {
+                    return;
+                }
+
+                TriggerLazyPasswordFieldCheck(hwnd, warnOnNonPassword: false);
+            }
+            catch { }
+        }
+
+        private void OnInputTypingBurstTick()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(HandleInputTypingBurstTick);
+        }
+
+        private void HandleInputTypingBurstTick()
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+            try
+            {
+                bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                if (!isCapsLockOn) return;
+
+                IntPtr fg = InputStateCueMonitor.GetCurrentForegroundWindow();
+                if (fg == IntPtr.Zero || fg == _hwnd) return;
+
+                long nowMs = Environment.TickCount64;
+                if (!_inputCueTracker.ShouldProcessTypingBurst(fg, isCapsLockOn, nowMs))
+                {
+                    return;
+                }
+
+                if (_inputCueTracker.TryGetCachedPasswordState(fg, out bool cachedIsPassword))
+                {
+                    EmitCapsLockTypingWarningIfAllowed(fg, cachedIsPassword, nowMs);
+                }
+                else
+                {
+                    TriggerLazyPasswordFieldCheck(fg, warnOnNonPassword: true);
+                }
+            }
+            catch { }
+        }
+
+        private void TriggerLazyPasswordFieldCheck(IntPtr targetHwnd, bool warnOnNonPassword)
+        {
+            int generation = Interlocked.Increment(ref _passwordCheckGeneration);
+            IntPtr islandHwnd = _hwnd;
+
+            _ = Task.Run(() =>
+            {
+                bool isPassword = false;
+                try
+                {
+                    isPassword = InputStateCueMonitor.IsFocusedElementPasswordField(
+                        isCapsLockOn: true,
+                        foregroundHwnd: targetHwnd,
+                        islandHwnd: islandHwnd);
+                }
+                catch
+                {
+                    isPassword = false;
+                }
+
+                try
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+                        if (generation != Volatile.Read(ref _passwordCheckGeneration)) return;
+
+                        bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                        if (!isCapsLockOn) return;
+
+                        _inputCueTracker.CachePasswordState(targetHwnd, isPassword);
+                        if (isPassword || warnOnNonPassword)
+                        {
+                            EmitCapsLockTypingWarningIfAllowed(targetHwnd, isPassword, Environment.TickCount64);
+                        }
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private void EmitCapsLockTypingWarningIfAllowed(IntPtr targetHwnd, bool isPasswordField, long nowMs)
+        {
+            if (!_inputCueTracker.TryConsumeCapsLockWarning(targetHwnd, nowMs))
+            {
+                return;
+            }
+
+            ShowDeviceAlert(
+                InputStateCuePolicy.CapsLockWarningTitle,
+                isPasswordField ? "Password" : "CAPS ON",
+                SemanticCuePolicy.WarningGlyph,
+                Windows.UI.Color.FromArgb(255, 251, 191, 36),
+                "System",
+                isPasswordField ? 3200 : 2200);
+        }
+
+        private void OnKeyboardLayoutDetected(string isoCode)
+        {
+            if (_hardwareMonitorsDisposed || string.IsNullOrWhiteSpace(isoCode)) return;
+            DispatcherQueue.TryEnqueue(() => HandleKeyboardLayoutDetected(isoCode));
+        }
+
+        private void HandleKeyboardLayoutDetected(string isoCode)
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+            try
+            {
+                if (_inputCueTracker.UpdateKeyboardLayout(isoCode, out string previousCode))
+                {
+                    string subtitle = InputStateCuePolicy.FormatLayoutTransitionSubtitle(previousCode, isoCode);
+                    if (!string.IsNullOrWhiteSpace(subtitle))
+                    {
+                        ShowDeviceAlert(
+                            InputStateCuePolicy.KeyboardLayoutTitle,
+                            subtitle,
+                            "\uE774",
+                            Windows.UI.Color.FromArgb(255, 56, 189, 248),
+                            "System",
+                            1800);
+                    }
                 }
             }
             catch { }
@@ -8743,30 +9257,23 @@ namespace IslandOS.UI
         {
             if (_hardwareMonitorsDisposed) return;
 
-            bool shouldMonitor = IdleTimerPolicy.ShouldMonitorCapsLock(_showSystemHuds, _isHidden, _isExpanded);
+            bool shouldMonitor = IdleTimerPolicy.ShouldMonitorInputStateCues(_showSystemHuds, _isHidden, _isExpanded);
             if (shouldMonitor)
             {
                 if (!_isCapsLockMonitoringActive)
                 {
-                    if (!_capsLockEventSubscribed)
-                    {
-                        CapsLockMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
-                        _capsLockEventSubscribed = true;
-                    }
-                    try
-                    {
-                        _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
-                        _capsLockInitialized = true;
-                    }
-                    catch { }
+                    SubscribeInputStateCueEvents();
+                    InitializeInputStateBaselines();
                     _isCapsLockMonitoringActive = true;
-                    CapsLockMonitor.StartMonitoring();
+                    InputStateCueMonitor.StartMonitoring();
                 }
             }
             else if (_isCapsLockMonitoringActive)
             {
                 _isCapsLockMonitoringActive = false;
-                CapsLockMonitor.StopMonitoring();
+                Interlocked.Increment(ref _passwordCheckGeneration);
+                _inputCueTracker.Reset();
+                InputStateCueMonitor.StopMonitoring();
             }
         }
 
@@ -8853,12 +9360,14 @@ namespace IslandOS.UI
                 return;
             }
 
+            int batchCount = _isClipboardChipActive ? _clipboardChipBatchCount + 1 : 1;
+
             _cueCoordinator.Submit(new EphemeralCueRequest(
                 Kind: EphemeralCueKind.ClipboardChip,
                 Priority: EphemeralCuePriority.ClipboardChip,
                 CoalesceKey: "clipboard",
                 DurationMs: 1500,
-                Payload: new ClipboardChipCuePayload(isImage),
+                Payload: new ClipboardChipCuePayload(isImage, batchCount),
                 IsPassive: true,
                 IsCritical: false,
                 RequeueOnPreempt: false,
@@ -9108,6 +9617,7 @@ namespace IslandOS.UI
             try { _postCollapseHygieneTimer?.Stop(); } catch { }
             try { _voiceIdleUnloadTimer?.Stop(); } catch { }
             try { _hoverExpandDwellTimer?.Stop(); } catch { }
+            try { CancelPendingDragDwell(); } catch { }
             try { _hoverCollapseDelayTimer?.Stop(); } catch { }
             try { _moreTabsHoverCloseTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
@@ -9182,6 +9692,7 @@ namespace IslandOS.UI
             }
             catch { }
             EndHotkeyCapture(demoteFocus: false);
+            try { _hotkeyCaptureHook?.Dispose(); } catch { }
             _hotkeyManager.SetRecordingSessionActive(false);
             _hotkeyManager.UnregisterAll();
 
@@ -9290,13 +9801,11 @@ namespace IslandOS.UI
 
             try
             {
-                if (_capsLockEventSubscribed)
-                {
-                    CapsLockMonitor.CapsLockKeyEvent -= OnCapsLockKeyEvent;
-                    _capsLockEventSubscribed = false;
-                }
+                UnsubscribeInputStateCueEvents();
                 _isCapsLockMonitoringActive = false;
-                CapsLockMonitor.StopMonitoring();
+                Interlocked.Increment(ref _passwordCheckGeneration);
+                _inputCueTracker.Reset();
+                InputStateCueMonitor.StopMonitoring();
             }
             catch { }
 
@@ -11251,7 +11760,7 @@ namespace IslandOS.UI
                     ImagePath = c.ImagePath,
                     ImageDimensions = c.ImageDimensions
                 }).ToList();
-                ClipboardSecurityHelper.SaveEncryptedJson(
+                _jsonStore.ScheduleSaveEncrypted(
                     _clipboardDataPath,
                     list,
                     IslandOSJsonContext.Default.ListPersistedClipboardItem);
@@ -11514,7 +12023,6 @@ namespace IslandOS.UI
                 ClipboardItem existing = incoming.IsImage
                     ? _allClipboardItems.FirstOrDefault(c => c.IsImage && string.Equals(c.ImagePath, incoming.ImagePath, StringComparison.OrdinalIgnoreCase))
                     : _allClipboardItems.FirstOrDefault(c => !c.IsImage && c.Text == incoming.Text);
-                bool isNewItem = existing == null;
 
                 if (existing != null)
                 {
@@ -11542,10 +12050,7 @@ namespace IslandOS.UI
                 _clipboardSearchDebounceTimer?.Stop();
                 RefreshClipboardFilter();
                 if (_isExpanded && _activeTab == "Clipboard") RecalculateTargetSize();
-                if (isNewItem)
-                {
-                    TryShowClipboardConfirmationChip(incoming.IsImage);
-                }
+                TryShowClipboardConfirmationChip(incoming.IsImage);
             });
         }
 
@@ -11783,6 +12288,7 @@ namespace IslandOS.UI
                     string text = (await dataPackageView.GetTextAsync())?.Trim();
                     if (!string.IsNullOrWhiteSpace(text))
                     {
+                        text = ClipboardCapturePolicy.TruncateCapturedText(text);
                         string sourceApp = await sourceAppTask;
                         var textItem = CreateClipboardItem(text, sourceApp, DateTime.Now.ToString("HH:mm"));
                         UpsertClipboardItemOnUI(textItem, sourceApp);
@@ -12139,6 +12645,7 @@ namespace IslandOS.UI
                     }
 
                     _isDraggingFromShelf = true;
+                    CancelPendingDragDwell();
                     args.Data.RequestedOperation = DataPackageOperation.Copy;
 
                     if (item.IsImage && !string.IsNullOrWhiteSpace(item.ImagePath) && File.Exists(item.ImagePath))
@@ -13564,6 +14071,7 @@ namespace IslandOS.UI
                 }
 
                 _isDraggingFromShelf = true;
+                CancelPendingDragDwell();
                 var deferral = args.GetDeferral();
                 try
                 {
@@ -13626,35 +14134,43 @@ namespace IslandOS.UI
 
         private void Shelf_DragOver(object sender, DragEventArgs e)
         {
-            e.AcceptedOperation = DataPackageOperation.Copy;
+            bool accept = ShelfDragDwellCoordinator.ShouldAcceptDragPayload(
+                _isDraggingFromShelf,
+                hasDataView: e.DataView != null,
+                containsStorageItems: HasStorageItemsPayload(e.DataView));
+            e.AcceptedOperation = accept ? DataPackageOperation.Copy : DataPackageOperation.None;
         }
 
         private void Shelf_Drop(object sender, DragEventArgs e)
         {
             RunUiAction(nameof(Shelf_Drop), async () =>
             {
+                CancelPendingDragDwell();
                 if (_isDraggingFromShelf) return;
                 EnsureShelfHydrated();
-                if (e.DataView.Contains(StandardDataFormats.StorageItems))
+                if (!HasStorageItemsPayload(e.DataView))
                 {
-                    var items = await e.DataView.GetStorageItemsAsync();
-                    var candidatePaths = items
-                        .Select(item => item.Path)
-                        .Where(path => !string.IsNullOrWhiteSpace(path))
-                        .ToList();
+                    ShowShelfStatusFeedback(ShelfDropClassifier.UnsupportedPayloadMessage);
+                    return;
+                }
 
-                    if (candidatePaths.Count == 0)
-                    {
-                        return;
-                    }
+                var items = await e.DataView.GetStorageItemsAsync();
+                var candidatePaths = items?.Select(item => item?.Path).ToList() ?? new List<string>();
+                var existingSnapshot = _shelfController.Files.ToList();
 
-                    var existingPaths = await Task.Run(() => candidatePaths.Where(File.Exists).ToList());
-                    var added = _shelfController.AddFiles(existingPaths);
-                    if (added.Count > 0)
-                    {
-                        SaveShelf();
-                        UpdateShelfHeaderAndSize();
-                    }
+                var classification = await Task.Run(() => ShelfDropClassifier.Classify(candidatePaths, existingSnapshot));
+                var added = _shelfController.AddFiles(classification.ValidFiles);
+                string feedbackMessage = ShelfDropClassifier.FormatStatusMessage(classification, added.Count);
+
+                if (added.Count > 0)
+                {
+                    SaveShelf();
+                    UpdateShelfHeaderAndSize(announce: string.IsNullOrEmpty(feedbackMessage));
+                }
+
+                if (!string.IsNullOrEmpty(feedbackMessage))
+                {
+                    ShowShelfStatusFeedback(feedbackMessage);
                 }
             });
         }
@@ -15002,7 +15518,10 @@ namespace IslandOS.UI
             if (RecordWindowPickerRow != null) RecordWindowPickerRow.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
             if (RecordStartBtn != null)
             {
-                ToolTipService.SetToolTip(RecordStartBtn, isWindow ? "Record window (Ctrl+Shift+R)" : "Record screen (Ctrl+Shift+R)");
+                string recordShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop);
+                ToolTipService.SetToolTip(
+                    RecordStartBtn,
+                    AccessibleStateFormatter.FormatLabelWithShortcut(isWindow ? "Record window" : "Record screen", recordShortcut));
             }
 
             if (isWindow)
@@ -17279,7 +17798,8 @@ namespace IslandOS.UI
                 isHighRamWarningActive: _ramAlertEnabled && _isRamHigh,
                 isDataGuardActive: _dataGuardController?.CurrentStatus.IsEnabled == true,
                 isUpdateReadyToInstall: _updateReadyToInstall,
-                isMediaPlaying: _isMediaPlaying);
+                isMediaPlaying: _isMediaPlaying,
+                isClipboardChipActive: _isClipboardChipActive);
         }
 
         private LinearGradientBrush GetObsidianShellFillBrush()

@@ -361,6 +361,23 @@ namespace IslandOS.Tests
                 isDataGuardActive: false,
                 isUpdateReadyToInstall: false,
                 isMediaPlaying: false));
+
+            // Active clipboard confirmation chip must promote out of TopEdgeLine for dark pill contrast.
+            Assert.False(IslandLayoutMath.ShouldUseCollapsedTopLine(
+                isTopEdgeLineStyle: true,
+                isExpanded: false,
+                isNotificationShowing: false,
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                isBatteryAlertActive: false,
+                isTimerRunning: false,
+                isHighRamWarningActive: false,
+                isDataGuardActive: false,
+                isUpdateReadyToInstall: false,
+                isMediaPlaying: false,
+                isClipboardChipActive: true));
         }
 
         [Theory]
