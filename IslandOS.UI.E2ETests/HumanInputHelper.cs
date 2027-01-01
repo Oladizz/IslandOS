@@ -163,6 +163,21 @@ namespace IslandOS.UI.E2ETests
             Thread.Sleep(180);
         }
 
+        public static void ClearTextBox(AutomationElement textBox, int settleAfterMs = 200)
+        {
+            HumanClick(textBox, settleAfterMs: 120);
+            using (Keyboard.Pressing(VirtualKeyShort.CONTROL))
+            {
+                Keyboard.Press(VirtualKeyShort.KEY_A);
+            }
+            Thread.Sleep(60);
+            Keyboard.Press(VirtualKeyShort.BACK);
+            if (settleAfterMs > 0)
+            {
+                Thread.Sleep(settleAfterMs);
+            }
+        }
+
         public static void PressKey(VirtualKeyShort key, int settleAfterMs = 220)
         {
             Keyboard.Press(key);

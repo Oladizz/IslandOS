@@ -188,10 +188,18 @@ namespace IslandOS.UI.E2ETests
                 Assert.True(gotCalcResult,
                     $"Expected TopCommandResultText to contain '100', actual: '{HumanInputHelper.GetElementText(resultTextEl)}'.");
 
-                // Press Enter to trigger copy/primary action, pause to show feedback, then Escape to clear
+                // Press Enter to trigger copy/primary action, pause to show feedback, then clear safely via Ctrl+A + Backspace
+                // (avoid Escape here because MainWindow's global Escape accelerator can collapse the island once text is empty)
                 HumanInputHelper.PressKey(VirtualKeyShort.RETURN, settleAfterMs: 450);
-                HumanInputHelper.PressKey(VirtualKeyShort.ESCAPE, settleAfterMs: 250);
+                HumanInputHelper.ClearTextBox(commandBox, settleAfterMs: 250);
                 HumanInputHelper.AssertProcessResponsive(process, "top command bar");
+
+                closeButton = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "CloseButton", TimeSpan.FromSeconds(5));
+                Assert.True(HumanInputHelper.IsVisibleOnScreen(closeButton),
+                    "CloseButton should remain visible after Step 3 command bar interaction.");
+                Assert.Null(HumanInputHelper.FindByAutomationId(
+                    automation, mainWindow, app.ProcessId, "CollapsedExpandButton", requireVisible: true));
 
                 // -----------------------------------------------------------------
                 // 4. Test interactive controls in Tasks, Calendar, and Settings
@@ -218,6 +226,13 @@ namespace IslandOS.UI.E2ETests
                 if (toggleTaskBtn != null)
                 {
                     HumanInputHelper.HumanClick(toggleTaskBtn, settleAfterMs: 350);
+                    bool toggled = HumanInputHelper.WaitUntil(
+                        () => HumanInputHelper.FindByName(automation, mainWindow, app.ProcessId, $"Mark task incomplete: {sampleTaskTitle}", requireVisible: true) != null,
+                        TimeSpan.FromSeconds(2));
+                    if (!toggled && HumanInputHelper.TryActivateElementViaUia(toggleTaskBtn))
+                    {
+                        Thread.Sleep(250);
+                    }
                 }
 
                 AutomationElement deleteTaskBtn = HumanInputHelper.FindByName(
@@ -225,6 +240,13 @@ namespace IslandOS.UI.E2ETests
                 if (deleteTaskBtn != null)
                 {
                     HumanInputHelper.HumanClick(deleteTaskBtn, settleAfterMs: 350);
+                    bool deleted = HumanInputHelper.WaitUntil(
+                        () => HumanInputHelper.FindByName(automation, mainWindow, app.ProcessId, sampleTaskTitle, requireVisible: true) == null,
+                        TimeSpan.FromSeconds(2));
+                    if (!deleted && HumanInputHelper.TryActivateElementViaUia(deleteTaskBtn))
+                    {
+                        Thread.Sleep(250);
+                    }
                 }
                 HumanInputHelper.AssertProcessResponsive(process, "Tasks interactive controls");
 
@@ -252,15 +274,20 @@ namespace IslandOS.UI.E2ETests
                 string initialDateLabel = HumanInputHelper.GetElementText(dateTextEl);
 
                 AutomationElement nextDayBtn = HumanInputHelper.WaitForName(
-                    automation, mainWindow, app.ProcessId, "Next day");
+                    automation, mainWindow, app.ProcessId, "Next day", ControlType.Button);
                 HumanInputHelper.HumanClick(nextDayBtn, settleAfterMs: 350);
                 bool dateChanged = HumanInputHelper.WaitUntil(
-                    () => !string.Equals(HumanInputHelper.GetElementText(dateTextEl), initialDateLabel, StringComparison.Ordinal),
+                    () =>
+                    {
+                        AutomationElement currentDateEl = HumanInputHelper.FindByAutomationId(
+                            automation, mainWindow, app.ProcessId, "CalendarDateText", requireVisible: true) ?? dateTextEl;
+                        return !string.Equals(HumanInputHelper.GetElementText(currentDateEl), initialDateLabel, StringComparison.Ordinal);
+                    },
                     TimeSpan.FromSeconds(4));
                 Assert.True(dateChanged, $"Expected CalendarDateText to change after clicking 'Next day' (remained '{initialDateLabel}').");
 
                 AutomationElement todayBtn = HumanInputHelper.WaitForName(
-                    automation, mainWindow, app.ProcessId, "Today");
+                    automation, mainWindow, app.ProcessId, "Today", ControlType.Button);
                 HumanInputHelper.HumanClick(todayBtn, settleAfterMs: 350);
 
                 // Add a calendar event and verify it renders
@@ -283,6 +310,13 @@ namespace IslandOS.UI.E2ETests
                 if (deleteEventBtn != null)
                 {
                     HumanInputHelper.HumanClick(deleteEventBtn, settleAfterMs: 350);
+                    bool deleted = HumanInputHelper.WaitUntil(
+                        () => HumanInputHelper.FindByName(automation, mainWindow, app.ProcessId, sampleEventTitle, requireVisible: true) == null,
+                        TimeSpan.FromSeconds(2));
+                    if (!deleted && HumanInputHelper.TryActivateElementViaUia(deleteEventBtn))
+                    {
+                        Thread.Sleep(250);
+                    }
                 }
                 HumanInputHelper.AssertProcessResponsive(process, "Calendar interactive controls");
 
@@ -294,14 +328,18 @@ namespace IslandOS.UI.E2ETests
                 AutomationElement notchBtn = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "ShellStyleNotchBtn");
                 HumanInputHelper.HumanClick(notchBtn, settleAfterMs: 350);
-                Assert.True(notchBtn.Patterns.SelectionItem.IsSupported && notchBtn.Patterns.SelectionItem.Pattern.IsSelected.Value,
-                    "ShellStyleNotchBtn should become selected when clicked.");
+                bool notchSelected = HumanInputHelper.WaitUntil(
+                    () => notchBtn.Patterns.SelectionItem.IsSupported && notchBtn.Patterns.SelectionItem.Pattern.IsSelected.Value,
+                    TimeSpan.FromSeconds(3));
+                Assert.True(notchSelected, "ShellStyleNotchBtn should become selected when clicked.");
 
                 pillBtn = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "ShellStylePillBtn");
                 HumanInputHelper.HumanClick(pillBtn, settleAfterMs: 350);
-                Assert.True(pillBtn.Patterns.SelectionItem.IsSupported && pillBtn.Patterns.SelectionItem.Pattern.IsSelected.Value,
-                    "ShellStylePillBtn should become selected when restored.");
+                bool pillSelected = HumanInputHelper.WaitUntil(
+                    () => pillBtn.Patterns.SelectionItem.IsSupported && pillBtn.Patterns.SelectionItem.Pattern.IsSelected.Value,
+                    TimeSpan.FromSeconds(3));
+                Assert.True(pillSelected, "ShellStylePillBtn should become selected when restored.");
 
                 // Toggle Global Shortcuts off and back on (match ToggleSwitch button specifically, not its TextBlock label)
                 AutomationElement shortcutsToggle = HumanInputHelper.FindByName(
@@ -483,17 +521,21 @@ namespace IslandOS.UI.E2ETests
                         HumanInputHelper.DescribeUiState(automation, mainWindow, processId));
                 }
 
-                // Reset flyout & cursor away from MoreTabsButton before retrying so hover timers reset cleanly.
-                if (HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null)
-                {
-                    HumanInputHelper.PressKey(VirtualKeyShort.ESCAPE, settleAfterMs: 180);
-                }
-
+                // Reset flyout & cursor away from MoreTabsButton before retrying without pressing Escape
+                // (Escape can collapse the island if the MenuFlyout already auto-closed).
+                // Clicking VoiceAssistantCommandBox safely light-dismisses any open MenuFlyout while keeping IslandOS expanded.
                 AutomationElement neutralTarget = HumanInputHelper.FindByAutomationId(
                     automation, mainWindow, processId, "VoiceAssistantCommandBox", requireVisible: true);
                 if (neutralTarget != null)
                 {
-                    HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(neutralTarget), totalDurationMs: 80);
+                    if (HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null)
+                    {
+                        HumanInputHelper.HumanClick(neutralTarget, settleAfterMs: 200, moveDurationMs: 80);
+                    }
+                    else
+                    {
+                        HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(neutralTarget), totalDurationMs: 80);
+                    }
                 }
 
                 Thread.Sleep(300);
