@@ -3,11 +3,22 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace IslandOS.UI
 {
+    [JsonSourceGenerationOptions(
+        PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(DataGuardCommand))]
+    [JsonSerializable(typeof(DataGuardResponse))]
+    internal partial class DataGuardPipeJsonContext : JsonSerializerContext
+    {
+    }
+
     /// <summary>
     /// Length-prefixed JSON IPC framing and strict request validation for Data Guard.
     /// </summary>
@@ -19,27 +30,31 @@ namespace IslandOS.UI
         public const int MaxBlockedEvents = DataGuardBlockedEventBuffer.DefaultCapacity;
         public const string HelperFlag = "--data-guard-helper";
 
-        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            PropertyNameCaseInsensitive = true
-        };
-
         public static string GeneratePipeName()
         {
             byte[] entropy = RandomNumberGenerator.GetBytes(16);
             return "IslandOS.DataGuard." + Convert.ToHexString(entropy);
         }
 
-        public static async Task WriteMessageAsync<T>(Stream stream, T message, CancellationToken ct = default)
+        public static Task WriteMessageAsync<T>(Stream stream, T message, CancellationToken ct = default)
+        {
+            return WriteMessageAsync(stream, message, GetRequiredPipeTypeInfo<T>(), ct);
+        }
+
+        public static async Task WriteMessageAsync<T>(
+            Stream stream,
+            T message,
+            JsonTypeInfo<T> jsonTypeInfo,
+            CancellationToken ct = default)
         {
             ArgumentNullException.ThrowIfNull(stream);
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
             if (message == null)
             {
                 throw new ArgumentNullException(nameof(message));
             }
 
-            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(message, jsonTypeInfo);
             if (payload.Length <= 0 || payload.Length > MaxMessageBytes)
             {
                 throw new InvalidDataException(
@@ -54,9 +69,18 @@ namespace IslandOS.UI
             await stream.FlushAsync(ct).ConfigureAwait(false);
         }
 
-        public static async Task<T> ReadMessageAsync<T>(Stream stream, CancellationToken ct = default)
+        public static Task<T> ReadMessageAsync<T>(Stream stream, CancellationToken ct = default)
+        {
+            return ReadMessageAsync(stream, GetRequiredPipeTypeInfo<T>(), ct);
+        }
+
+        public static async Task<T> ReadMessageAsync<T>(
+            Stream stream,
+            JsonTypeInfo<T> jsonTypeInfo,
+            CancellationToken ct = default)
         {
             ArgumentNullException.ThrowIfNull(stream);
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
 
             byte[] header = new byte[4];
             await ReadExactAsync(stream, header, ct).ConfigureAwait(false);
@@ -71,13 +95,24 @@ namespace IslandOS.UI
             byte[] payload = new byte[length];
             await ReadExactAsync(stream, payload, ct).ConfigureAwait(false);
 
-            T result = JsonSerializer.Deserialize<T>(payload, JsonOptions);
+            T result = JsonSerializer.Deserialize(payload, jsonTypeInfo);
             if (result == null)
             {
                 throw new InvalidDataException("Message payload deserialized to null.");
             }
 
             return result;
+        }
+
+        private static JsonTypeInfo<T> GetRequiredPipeTypeInfo<T>()
+        {
+            if (DataGuardPipeJsonContext.Default.GetTypeInfo(typeof(T)) is JsonTypeInfo<T> typeInfo)
+            {
+                return typeInfo;
+            }
+
+            throw new NotSupportedException(
+                $"Type '{typeof(T).FullName}' is not registered in {nameof(DataGuardPipeJsonContext)}.");
         }
 
         public static DataGuardValidationResult ValidateRequest(DataGuardCommand request)
@@ -137,7 +172,9 @@ namespace IslandOS.UI
 
             while (response.BlockedEvents.Count > 0)
             {
-                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(response, JsonOptions);
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(
+                    response,
+                    DataGuardPipeJsonContext.Default.DataGuardResponse);
                 if (payload.Length <= MaxMessageBytes)
                 {
                     return;

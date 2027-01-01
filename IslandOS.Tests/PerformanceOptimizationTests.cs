@@ -211,5 +211,71 @@ namespace IslandOS.Tests
             Assert.Contains("if (recalculateSize && _isExpanded && _activeTab == \"Media\")", refreshBody);
             Assert.Contains("HydrateMediaHistoryThumbnailsAsync(renderGeneration, pendingThumbnails);", refreshBody);
         }
+
+        [Fact]
+        public void UiCsproj_UpgradesToWindowsAppSdk16WithPartialIlTrimmingAndNotifyIconRooting()
+        {
+            var csproj = RepoTestHelper.LoadXml("IslandOS.UI", "IslandOS.UI.csproj");
+
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "SelfContained"));
+            Assert.Equal("None", RepoTestHelper.RequireMsBuildProperty(csproj, "WindowsPackageType"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "WindowsAppSDKSelfContained"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "PublishReadyToRun"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "PublishTrimmed"));
+            Assert.Equal("partial", RepoTestHelper.RequireMsBuildProperty(csproj, "TrimMode"));
+            Assert.Equal("true", RepoTestHelper.RequireMsBuildProperty(csproj, "BuiltInComInteropSupport"));
+            Assert.Equal("false", RepoTestHelper.RequireMsBuildProperty(csproj, "JsonSerializerIsReflectionEnabledByDefault"));
+            Assert.Contains("CA5392", RepoTestHelper.RequireMsBuildProperty(csproj, "WarningsAsErrors"));
+
+            var packageRefs = RepoTestHelper.FindMsBuildItems(csproj, "PackageReference");
+            var winAppSdk = packageRefs.Single(item =>
+                string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "Microsoft.WindowsAppSDK", StringComparison.Ordinal));
+            string winAppSdkVersion = RepoTestHelper.GetAttributeValue(winAppSdk, "Version");
+            Assert.True(Version.TryParse(winAppSdkVersion, out var parsedSdk), $"Invalid WindowsAppSDK version: {winAppSdkVersion}");
+            Assert.True(parsedSdk >= new Version(1, 6, 0, 0), $"Expected Microsoft.WindowsAppSDK >= 1.6, found {winAppSdkVersion}");
+
+            var trimmerRoots = RepoTestHelper.FindMsBuildItems(csproj, "TrimmerRootAssembly");
+            Assert.Contains(trimmerRoots, item =>
+                string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "H.NotifyIcon.WinUI", StringComparison.Ordinal));
+            Assert.Contains(trimmerRoots, item =>
+                string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "H.NotifyIcon", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void UnusedOcrModelPlaceholder_IsRemovedFromRepository()
+        {
+            string placeholderPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.Core", "assets", "ocr_model.onnx");
+            Assert.False(File.Exists(placeholderPath), $"Expected unused placeholder to be removed: {placeholderPath}");
+        }
+
+        [Fact]
+        public void MemoryOptimizer_IdleSafetyNetTrim_OnlyTriggersUnderMemoryPressure()
+        {
+            long thresholdBytes = MemoryOptimizer.DefaultIdleTrimWorkingSetThresholdBytes;
+            int thresholdLoad = MemoryOptimizer.DefaultIdleTrimMemoryLoadThresholdPercent;
+
+            // Below both working-set and system memory thresholds -> does not page out working set.
+            Assert.False(MemoryOptimizer.ShouldRunIdleSafetyNetTrim(thresholdBytes - 1, thresholdLoad - 1));
+            Assert.False(MemoryOptimizer.ShouldRunIdleSafetyNetTrim(64L * 1024 * 1024, 50));
+
+            // At or above working-set threshold -> triggers safety-net trim.
+            Assert.True(MemoryOptimizer.ShouldRunIdleSafetyNetTrim(thresholdBytes, 40));
+
+            // At or above system RAM pressure threshold -> triggers safety-net trim.
+            Assert.True(MemoryOptimizer.ShouldRunIdleSafetyNetTrim(64L * 1024 * 1024, thresholdLoad));
+        }
+
+        private sealed class UnregisteredJsonType
+        {
+            public string Value { get; set; } = "";
+        }
+
+        [Fact]
+        public void JsonSerialization_RejectsUnregisteredTypesWithoutReflectionFallback()
+        {
+            Assert.Throws<NotSupportedException>(() => IslandOSJsonContext.GetRequiredTypeInfo<UnregisteredJsonType>());
+            Assert.Throws<NotSupportedException>(() =>
+                DataGuardPipeProtocol.WriteMessageAsync(new MemoryStream(), new UnregisteredJsonType { Value = "x" }).GetAwaiter().GetResult());
+        }
     }
 }

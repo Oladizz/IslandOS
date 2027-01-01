@@ -5,12 +5,29 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using IslandOS.UI;
 using Xunit;
 
 namespace IslandOS.Tests
 {
+    internal sealed class TestClipboardItem
+    {
+        public string Id { get; set; }
+        public string Text { get; set; }
+        public string SourceApp { get; set; }
+        public bool IsPinned { get; set; }
+        public bool IsMasked { get; set; }
+        public bool IsImage { get; set; }
+        public string ImagePath { get; set; }
+    }
+
+    [JsonSerializable(typeof(List<TestClipboardItem>))]
+    internal partial class TestClipboardJsonContext : JsonSerializerContext
+    {
+    }
+
     public class ClipboardSecurityHelperTests : IDisposable
     {
         private readonly string _tempRoot;
@@ -29,17 +46,6 @@ namespace IslandOS.Tests
                     Directory.Delete(_tempRoot, recursive: true);
             }
             catch { }
-        }
-
-        private sealed class TestClipboardItem
-        {
-            public string Id { get; set; }
-            public string Text { get; set; }
-            public string SourceApp { get; set; }
-            public bool IsPinned { get; set; }
-            public bool IsMasked { get; set; }
-            public bool IsImage { get; set; }
-            public string ImagePath { get; set; }
         }
 
         private static byte[] MockProtect(byte[] data)
@@ -173,7 +179,11 @@ namespace IslandOS.Tests
                 new TestClipboardItem { Id = "2", Text = "Hello World", SourceApp = "Notepad", IsPinned = true }
             };
 
-            bool saved = ClipboardSecurityHelper.SaveEncryptedJson(encryptedPath, original, MockProtect);
+            bool saved = ClipboardSecurityHelper.SaveEncryptedJson(
+                encryptedPath,
+                original,
+                TestClipboardJsonContext.Default.ListTestClipboardItem,
+                MockProtect);
             Assert.True(saved);
             Assert.True(File.Exists(encryptedPath));
 
@@ -181,9 +191,10 @@ namespace IslandOS.Tests
             Assert.DoesNotContain("SuperSecretToken_98765", rawOnDisk);
             Assert.DoesNotContain("Hello World", rawOnDisk);
 
-            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<TestClipboardItem>(
+            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration(
                 encryptedPath,
                 legacyPlaintextPath: null,
+                TestClipboardJsonContext.Default.ListTestClipboardItem,
                 MockProtect,
                 MockUnprotect);
 
@@ -205,11 +216,15 @@ namespace IslandOS.Tests
             {
                 new TestClipboardItem { Id = "legacy-1", Text = "LegacySecret123", SourceApp = "Chrome", IsMasked = true }
             };
-            File.WriteAllText(legacyPath, JsonSerializer.Serialize(legacyItems), Encoding.UTF8);
+            File.WriteAllText(
+                legacyPath,
+                JsonSerializer.Serialize(legacyItems, TestClipboardJsonContext.Default.ListTestClipboardItem),
+                Encoding.UTF8);
 
-            var migrated = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<TestClipboardItem>(
+            var migrated = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration(
                 encryptedPath,
                 legacyPath,
+                TestClipboardJsonContext.Default.ListTestClipboardItem,
                 MockProtect,
                 MockUnprotect);
 
@@ -221,9 +236,10 @@ namespace IslandOS.Tests
             string rawEncrypted = Encoding.UTF8.GetString(File.ReadAllBytes(encryptedPath));
             Assert.DoesNotContain("LegacySecret123", rawEncrypted);
 
-            var reloaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<TestClipboardItem>(
+            var reloaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration(
                 encryptedPath,
                 legacyPath,
+                TestClipboardJsonContext.Default.ListTestClipboardItem,
                 MockProtect,
                 MockUnprotect);
 
@@ -238,9 +254,10 @@ namespace IslandOS.Tests
             Directory.CreateDirectory(Path.GetDirectoryName(encryptedPath));
             File.WriteAllBytes(encryptedPath, Encoding.UTF8.GetBytes("not-valid-dpapi-ciphertext"));
 
-            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<TestClipboardItem>(
+            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration(
                 encryptedPath,
                 legacyPlaintextPath: null,
+                TestClipboardJsonContext.Default.ListTestClipboardItem,
                 MockProtect,
                 MockUnprotect);
 
@@ -264,15 +281,19 @@ namespace IslandOS.Tests
                 new TestClipboardItem { Id = "win-1", Text = "WindowsDpapiSecret!", SourceApp = "Edge", IsMasked = true }
             };
 
-            bool saved = ClipboardSecurityHelper.SaveEncryptedJson(encryptedPath, original);
+            bool saved = ClipboardSecurityHelper.SaveEncryptedJson(
+                encryptedPath,
+                original,
+                TestClipboardJsonContext.Default.ListTestClipboardItem);
             Assert.True(saved);
 
             string rawOnDisk = Encoding.UTF8.GetString(File.ReadAllBytes(encryptedPath));
             Assert.DoesNotContain("WindowsDpapiSecret!", rawOnDisk);
 
-            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<TestClipboardItem>(
+            var loaded = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration(
                 encryptedPath,
-                legacyPlaintextPath: null);
+                legacyPlaintextPath: null,
+                TestClipboardJsonContext.Default.ListTestClipboardItem);
 
             Assert.Single(loaded);
             Assert.Equal("WindowsDpapiSecret!", loaded[0].Text);

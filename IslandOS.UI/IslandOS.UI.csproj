@@ -25,7 +25,10 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
-    <PublishTrimmed>false</PublishTrimmed>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <AnalysisModeSecurity>Recommended</AnalysisModeSecurity>
     <WarningsAsErrors>$(WarningsAsErrors);CA5392</WarningsAsErrors>
   </PropertyGroup>
@@ -33,6 +36,11 @@
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
     <RuntimeHostConfigurationOption Include="System.GC.HighMemoryPercent" Value="75" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <TrimmerRootAssembly Include="H.NotifyIcon.WinUI" />
+    <TrimmerRootAssembly Include="H.NotifyIcon" />
   </ItemGroup>
 
   <ItemGroup>
@@ -45,7 +53,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.5.240627000" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
     <PackageReference Include="H.NotifyIcon.WinUI" Version="2.1.4" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />

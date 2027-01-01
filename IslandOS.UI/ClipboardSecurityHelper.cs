@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading.Tasks;
 
 namespace IslandOS.UI
@@ -110,12 +111,23 @@ namespace IslandOS.UI
             T value,
             Func<byte[], byte[]> protectFunc = null)
         {
+            JsonTypeInfo<T> typeInfo = IslandOSJsonContext.GetRequiredTypeInfo<T>();
+            return SaveEncryptedJson(targetPath, value, typeInfo, protectFunc);
+        }
+
+        public static bool SaveEncryptedJson<T>(
+            string targetPath,
+            T value,
+            JsonTypeInfo<T> jsonTypeInfo,
+            Func<byte[], byte[]> protectFunc = null)
+        {
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
             if (string.IsNullOrWhiteSpace(targetPath)) return false;
 
             try
             {
                 Func<byte[], byte[]> protect = protectFunc ?? ProtectDpapi;
-                byte[] plainBytes = JsonSerializer.SerializeToUtf8Bytes(value);
+                byte[] plainBytes = JsonSerializer.SerializeToUtf8Bytes(value, jsonTypeInfo);
                 byte[] protectedBytes = protect(plainBytes);
 
                 string dir = Path.GetDirectoryName(targetPath);
@@ -141,6 +153,24 @@ namespace IslandOS.UI
             Func<byte[], byte[]> protectFunc = null,
             Func<byte[], byte[]> unprotectFunc = null)
         {
+            JsonTypeInfo<List<T>> typeInfo = IslandOSJsonContext.GetRequiredTypeInfo<List<T>>();
+            return LoadEncryptedHistoryWithMigration(
+                encryptedPath,
+                legacyPlaintextPath,
+                typeInfo,
+                protectFunc,
+                unprotectFunc);
+        }
+
+        public static List<T> LoadEncryptedHistoryWithMigration<T>(
+            string encryptedPath,
+            string legacyPlaintextPath,
+            JsonTypeInfo<List<T>> jsonTypeInfo,
+            Func<byte[], byte[]> protectFunc = null,
+            Func<byte[], byte[]> unprotectFunc = null)
+        {
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+
             try
             {
                 if (!string.IsNullOrWhiteSpace(encryptedPath) && File.Exists(encryptedPath))
@@ -148,17 +178,17 @@ namespace IslandOS.UI
                     Func<byte[], byte[]> unprotect = unprotectFunc ?? UnprotectDpapi;
                     byte[] protectedBytes = File.ReadAllBytes(encryptedPath);
                     byte[] plainBytes = unprotect(protectedBytes);
-                    var items = JsonSerializer.Deserialize<List<T>>(plainBytes);
+                    var items = JsonSerializer.Deserialize(plainBytes, jsonTypeInfo);
                     return items ?? new List<T>();
                 }
 
                 if (!string.IsNullOrWhiteSpace(legacyPlaintextPath) && File.Exists(legacyPlaintextPath))
                 {
                     string json = File.ReadAllText(legacyPlaintextPath, Encoding.UTF8);
-                    var migrated = JsonSerializer.Deserialize<List<T>>(json);
+                    var migrated = JsonSerializer.Deserialize(json, jsonTypeInfo);
                     if (migrated != null)
                     {
-                        if (SaveEncryptedJson(encryptedPath, migrated, protectFunc))
+                        if (SaveEncryptedJson(encryptedPath, migrated, jsonTypeInfo, protectFunc))
                         {
                             try { File.Delete(legacyPlaintextPath); } catch { }
                         }
