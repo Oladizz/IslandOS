@@ -1,0 +1,378 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Conditions;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
+using FlaUI.Core.WindowsAPI;
+using FlaUI.UIA3;
+
+namespace IslandOS.UI.E2ETests
+{
+    /// <summary>
+    /// Human-like Win32 mouse/keyboard input and WinUI 3 UIA3 element lookup helpers.
+    /// Moves the cursor smoothly along an eased path so interactions mirror real human usage
+    /// and produce clear, readable CI video recordings.
+    /// </summary>
+    internal static class HumanInputHelper
+    {
+        public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
+        public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
+
+        public static void SmoothMoveTo(Point target, int steps = 14, int totalDurationMs = 170)
+        {
+            Point start = Mouse.Position;
+            int stepDelay = Math.Max(5, totalDurationMs / Math.Max(1, steps));
+
+            for (int i = 1; i <= steps; i++)
+            {
+                double t = (double)i / steps;
+                // Smoothstep easing for natural cursor acceleration/deceleration
+                double eased = t * t * (3.0 - 2.0 * t);
+                int x = (int)Math.Round(start.X + (target.X - start.X) * eased);
+                int y = (int)Math.Round(start.Y + (target.Y - start.Y) * eased);
+                Mouse.Position = new Point(x, y);
+                Thread.Sleep(stepDelay);
+            }
+
+            Mouse.Position = target;
+            Thread.Sleep(35);
+        }
+
+        public static Point GetClickableCenter(AutomationElement element)
+        {
+            if (element == null)
+            {
+                throw new ArgumentNullException(nameof(element));
+            }
+
+            if (element.TryGetClickablePoint(out Point clickable) && clickable.X > 0 && clickable.Y > 0)
+            {
+                return clickable;
+            }
+
+            Rectangle rect = element.BoundingRectangle;
+            if (rect.Width <= 0 || rect.Height <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"Element '{Describe(element)}' has an empty bounding rectangle ({rect}).");
+            }
+
+            return new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
+        }
+
+        public static void HumanClick(AutomationElement element, int settleAfterMs = 260)
+        {
+            EnsureElementInView(element);
+            Point target = GetClickableCenter(element);
+            SmoothMoveTo(target);
+            Mouse.LeftClick(target);
+            if (settleAfterMs > 0)
+            {
+                Thread.Sleep(settleAfterMs);
+            }
+        }
+
+        public static void HumanTypeInto(AutomationElement textBox, string text, bool clearExisting = true, int perCharDelayMs = 25)
+        {
+            HumanClick(textBox, settleAfterMs: 180);
+
+            if (clearExisting)
+            {
+                using (Keyboard.Pressing(VirtualKeyShort.CONTROL))
+                {
+                    Keyboard.Press(VirtualKeyShort.KEY_A);
+                }
+                Thread.Sleep(60);
+                Keyboard.Press(VirtualKeyShort.BACK);
+                Thread.Sleep(60);
+            }
+
+            foreach (char ch in text)
+            {
+                Keyboard.Type(ch);
+                if (perCharDelayMs > 0)
+                {
+                    Thread.Sleep(perCharDelayMs);
+                }
+            }
+
+            Thread.Sleep(180);
+        }
+
+        public static void PressKey(VirtualKeyShort key, int settleAfterMs = 220)
+        {
+            Keyboard.Press(key);
+            if (settleAfterMs > 0)
+            {
+                Thread.Sleep(settleAfterMs);
+            }
+        }
+
+        public static void EnsureElementInView(AutomationElement element)
+        {
+            try
+            {
+                if (element.Patterns.ScrollItem.IsSupported)
+                {
+                    element.Patterns.ScrollItem.Pattern.ScrollIntoView();
+                    Thread.Sleep(120);
+                }
+            }
+            catch
+            {
+                // Best-effort scroll into view; continue with bounding rect check.
+            }
+        }
+
+        public static bool IsVisibleOnScreen(AutomationElement element)
+        {
+            if (element == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (element.Properties.IsOffscreen.TryGetValue(out bool isOffscreen) && isOffscreen)
+                {
+                    return false;
+                }
+
+                Rectangle rect = element.BoundingRectangle;
+                return rect.Width > 1 && rect.Height > 1;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static AutomationElement FindByAutomationId(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            string automationId,
+            bool requireVisible = true)
+        {
+            Func<ConditionFactory, ConditionBase> condition = cf => cf.ByAutomationId(automationId);
+            return FindElementInWindowOrProcessPopups(automation, mainWindow, processId, condition, requireVisible);
+        }
+
+        public static AutomationElement FindByName(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            string name,
+            ControlType? controlType = null,
+            bool requireVisible = true)
+        {
+            Func<ConditionFactory, ConditionBase> condition = cf =>
+                controlType.HasValue
+                    ? cf.ByName(name).And(cf.ByControlType(controlType.Value))
+                    : cf.ByName(name);
+            return FindElementInWindowOrProcessPopups(automation, mainWindow, processId, condition, requireVisible);
+        }
+
+        public static AutomationElement WaitForAutomationId(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            string automationId,
+            TimeSpan? timeout = null,
+            bool requireVisible = true)
+        {
+            TimeSpan limit = timeout ?? DefaultTimeout;
+            var sw = Stopwatch.StartNew();
+            while (sw.Elapsed < limit)
+            {
+                AutomationElement found = FindByAutomationId(automation, mainWindow, processId, automationId, requireVisible);
+                if (found != null)
+                {
+                    return found;
+                }
+
+                Thread.Sleep(PollInterval);
+            }
+
+            throw new TimeoutException(
+                $"Timed out after {limit.TotalSeconds:F1}s waiting for element with AutomationId '{automationId}' (requireVisible={requireVisible}).");
+        }
+
+        public static AutomationElement WaitForName(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            string name,
+            ControlType? controlType = null,
+            TimeSpan? timeout = null,
+            bool requireVisible = true)
+        {
+            TimeSpan limit = timeout ?? DefaultTimeout;
+            var sw = Stopwatch.StartNew();
+            while (sw.Elapsed < limit)
+            {
+                AutomationElement found = FindByName(automation, mainWindow, processId, name, controlType, requireVisible);
+                if (found != null)
+                {
+                    return found;
+                }
+
+                Thread.Sleep(PollInterval);
+            }
+
+            throw new TimeoutException(
+                $"Timed out after {limit.TotalSeconds:F1}s waiting for element with Name '{name}' (controlType={controlType}, requireVisible={requireVisible}).");
+        }
+
+        public static bool WaitUntil(Func<bool> predicate, TimeSpan? timeout = null)
+        {
+            TimeSpan limit = timeout ?? DefaultTimeout;
+            var sw = Stopwatch.StartNew();
+            while (sw.Elapsed < limit)
+            {
+                try
+                {
+                    if (predicate())
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Retry while UIA tree is transitioning.
+                }
+
+                Thread.Sleep(PollInterval);
+            }
+
+            return false;
+        }
+
+        public static void AssertProcessResponsive(Process process, string stepDescription)
+        {
+            if (process == null)
+            {
+                throw new InvalidOperationException($"Process handle is null during '{stepDescription}'.");
+            }
+
+            process.Refresh();
+            if (process.HasExited)
+            {
+                throw new InvalidOperationException(
+                    $"IslandOS.exe exited unexpectedly with code {process.ExitCode} during '{stepDescription}'.");
+            }
+
+            if (!process.Responding)
+            {
+                // Give a brief grace window in case a heavy layout pass is finishing.
+                bool recovered = WaitUntil(() =>
+                {
+                    process.Refresh();
+                    return !process.HasExited && process.Responding;
+                }, TimeSpan.FromSeconds(5));
+
+                if (!recovered)
+                {
+                    throw new InvalidOperationException(
+                        $"IslandOS.exe stopped responding during '{stepDescription}'.");
+                }
+            }
+        }
+
+        public static string GetElementText(AutomationElement element)
+        {
+            if (element == null)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                if (element.Patterns.Value.IsSupported)
+                {
+                    return element.Patterns.Value.Pattern.Value.Value ?? string.Empty;
+                }
+            }
+            catch
+            {
+                // Fallback to Name property below.
+            }
+
+            try
+            {
+                return element.Name ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static AutomationElement FindElementInWindowOrProcessPopups(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            Func<ConditionFactory, ConditionBase> conditionFactory,
+            bool requireVisible)
+        {
+            try
+            {
+                AutomationElement inMain = mainWindow.FindFirstDescendant(conditionFactory);
+                if (inMain != null && (!requireVisible || IsVisibleOnScreen(inMain)))
+                {
+                    return inMain;
+                }
+            }
+            catch
+            {
+                // UIA tree may be mid-transition; check popups below.
+            }
+
+            // WinUI 3 MenuFlyout / ComboBox popups may live in sibling top-level windows belonging to the same process.
+            try
+            {
+                AutomationElement desktop = automation.GetDesktop();
+                AutomationElement[] processWindows = desktop.FindAllChildren(cf => cf.ByProcessId(processId));
+                foreach (AutomationElement topWindow in processWindows)
+                {
+                    try
+                    {
+                        AutomationElement inPopup = topWindow.FindFirstDescendant(conditionFactory);
+                        if (inPopup != null && (!requireVisible || IsVisibleOnScreen(inPopup)))
+                        {
+                            return inPopup;
+                        }
+                    }
+                    catch
+                    {
+                        // Skip transient popup handles.
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore transient desktop enumeration failures.
+            }
+
+            return null;
+        }
+
+        private static string Describe(AutomationElement element)
+        {
+            try
+            {
+                string id = element.Properties.AutomationId.ValueOrDefault ?? "";
+                string name = element.Properties.Name.ValueOrDefault ?? "";
+                return $"AutomationId='{id}', Name='{name}'";
+            }
+            catch
+            {
+                return "<unavailable>";
+            }
+        }
+    }
+}

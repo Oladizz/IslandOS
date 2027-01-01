@@ -137,6 +137,122 @@ jobs:
         Write-Host "=== IslandOS-Release contents ==="
         Get-ChildItem IslandOS-Release\ -Recurse | Format-Table Name, Length
 
+    - name: Run UIA E2E Tests with Video Recording
+      id: uia-e2e
+      shell: powershell
+      timeout-minutes: 10
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $artifactDir = Join-Path (Get-Location).Path "e2e-artifacts"
+        New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+        $videoPath = Join-Path $artifactDir "ui-e2e-run.mp4"
+
+        $ffmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+        if (-not $ffmpegCmd) {
+            Write-Host "ffmpeg not found on PATH; installing via Chocolatey..."
+            choco install ffmpeg -y --no-progress
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+            $ffmpegCmd = Get-Command ffmpeg -ErrorAction Stop
+        }
+        Write-Host "Using ffmpeg: $($ffmpegCmd.Source)"
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $ffmpegCmd.Source
+        $psi.Arguments = "-f gdigrab -framerate 15 -i desktop -c:v libx264 -preset ultrafast -pix_fmt yuv420p -movflags +faststart -loglevel warning -nostats -y `"$videoPath`""
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.CreateNoWindow = $true
+
+        $ffmpegProc = New-Object System.Diagnostics.Process
+        $ffmpegProc.StartInfo = $psi
+        [void]$ffmpegProc.Start()
+        Write-Host "Started desktop video recording (PID $($ffmpegProc.Id)) -> $videoPath"
+        Start-Sleep -Seconds 1
+
+        $testExitCode = 1
+        try {
+            $env:ISLANDOS_EXE_PATH = (Resolve-Path "IslandOS-Release\IslandOS.exe").Path
+            Write-Host "Running UIA E2E tests against $env:ISLANDOS_EXE_PATH..."
+            dotnet test IslandOS.UI.E2ETests/IslandOS.UI.E2ETests.csproj --configuration Release --verbosity normal
+            $testExitCode = $LASTEXITCODE
+        }
+        finally {
+            Write-Host "Stopping ffmpeg gracefully to finalize MP4 moov atom..."
+            if ($ffmpegProc -and -not $ffmpegProc.HasExited) {
+                try {
+                    $ffmpegProc.StandardInput.WriteLine("q")
+                    $ffmpegProc.StandardInput.Flush()
+                    $ffmpegProc.StandardInput.Close()
+                } catch {}
+                if (-not $ffmpegProc.WaitForExit(15000)) {
+                    Write-Host "WARNING: ffmpeg did not exit within 15s after 'q'; terminating..."
+                    try { $ffmpegProc.Kill() } catch {}
+                }
+            }
+            if ($ffmpegProc) {
+                $ffmpegProc.Dispose()
+            }
+
+            $logDir = Join-Path $env:APPDATA "IslandOS"
+            foreach ($logName in @("islandos.log", "launch.log", "crash.log")) {
+                $src = Join-Path $logDir $logName
+                if (Test-Path $src) {
+                    Copy-Item -Path $src -Destination (Join-Path $artifactDir $logName) -Force
+                }
+            }
+
+            if (Test-Path $videoPath) {
+                $sizeKb = [Math]::Round((Get-Item $videoPath).Length / 1KB, 1)
+                Write-Host "Recorded UIA E2E video: $videoPath ($sizeKb KB)"
+            } else {
+                Write-Host "WARNING: Expected video file was not created at $videoPath"
+            }
+        }
+
+        if ($testExitCode -ne 0) {
+            exit $testExitCode
+        }
+
+    - name: Upload UIA E2E Video and Logs
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: IslandOS-UI-E2E-Artifacts
+        path: e2e-artifacts\
+        if-no-files-found: warn
+        retention-days: 7
+
+    - name: Send UIA E2E Video to Telegram (Optional)
+      if: always()
+      shell: powershell
+      env:
+        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        E2E_OUTCOME: ${{ steps.uia-e2e.outcome }}
+      run: |
+        $videoPath = Join-Path (Get-Location).Path "e2e-artifacts\ui-e2e-run.mp4"
+        if ([string]::IsNullOrWhiteSpace($env:TELEGRAM_BOT_TOKEN) -or [string]::IsNullOrWhiteSpace($env:TELEGRAM_CHAT_ID)) {
+            Write-Host "Telegram secrets (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) are not configured; skipping Telegram video delivery."
+            exit 0
+        }
+        if (-not (Test-Path $videoPath)) {
+            Write-Host "Recorded video not found at $videoPath; skipping Telegram video delivery."
+            exit 0
+        }
+
+        $refName = "${{ github.head_ref || github.ref_name }}"
+        $caption = "IslandOS UIA E2E ($($env:E2E_OUTCOME)) | ${{ github.repository }} | $refName | Run #${{ github.run_number }}"
+        Write-Host "Sending UIA E2E video to Telegram ($caption)..."
+        $response = & curl.exe -sS -X POST "https://api.telegram.org/bot$($env:TELEGRAM_BOT_TOKEN)/sendVideo" `
+            -F "chat_id=$($env:TELEGRAM_CHAT_ID)" `
+            -F "video=@$videoPath" `
+            -F "caption=$caption"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "WARNING: Telegram sendVideo curl exited with code $LASTEXITCODE"
+            exit 0
+        }
+        Write-Host "Telegram video delivery request completed."
+
     - name: Upload Verified Release Bundle
       if: github.event_name != 'pull_request'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
