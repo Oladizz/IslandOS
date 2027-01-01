@@ -260,7 +260,26 @@ jobs:
             Write-Host "WARNING: Telegram sendVideo curl exited with code $LASTEXITCODE"
             exit 0
         }
-        Write-Host "Telegram video delivery request completed."
+
+        $responseText = ($response -join "`n").Trim()
+        if ([string]::IsNullOrWhiteSpace($responseText)) {
+            Write-Host "WARNING: Telegram sendVideo returned an empty response."
+            exit 0
+        }
+
+        try {
+            $parsed = $responseText | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            Write-Host "WARNING: Failed to parse Telegram sendVideo response as JSON."
+            exit 0
+        }
+
+        if ($parsed.ok -eq $true) {
+            Write-Host "Telegram video delivery succeeded (message_id: $($parsed.result.message_id))."
+        } else {
+            Write-Host "WARNING: Telegram sendVideo API error (error_code: $($parsed.error_code), description: $($parsed.description))."
+            exit 0
+        }
 
     - name: Upload Verified Release Bundle
       if: github.event_name != 'pull_request'

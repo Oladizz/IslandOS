@@ -80,5 +80,50 @@ namespace IslandOS.Tests
             Assert.Contains("https://api.telegram.org/bot", yaml, StringComparison.Ordinal);
             Assert.Contains("/sendVideo", yaml, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public void BuildWorkflow_TelegramDeliveryStepParsesJsonOutcomeNonBlockinglyWithoutLoggingSecrets()
+        {
+            string repoRoot = FindRepoRoot();
+            string workflowPath = Path.Combine(repoRoot, ".github", "workflows", "build.yml");
+            string yaml = File.ReadAllText(workflowPath);
+
+            const string stepHeader = "- name: Send UIA E2E Video to Telegram (Optional)";
+            int startIndex = yaml.IndexOf(stepHeader, StringComparison.Ordinal);
+            Assert.True(startIndex >= 0, $"Expected '{stepHeader}' in build.yml.");
+
+            int nextStepIndex = yaml.IndexOf("\n    - name:", startIndex + stepHeader.Length, StringComparison.Ordinal);
+            string telegramStep = nextStepIndex >= 0
+                ? yaml.Substring(startIndex, nextStepIndex - startIndex)
+                : yaml.Substring(startIndex);
+
+            Assert.Contains("curl.exe -sS", telegramStep, StringComparison.Ordinal);
+            Assert.DoesNotContain("curl.exe -v", telegramStep, StringComparison.Ordinal);
+            Assert.DoesNotContain("--verbose", telegramStep, StringComparison.Ordinal);
+
+            Assert.Contains("try {", telegramStep, StringComparison.Ordinal);
+            Assert.Contains("ConvertFrom-Json", telegramStep, StringComparison.Ordinal);
+            Assert.Contains("} catch {", telegramStep, StringComparison.Ordinal);
+            Assert.Contains("$parsed.ok -eq $true", telegramStep, StringComparison.Ordinal);
+            Assert.Contains("$parsed.result.message_id", telegramStep, StringComparison.Ordinal);
+            Assert.Contains("$parsed.error_code", telegramStep, StringComparison.Ordinal);
+            Assert.Contains("$parsed.description", telegramStep, StringComparison.Ordinal);
+
+            int okBranchIndex = telegramStep.IndexOf("$parsed.ok -eq $true", StringComparison.Ordinal);
+            string errorBranch = telegramStep.Substring(okBranchIndex);
+            Assert.Contains("exit 0", errorBranch, StringComparison.Ordinal);
+            Assert.DoesNotContain("exit 1", telegramStep, StringComparison.Ordinal);
+
+            foreach (string rawLine in telegramStep.Split('\n'))
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("Write-Host", StringComparison.Ordinal))
+                {
+                    Assert.DoesNotContain("$env:TELEGRAM_BOT_TOKEN", line, StringComparison.Ordinal);
+                    Assert.DoesNotContain("$env:TELEGRAM_CHAT_ID", line, StringComparison.Ordinal);
+                    Assert.DoesNotContain("https://api.telegram.org/bot", line, StringComparison.Ordinal);
+                }
+            }
+        }
     }
 }
