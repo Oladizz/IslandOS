@@ -396,6 +396,10 @@ namespace IslandOS.UI
         private bool _suppressOsdSlider = false;
         private bool _lastCapsLockState = false;
         private bool _capsLockInitialized = false;
+        private bool _lastNumLockState = false;
+        private bool _numLockInitialized = false;
+        private readonly InputStateCueTracker _inputCueTracker = new InputStateCueTracker();
+        private int _passwordCheckGeneration = 0;
 
         // OS Callback Handles & Subscription State
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
@@ -986,6 +990,7 @@ namespace IslandOS.UI
         private const ushort RI_KEY_BREAK = 0x0001;
         private const ushort VK_ESCAPE = 0x1B;
         private const ushort VK_CAPITAL = 0x14;
+        private const ushort VK_NUMLOCK = 0x90;
 
         public delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, uint uIdSubclass, IntPtr dwRefData);
         private SubclassProc _subclassProc;
@@ -7677,13 +7682,8 @@ namespace IslandOS.UI
         {
             try
             {
-                if (!_capsLockEventSubscribed)
-                {
-                    CapsLockMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
-                    _capsLockEventSubscribed = true;
-                }
-                _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
-                _capsLockInitialized = true;
+                SubscribeInputStateCueEvents();
+                InitializeInputStateBaselines();
                 SyncCapsLockMonitoring();
                 var initialRam = _metricsCollector.CollectRamOnly();
                 ApplyRamOnlySnapshot(initialRam, allowAlerts: false);
@@ -7931,6 +7931,45 @@ namespace IslandOS.UI
             }
         }
 
+        private void SubscribeInputStateCueEvents()
+        {
+            if (_capsLockEventSubscribed) return;
+            InputStateCueMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
+            InputStateCueMonitor.NumLockKeyEvent += OnNumLockKeyEvent;
+            InputStateCueMonitor.TypingBurstTick += OnInputTypingBurstTick;
+            InputStateCueMonitor.ForegroundChanged += OnInputForegroundChanged;
+            InputStateCueMonitor.KeyboardLayoutDetected += OnKeyboardLayoutDetected;
+            _capsLockEventSubscribed = true;
+        }
+
+        private void UnsubscribeInputStateCueEvents()
+        {
+            if (!_capsLockEventSubscribed) return;
+            InputStateCueMonitor.CapsLockKeyEvent -= OnCapsLockKeyEvent;
+            InputStateCueMonitor.NumLockKeyEvent -= OnNumLockKeyEvent;
+            InputStateCueMonitor.TypingBurstTick -= OnInputTypingBurstTick;
+            InputStateCueMonitor.ForegroundChanged -= OnInputForegroundChanged;
+            InputStateCueMonitor.KeyboardLayoutDetected -= OnKeyboardLayoutDetected;
+            _capsLockEventSubscribed = false;
+        }
+
+        private void InitializeInputStateBaselines()
+        {
+            try
+            {
+                _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                _capsLockInitialized = true;
+                _lastNumLockState = (GetKeyState(VK_NUMLOCK) & 0x0001) != 0;
+                _numLockInitialized = true;
+                _inputCueTracker.Reset();
+                if (InputStateCueMonitor.TryGetCurrentKeyboardLayoutCode(out string initialLayout))
+                {
+                    _inputCueTracker.UpdateKeyboardLayout(initialLayout, out _);
+                }
+            }
+            catch { }
+        }
+
         private void OnCapsLockKeyEvent()
         {
             if (_hardwareMonitorsDisposed) return;
@@ -7946,6 +7985,13 @@ namespace IslandOS.UI
                 if (_capsLockInitialized && caps != _lastCapsLockState)
                 {
                     _lastCapsLockState = caps;
+                    if (!caps)
+                    {
+                        _inputCueTracker.OnCapsLockTurnedOff();
+                        Interlocked.Increment(ref _passwordCheckGeneration);
+                        _cueCoordinator?.DismissByCoalesceKey(InputStateCuePolicy.CapsLockWarningCoalesceKey, promoteNext: false);
+                    }
+
                     if (!_isExpanded && !_isHidden)
                     {
                         ShowDeviceAlert(
@@ -7962,6 +8008,192 @@ namespace IslandOS.UI
                 {
                     _lastCapsLockState = caps;
                     _capsLockInitialized = true;
+                }
+            }
+            catch { }
+        }
+
+        private void OnNumLockKeyEvent()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(HandleNumLockRawInput);
+        }
+
+        private void HandleNumLockRawInput()
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds) return;
+            try
+            {
+                bool num = (GetKeyState(VK_NUMLOCK) & 0x0001) != 0;
+                if (_numLockInitialized && num != _lastNumLockState)
+                {
+                    _lastNumLockState = num;
+                    if (!_isExpanded && !_isHidden)
+                    {
+                        ShowDeviceAlert(
+                            InputStateCuePolicy.NumLockTitle,
+                            num ? "ON" : "OFF",
+                            "\uE75F",
+                            num ? Windows.UI.Color.FromArgb(255, 56, 189, 248) : Windows.UI.Color.FromArgb(255, 148, 163, 184),
+                            "System",
+                            1800);
+                        KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, num ? 12.0f : -12.0f);
+                    }
+                }
+                else if (!_numLockInitialized)
+                {
+                    _lastNumLockState = num;
+                    _numLockInitialized = true;
+                }
+            }
+            catch { }
+        }
+
+        private void OnInputForegroundChanged(IntPtr hwnd)
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(() => HandleInputForegroundChanged(hwnd));
+        }
+
+        private void HandleInputForegroundChanged(IntPtr hwnd)
+        {
+            if (_hardwareMonitorsDisposed) return;
+
+            bool changed = _inputCueTracker.OnForegroundChanged(hwnd);
+            if (!changed || !_showSystemHuds || _isExpanded || _isHidden || hwnd == IntPtr.Zero || hwnd == _hwnd)
+            {
+                return;
+            }
+
+            try
+            {
+                bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                if (!_inputCueTracker.ShouldCheckPasswordOnFocus(hwnd, isCapsLockOn))
+                {
+                    return;
+                }
+
+                TriggerLazyPasswordFieldCheck(hwnd, warnOnNonPassword: false);
+            }
+            catch { }
+        }
+
+        private void OnInputTypingBurstTick()
+        {
+            if (_hardwareMonitorsDisposed) return;
+            DispatcherQueue.TryEnqueue(HandleInputTypingBurstTick);
+        }
+
+        private void HandleInputTypingBurstTick()
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+            try
+            {
+                bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                if (!isCapsLockOn) return;
+
+                IntPtr fg = InputStateCueMonitor.GetCurrentForegroundWindow();
+                if (fg == IntPtr.Zero || fg == _hwnd) return;
+
+                long nowMs = Environment.TickCount64;
+                if (!_inputCueTracker.ShouldProcessTypingBurst(fg, isCapsLockOn, nowMs))
+                {
+                    return;
+                }
+
+                if (_inputCueTracker.TryGetCachedPasswordState(fg, out bool cachedIsPassword))
+                {
+                    EmitCapsLockTypingWarningIfAllowed(fg, cachedIsPassword, nowMs);
+                }
+                else
+                {
+                    TriggerLazyPasswordFieldCheck(fg, warnOnNonPassword: true);
+                }
+            }
+            catch { }
+        }
+
+        private void TriggerLazyPasswordFieldCheck(IntPtr targetHwnd, bool warnOnNonPassword)
+        {
+            int generation = Interlocked.Increment(ref _passwordCheckGeneration);
+            IntPtr islandHwnd = _hwnd;
+
+            _ = Task.Run(() =>
+            {
+                bool isPassword = false;
+                try
+                {
+                    isPassword = InputStateCueMonitor.IsFocusedElementPasswordField(
+                        isCapsLockOn: true,
+                        foregroundHwnd: targetHwnd,
+                        islandHwnd: islandHwnd);
+                }
+                catch
+                {
+                    isPassword = false;
+                }
+
+                try
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+                        if (generation != Volatile.Read(ref _passwordCheckGeneration)) return;
+
+                        bool isCapsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+                        if (!isCapsLockOn) return;
+
+                        _inputCueTracker.CachePasswordState(targetHwnd, isPassword);
+                        if (isPassword || warnOnNonPassword)
+                        {
+                            EmitCapsLockTypingWarningIfAllowed(targetHwnd, isPassword, Environment.TickCount64);
+                        }
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private void EmitCapsLockTypingWarningIfAllowed(IntPtr targetHwnd, bool isPasswordField, long nowMs)
+        {
+            if (!_inputCueTracker.TryConsumeCapsLockWarning(targetHwnd, nowMs))
+            {
+                return;
+            }
+
+            ShowDeviceAlert(
+                InputStateCuePolicy.CapsLockWarningTitle,
+                isPasswordField ? "Password" : "CAPS ON",
+                SemanticCuePolicy.WarningGlyph,
+                Windows.UI.Color.FromArgb(255, 251, 191, 36),
+                "System",
+                isPasswordField ? 3200 : 2200);
+        }
+
+        private void OnKeyboardLayoutDetected(string isoCode)
+        {
+            if (_hardwareMonitorsDisposed || string.IsNullOrWhiteSpace(isoCode)) return;
+            DispatcherQueue.TryEnqueue(() => HandleKeyboardLayoutDetected(isoCode));
+        }
+
+        private void HandleKeyboardLayoutDetected(string isoCode)
+        {
+            if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden) return;
+            try
+            {
+                if (_inputCueTracker.UpdateKeyboardLayout(isoCode, out string previousCode))
+                {
+                    string subtitle = InputStateCuePolicy.FormatLayoutTransitionSubtitle(previousCode, isoCode);
+                    if (!string.IsNullOrWhiteSpace(subtitle))
+                    {
+                        ShowDeviceAlert(
+                            InputStateCuePolicy.KeyboardLayoutTitle,
+                            subtitle,
+                            "\uE774",
+                            Windows.UI.Color.FromArgb(255, 56, 189, 248),
+                            "System",
+                            1800);
+                    }
                 }
             }
             catch { }
@@ -8743,30 +8975,23 @@ namespace IslandOS.UI
         {
             if (_hardwareMonitorsDisposed) return;
 
-            bool shouldMonitor = IdleTimerPolicy.ShouldMonitorCapsLock(_showSystemHuds, _isHidden, _isExpanded);
+            bool shouldMonitor = IdleTimerPolicy.ShouldMonitorInputStateCues(_showSystemHuds, _isHidden, _isExpanded);
             if (shouldMonitor)
             {
                 if (!_isCapsLockMonitoringActive)
                 {
-                    if (!_capsLockEventSubscribed)
-                    {
-                        CapsLockMonitor.CapsLockKeyEvent += OnCapsLockKeyEvent;
-                        _capsLockEventSubscribed = true;
-                    }
-                    try
-                    {
-                        _lastCapsLockState = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
-                        _capsLockInitialized = true;
-                    }
-                    catch { }
+                    SubscribeInputStateCueEvents();
+                    InitializeInputStateBaselines();
                     _isCapsLockMonitoringActive = true;
-                    CapsLockMonitor.StartMonitoring();
+                    InputStateCueMonitor.StartMonitoring();
                 }
             }
             else if (_isCapsLockMonitoringActive)
             {
                 _isCapsLockMonitoringActive = false;
-                CapsLockMonitor.StopMonitoring();
+                Interlocked.Increment(ref _passwordCheckGeneration);
+                _inputCueTracker.Reset();
+                InputStateCueMonitor.StopMonitoring();
             }
         }
 
@@ -9290,13 +9515,11 @@ namespace IslandOS.UI
 
             try
             {
-                if (_capsLockEventSubscribed)
-                {
-                    CapsLockMonitor.CapsLockKeyEvent -= OnCapsLockKeyEvent;
-                    _capsLockEventSubscribed = false;
-                }
+                UnsubscribeInputStateCueEvents();
                 _isCapsLockMonitoringActive = false;
-                CapsLockMonitor.StopMonitoring();
+                Interlocked.Increment(ref _passwordCheckGeneration);
+                _inputCueTracker.Reset();
+                InputStateCueMonitor.StopMonitoring();
             }
             catch { }
 
