@@ -292,6 +292,17 @@ namespace IslandOS.Tests
             Assert.Contains("RegisterExpandedEscapeRawInput", mainWindowCs);
             Assert.Contains("UnregisterExpandedEscapeRawInput", mainWindowCs);
 
+            // Compositor passthrough regions replace global mouse raw input and WS_EX_TRANSPARENT toggling
+            Assert.Contains("InputNonClientPointerSource.GetForWindowId", mainWindowCs);
+            Assert.Contains("NonClientRegionKind.Passthrough", mainWindowCs);
+            Assert.Contains("ComputePassthroughRects", mainWindowCs);
+            Assert.DoesNotContain("RegisterMouseClickThroughRawInput", mainWindowCs);
+            Assert.DoesNotContain("UnregisterMouseClickThroughRawInput", mainWindowCs);
+            Assert.DoesNotContain("RIM_TYPEMOUSE", mainWindowCs);
+            Assert.DoesNotContain("WS_EX_TRANSPARENT", mainWindowCs);
+            Assert.DoesNotContain("SetCanvasClickThrough", mainWindowCs);
+            Assert.DoesNotContain("UpdateCanvasClickThroughForCursor", mainWindowCs);
+
             // Data Guard push pipe from WFP engine -> helper host -> controller -> MainWindow
             Assert.Contains("BlockedEventRecorded", wfpEngineCs);
             Assert.Contains("BlockedEventRecorded", helperHostCs);

@@ -1143,7 +1143,7 @@
                                           DragStarting="ShelfCard_DragStarting"
                                           DropCompleted="ShelfCard_DropCompleted">
                                         <Grid.ContextFlyout>
-                                            <MenuFlyout Opening="ShelfCardContextFlyout_Opening">
+                                            <MenuFlyout Opening="ShelfCardContextFlyout_Opening" Closed="WindowPopup_Closed">
                                                 <MenuFlyoutItem Text="Copy File Path"
                                                                 AutomationProperties.Name="Copy file path"
                                                                 Click="ShelfCardCopyPath_Click">
@@ -2008,7 +2008,7 @@
                                             <Button x:Name="RecordSourceMenuBtn" local:IslandStyling.SkipDepthStyling="True" Background="Transparent" Foreground="White" BorderThickness="0" CornerRadius="0,6,6,0" Width="24" Height="30" Padding="0" ToolTipService.ToolTip="Choose Screen or Window" AutomationProperties.Name="Choose recording source">
                                                 <FontIcon Glyph="&#xE70D;" FontSize="9.5" Foreground="White" AutomationProperties.AccessibilityView="Raw"/>
                                                 <Button.Flyout>
-                                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                    <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="WindowPopup_Opened" Closed="WindowPopup_Closed">
                                                         <ToggleMenuFlyoutItem x:Name="RecordModeMenuScreen" Text="Screen" IsChecked="True" Tag="FullScreen" Click="RecordModeMenu_Click"/>
                                                         <ToggleMenuFlyoutItem x:Name="RecordModeMenuWindow" Text="Window" IsChecked="False" Tag="Window" Click="RecordModeMenu_Click"/>
                                                     </MenuFlyout>
@@ -2025,7 +2025,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="0" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" CornerRadius="6" AutomationProperties.Name="Window to record" AutomationProperties.HelpText="Choose which open application window to capture when recording a window" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged"/>
+                                <ComboBox x:Name="RecordWindowCombo" Grid.Column="0" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" CornerRadius="6" AutomationProperties.Name="Window to record" AutomationProperties.HelpText="Choose which open application window to capture when recording a window" PlaceholderText="Pick a window..." SelectionChanged="RecordWindowCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed"/>
                                 <Button x:Name="RecordRefreshWindowsBtn" Grid.Column="1" Click="RecordRefreshWindows_Click" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0" ToolTipService.ToolTip="Refresh open windows" AutomationProperties.Name="Refresh open windows">
                                     <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="#A1A1AA" AutomationProperties.AccessibilityView="Raw"/>
                                 </Button>
@@ -2050,7 +2050,7 @@
                                         <Button x:Name="RecordMicModeMenuBtn" local:IslandStyling.SkipDepthStyling="True" Background="Transparent" BorderThickness="0" CornerRadius="0,6,6,0" Width="22" Height="30" Padding="0" ToolTipService.ToolTip="Audio source (Both, System, Mic, Silent)" AutomationProperties.Name="Select audio mode">
                                             <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="#CBD5E1" AutomationProperties.AccessibilityView="Raw"/>
                                             <Button.Flyout>
-                                                <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                                <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="WindowPopup_Opened" Closed="WindowPopup_Closed">
                                                     <ToggleMenuFlyoutItem x:Name="RecordAudioMenuBoth" Text="Both (System + Mic)" IsChecked="True" Tag="Both" Click="RecordAudioModeMenu_Click"/>
                                                     <ToggleMenuFlyoutItem x:Name="RecordAudioMenuSysOnly" Text="System only" IsChecked="False" Tag="SystemOnly" Click="RecordAudioModeMenu_Click"/>
                                                     <ToggleMenuFlyoutItem x:Name="RecordAudioMenuMicOnly" Text="Mic only" IsChecked="False" Tag="MicOnly" Click="RecordAudioModeMenu_Click"/>
@@ -2189,7 +2189,7 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Voice typing" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" SelectedIndex="0">
+                                <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed" SelectedIndex="0">
                                     <ComboBoxItem x:Name="VoiceTriggerHotkeyOnlyItem" Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
                                     <ComboBoxItem Content="Show mic when typing" Tag="SmartPillPrompt"/>
                                     <ComboBoxItem Content="Listen automatically when typing" Tag="AutoListenOnFocus"/>
@@ -2352,7 +2352,9 @@
                                                               CornerRadius="6"
                                                               AutomationProperties.Name="Display monitor"
                                                               AutomationProperties.HelpText="Choose which connected display hosts the island"
-                                                              SelectionChanged="DisplayMonitorCombo_SelectionChanged"/>
+                                                              SelectionChanged="DisplayMonitorCombo_SelectionChanged"
+                                                              DropDownOpened="WindowPopup_Opened"
+                                                              DropDownClosed="WindowPopup_Closed"/>
                                                 </Grid>
                                                 <Grid>
                                                     <TextBlock x:Name="PositionCoordsText" Text="Top Center" Foreground="#8E95A2" FontSize="11.5" VerticalAlignment="Center"/>
