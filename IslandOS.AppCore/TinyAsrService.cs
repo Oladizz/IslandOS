@@ -163,13 +163,16 @@ namespace IslandOS.UI
         private static readonly Lazy<HttpClient> DirectHttp = new Lazy<HttpClient>(() => CreateHttpClient(useProxy: false));
 
         public const long DefaultIdleUnloadMs = 180_000;
+        internal const int DefaultDisposeStopTimeoutMs = 2000;
 
         private readonly ITinyAsrNativeBridge _native;
         private readonly Func<long> _tickProvider;
         private readonly Func<bool> _areModelsDownloaded;
         private readonly Func<string> _modelsDirProvider;
         private readonly Func<string, string, string, int, int, CancellationToken, Task> _downloadFileAsync;
+        private readonly int _disposeStopTimeoutMs;
         private readonly SemaphoreSlim _downloadGate = new SemaphoreSlim(1, 1);
+        private readonly object _stopSync = new object();
         private readonly byte[] _committedBuf = new byte[8192];
         private readonly byte[] _partialBuf = new byte[4096];
         private volatile bool _modelsLoaded;
@@ -177,12 +180,14 @@ namespace IslandOS.UI
         private volatile bool _isDownloading;
         private int _downloadPct;
         private volatile bool _isListening;
+        private volatile bool _isStopping;
+        private Task<string> _inFlightStopTask;
         private bool _isAssistantMode;
         private int _activeCaptionJobs;
         private long _lastActivityTick;
         private string _livePartial = "";
         private string _statusMessage = "";
-        private bool _disposed;
+        private volatile bool _disposed;
 
         public event Action<TinyAsrStatusSnapshot> StatusChanged;
 
@@ -196,13 +201,15 @@ namespace IslandOS.UI
             Func<long> tickProvider = null,
             Func<bool> areModelsDownloaded = null,
             Func<string> modelsDirProvider = null,
-            Func<string, string, string, int, int, CancellationToken, Task> downloadFileAsync = null)
+            Func<string, string, string, int, int, CancellationToken, Task> downloadFileAsync = null,
+            int disposeStopTimeoutMs = DefaultDisposeStopTimeoutMs)
         {
             _native = nativeBridge ?? DefaultTinyAsrNativeBridge.Instance;
             _tickProvider = tickProvider ?? (() => Environment.TickCount64);
             _areModelsDownloaded = areModelsDownloaded ?? AreModelsDownloaded;
             _modelsDirProvider = modelsDirProvider ?? GetModelsDirectory;
             _downloadFileAsync = downloadFileAsync ?? DownloadVerifyAndGunzipAsync;
+            _disposeStopTimeoutMs = Math.Max(1, disposeStopTimeoutMs);
 
             bool downloaded = _areModelsDownloaded();
             _statusMessage = downloaded
@@ -250,6 +257,7 @@ namespace IslandOS.UI
 
         public bool IsLoaded => _modelsLoaded;
         public bool IsListening => _isListening;
+        public bool IsStopping => _isStopping;
         public bool IsAssistantMode => _isAssistantMode;
         public bool IsGeneratingCaptions => Volatile.Read(ref _activeCaptionJobs) > 0;
         public long LastActivityTick => Interlocked.Read(ref _lastActivityTick);
@@ -261,7 +269,7 @@ namespace IslandOS.UI
 
         public bool IsIdlePastThreshold(long nowTick, long idleThresholdMs = DefaultIdleUnloadMs, long externalLastActivityTick = 0)
         {
-            if (!_modelsLoaded || _isListening || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0)
+            if (!_modelsLoaded || _isListening || _isStopping || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0)
             {
                 return false;
             }
@@ -285,7 +293,7 @@ namespace IslandOS.UI
 
         public bool TryUnloadModelsIfIdle()
         {
-            if (_isListening || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0 || !_modelsLoaded)
+            if (_isListening || _isStopping || _isDownloading || Volatile.Read(ref _activeCaptionJobs) > 0 || !_modelsLoaded)
             {
                 return false;
             }
@@ -517,6 +525,18 @@ namespace IslandOS.UI
 
         public async Task<(bool Ok, string Message)> StartListeningAsync(bool assistantMode, bool autoStopOnSilence)
         {
+            Task<string> pendingStop;
+            lock (_stopSync)
+            {
+                pendingStop = _inFlightStopTask;
+            }
+
+            if (pendingStop != null)
+            {
+                try { await pendingStop.ConfigureAwait(false); } catch { }
+            }
+
+            if (_disposed) return (false, "Voice service is disposed.");
             if (_isListening) return (true, "Already listening.");
 
             var ready = await EnsureModelsReadyAsync().ConfigureAwait(false);
@@ -568,16 +588,95 @@ namespace IslandOS.UI
 
         public string StopListening()
         {
-            if (!_isListening) return "";
-            _isListening = false;
-            _livePartial = "";
+            Task<string> inFlight;
+            lock (_stopSync)
+            {
+                inFlight = _inFlightStopTask;
+                if (inFlight == null)
+                {
+                    if (!_isListening) return "";
+                    _isStopping = true;
+                    _isListening = false;
+                    _livePartial = "";
+                }
+            }
 
-            Array.Clear(_committedBuf, 0, _committedBuf.Length);
-            _native.DictationStop(_committedBuf, (UIntPtr)_committedBuf.Length);
-            string finalText = ReadNullTerminatedUtf8(_committedBuf);
-            TouchActivity();
-            UpdateStatus("Offline · Ready");
-            return finalText;
+            if (inFlight != null)
+            {
+                return inFlight.GetAwaiter().GetResult();
+            }
+
+            try
+            {
+                byte[] finalBuf = new byte[8192];
+                _native.DictationStop(finalBuf, (UIntPtr)finalBuf.Length);
+                string finalText = ReadNullTerminatedUtf8(finalBuf);
+                if (!_disposed)
+                {
+                    TouchActivity();
+                    UpdateStatus("Offline · Ready");
+                }
+                return finalText;
+            }
+            finally
+            {
+                lock (_stopSync)
+                {
+                    _isStopping = false;
+                }
+            }
+        }
+
+        public Task<string> StopListeningAsync()
+        {
+            lock (_stopSync)
+            {
+                if (_inFlightStopTask != null)
+                {
+                    return _inFlightStopTask;
+                }
+
+                if (!_isListening)
+                {
+                    return Task.FromResult("");
+                }
+
+                _isStopping = true;
+                _isListening = false;
+                _livePartial = "";
+
+                Task<string> stopTask = StopListeningCoreAsync();
+                _inFlightStopTask = stopTask;
+                return stopTask;
+            }
+        }
+
+        private async Task<string> StopListeningCoreAsync()
+        {
+            try
+            {
+                string finalText = await Task.Run(() =>
+                {
+                    byte[] finalBuf = new byte[8192];
+                    _native.DictationStop(finalBuf, (UIntPtr)finalBuf.Length);
+                    return ReadNullTerminatedUtf8(finalBuf);
+                }).ConfigureAwait(false);
+
+                if (!_disposed)
+                {
+                    TouchActivity();
+                    UpdateStatus("Offline · Ready");
+                }
+                return finalText;
+            }
+            finally
+            {
+                lock (_stopSync)
+                {
+                    _isStopping = false;
+                    _inFlightStopTask = null;
+                }
+            }
         }
 
         public async Task<(bool Ok, string SrtPath, string Message)> GenerateRecordingCaptionsAsync(string mp4Path)
@@ -891,7 +990,25 @@ namespace IslandOS.UI
         {
             if (_disposed) return;
             _disposed = true;
-            try { StopListening(); } catch { }
+            try
+            {
+                Task<string> pendingStop;
+                lock (_stopSync)
+                {
+                    pendingStop = _inFlightStopTask;
+                }
+
+                if (pendingStop != null)
+                {
+                    pendingStop.Wait(_disposeStopTimeoutMs);
+                }
+                else if (_isListening)
+                {
+                    StopListeningAsync().Wait(_disposeStopTimeoutMs);
+                }
+            }
+            catch { }
+
             if (_modelsLoaded)
             {
                 try { _native.UnloadModels(); } catch { }

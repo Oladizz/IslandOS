@@ -241,6 +241,10 @@ namespace IslandOS.UI
 
         // Collapsed layers + idle carousel (Time -> Oladizz -> Metrics -> Battery) + live HUDs
         private readonly Dictionary<FrameworkElement, bool> _layerShown = new Dictionary<FrameworkElement, bool>();
+        private readonly Dictionary<FrameworkElement, CachedLayerAnimation> _layerAnimations = new Dictionary<FrameworkElement, CachedLayerAnimation>();
+        private FrameworkElement[] _collapsedLayers;
+        private DispatcherCueTimer _ephemeralCueTimer;
+        private EphemeralCueCoordinator _cueCoordinator;
         private int _idleSlideIndex = 0;
         private FrameworkElement _currentIdleSlide;
         private bool _wasWifiConnected = false;
@@ -253,6 +257,115 @@ namespace IslandOS.UI
         private WaveBarAnimator[] _collapsedWaveAnimators;
         private WaveBarAnimator[] _expandedWaveAnimators;
 
+        private sealed class DispatcherCueTimer : IEphemeralCueTimer
+        {
+            private readonly DispatcherTimer _timer = new DispatcherTimer();
+
+            public DispatcherCueTimer()
+            {
+                _timer.Tick += OnTimerTick;
+            }
+
+            public event EventHandler Tick;
+
+            public void Start(TimeSpan interval)
+            {
+                _timer.Stop();
+                _timer.Interval = interval;
+                _timer.Start();
+            }
+
+            public void Stop()
+            {
+                _timer.Stop();
+            }
+
+            private void OnTimerTick(object sender, object e)
+            {
+                Tick?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        private sealed class CachedLayerAnimation
+        {
+            private readonly Dictionary<FrameworkElement, bool> _layerShownMap;
+
+            public CachedLayerAnimation(FrameworkElement target, Dictionary<FrameworkElement, bool> layerShownMap)
+            {
+                Target = target;
+                _layerShownMap = layerShownMap;
+
+                if (target.RenderTransform is TranslateTransform existingTransform)
+                {
+                    Transform = existingTransform;
+                }
+                else
+                {
+                    Transform = new TranslateTransform();
+                    target.RenderTransform = Transform;
+                }
+
+                EaseOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+                ShowSlideEase = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.25 };
+
+                FadeAnimation = new DoubleAnimation { EasingFunction = EaseOut };
+                Storyboard.SetTarget(FadeAnimation, target);
+                Storyboard.SetTargetProperty(FadeAnimation, "Opacity");
+
+                SlideAnimation = new DoubleAnimation { EasingFunction = EaseOut };
+                Storyboard.SetTarget(SlideAnimation, Transform);
+                Storyboard.SetTargetProperty(SlideAnimation, "Y");
+
+                Storyboard = new Storyboard();
+                Storyboard.Children.Add(FadeAnimation);
+                Storyboard.Children.Add(SlideAnimation);
+                Storyboard.Completed += OnCompleted;
+            }
+
+            public FrameworkElement Target { get; }
+            public TranslateTransform Transform { get; }
+            public Storyboard Storyboard { get; }
+            public DoubleAnimation FadeAnimation { get; }
+            public DoubleAnimation SlideAnimation { get; }
+            public CubicEase EaseOut { get; }
+            public BackEase ShowSlideEase { get; }
+
+            private void OnCompleted(object sender, object e)
+            {
+                if (_layerShownMap.TryGetValue(Target, out bool nowShown) && !nowShown)
+                {
+                    Target.Visibility = Visibility.Collapsed;
+                }
+            }
+        }
+
+        private sealed record NotificationCuePayload(
+            string AppName,
+            string Title,
+            string Body,
+            string Glyph,
+            string TargetTab,
+            NotificationBannerAction Action,
+            Windows.UI.Color? SwatchColor);
+
+        private sealed record OsdCuePayload(
+            string Mode,
+            int Percent,
+            bool IsMuted);
+
+        private sealed record DeviceAlertCuePayload(
+            string Title,
+            string Subtitle,
+            string Glyph,
+            Windows.UI.Color Accent,
+            string TargetTab);
+
+        private sealed record BatteryCuePayload(
+            string StateLabel,
+            string BatteryText);
+
+        private sealed record ClipboardChipCuePayload(bool IsImage);
+
         // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
         private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
         private bool _showSystemHuds = true;
@@ -263,11 +376,9 @@ namespace IslandOS.UI
         private bool _isUiInitialized = false;
 
         private bool _isOsdHudActive = false;
-        private int _osdHudVersion = 0;
         private string _activeOsdMode = ""; // "Volume" or "Brightness"
 
         private bool _isDeviceAlertActive = false;
-        private int _deviceAlertVersion = 0;
         private string _deviceAlertTargetTab = "System";
 
         private int _lastVolumePercent = -1;
@@ -426,6 +537,8 @@ namespace IslandOS.UI
         private DispatcherTimer _micMeterTimer;
         private VoiceTriggerMode _voiceTriggerMode = VoiceTriggerMode.HotkeyOnly;
         private bool _isVoiceListeningActive = false;
+        private long _voiceSessionGeneration = 0;
+        private Task _pendingVoiceStopTask = null;
         private bool _voiceNoiseCancellationEnabled = true;
         private VoiceProfileStore _voiceProfileStore;
         private VoiceProfile _voiceProfile = VoiceProfile.CreateDefault();
@@ -500,21 +613,13 @@ namespace IslandOS.UI
         private bool _isNotificationShowing = false;
         private string _notificationTargetTab = null;
         private NotificationBannerAction _notificationAction = null;
-        private int _notificationVersion = 0;
-        private DispatcherTimer _notificationAutoHideTimer;
-        private DispatcherTimer _clipboardChipTimer;
         private bool _isClipboardChipActive = false;
-        private bool _isNotificationBannerHovered = false;
-        private bool _isNotificationBannerFocused = false;
-        private TimeSpan _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
-        private long _notificationTimerStartedTick = 0;
         private HashSet<uint> _seenSystemNotificationIds = new HashSet<uint>();
         private bool _systemNotificationsInitialized = false;
         private bool _systemNotificationAccessGranted = false;
 
         // Battery State
         private bool _isBatteryAlertActive = false;
-        private int _batteryAlertVersion = 0;
         private readonly BatteryCuePolicy _batteryCuePolicy = new BatteryCuePolicy();
         private bool _isLowBatteryBadgeVisible = false;
         private int _latestBatteryPercent = 100;
@@ -968,11 +1073,9 @@ namespace IslandOS.UI
                 _moreTabsHoverOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 _moreTabsHoverOpenTimer.Tick += MoreTabsHoverOpenTimer_Tick;
 
-                _notificationAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4200) };
-                _notificationAutoHideTimer.Tick += NotificationAutoHideTimer_Tick;
-
-                _clipboardChipTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
-                _clipboardChipTimer.Tick += ClipboardChipTimer_Tick;
+                _ephemeralCueTimer = new DispatcherCueTimer();
+                _cueCoordinator = new EphemeralCueCoordinator(_ephemeralCueTimer);
+                _cueCoordinator.ActiveCueChanged += CueCoordinator_ActiveCueChanged;
 
                 ApplyDepthAndNoiseToTree(CollapsedContent);
                 try
@@ -986,17 +1089,21 @@ namespace IslandOS.UI
                 RootLayout.LostFocus += RootLayout_LostFocus;
                 MoreTabsButton?.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(MoreTabsButton_PointerPressed), true);
 
-                foreach (var layer in new FrameworkElement[]
+                _collapsedLayers = new FrameworkElement[]
                 {
-                    CollapsedDefaultState, CollapsedStatusBadgeRail, CollapsedBattery, CollapsedClipboardChip, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
-                    TimeSlide, BrandSlide, MetricsSlide, BatterySlide
-                })
+                    CollapsedDefaultState, CollapsedBattery, CollapsedClipboardChip, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
+                    CollapsedRecording, CollapsedVoiceListening, CollapsedTopLine
+                };
+
+                for (int i = 0; i < _collapsedLayers.Length; i++)
                 {
-                    if (layer != null)
-                    {
-                        _layerShown[layer] = layer.Visibility == Visibility.Visible;
-                    }
+                    PreallocateLayerAnimation(_collapsedLayers[i]);
                 }
+                PreallocateLayerAnimation(CollapsedStatusBadgeRail);
+                PreallocateLayerAnimation(TimeSlide);
+                PreallocateLayerAnimation(BrandSlide);
+                PreallocateLayerAnimation(MetricsSlide);
+                PreallocateLayerAnimation(BatterySlide);
                 _currentIdleSlide = TimeSlide;
 
                 UpdateCollapsedTimeText();
@@ -1354,67 +1461,38 @@ namespace IslandOS.UI
                     : Visibility.Visible;
             }
 
-            bool useTopLineLayer = IsCollapsedTopLineActive();
-            FrameworkElement activeLayer;
-            if (_isRecordingActive && CollapsedRecording != null)
+            CollapsedLayerDescriptor descriptor = ResolveCollapsedLayerDescriptor(badges);
+
+            if (!_isExpanded && !descriptor.IsNotificationBanner &&
+                NotificationBanner != null && NotificationBanner.Visibility == Visibility.Visible)
             {
-                activeLayer = CollapsedRecording;
-            }
-            else if (_isVoiceListeningActive && CollapsedVoiceListening != null)
-            {
-                activeLayer = CollapsedVoiceListening;
-            }
-            else if (_isOsdHudActive)
-            {
-                activeLayer = CollapsedOsdHud;
-            }
-            else if (_isDeviceAlertActive)
-            {
-                activeLayer = CollapsedDeviceAlert;
-            }
-            else if (_isBatteryAlertActive)
-            {
-                activeLayer = CollapsedBattery;
-            }
-            else if (_isClipboardChipActive && CollapsedClipboardChip != null)
-            {
-                activeLayer = CollapsedClipboardChip;
-            }
-            else if (useTopLineLayer && CollapsedTopLine != null)
-            {
-                activeLayer = CollapsedTopLine;
-            }
-            else if (_isMediaActive)
-            {
-                activeLayer = CollapsedMedia;
-            }
-            else
-            {
-                activeLayer = CollapsedDefaultState;
+                NotificationBanner.Visibility = Visibility.Collapsed;
+                ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                CollapsedContent.Visibility = Visibility.Visible;
             }
 
-            foreach (var layer in new FrameworkElement[]
+            FrameworkElement activeLayer = GetCollapsedLayerElement(descriptor.Layer);
+
+            if (_collapsedLayers != null)
             {
-                CollapsedDefaultState, CollapsedBattery, CollapsedClipboardChip, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
-                CollapsedRecording, CollapsedVoiceListening, CollapsedTopLine
-            })
-            {
-                if (layer != null)
+                for (int i = 0; i < _collapsedLayers.Length; i++)
                 {
-                    AnimateLayer(layer, layer == activeLayer, 8);
+                    FrameworkElement layer = _collapsedLayers[i];
+                    if (layer != null)
+                    {
+                        AnimateLayer(layer, layer == activeLayer, 8);
+                    }
                 }
             }
 
             if (CollapsedStatusBadgeRail != null)
             {
-                bool showBadgeRail = (activeLayer == CollapsedDefaultState || activeLayer == CollapsedMedia)
-                    && badges.HasAnyVisible;
-                AnimateLayer(CollapsedStatusBadgeRail, showBadgeRail, 8);
+                AnimateLayer(CollapsedStatusBadgeRail, descriptor.ShowStatusBadgeRail, 8);
             }
 
             ApplyShellSurfaceForCurrentMode();
 
-            if (recalculateSize && !_isExpanded && !_isNotificationShowing)
+            if (recalculateSize && !_isExpanded && !descriptor.IsNotificationBanner)
             {
                 RecalculateTargetSize();
             }
@@ -1423,10 +1501,49 @@ namespace IslandOS.UI
             SyncActiveTimers();
         }
 
+        private CollapsedLayerDescriptor ResolveCollapsedLayerDescriptor(CollapsedStatusBadgesState badges)
+        {
+            return CollapsedLayerResolver.Resolve(
+                isRecordingActive: _isRecordingActive && CollapsedRecording != null,
+                isVoiceListeningActive: _isVoiceListeningActive && CollapsedVoiceListening != null,
+                activeCueKind: _cueCoordinator?.ActiveCueKind,
+                isCollapsedTopLineActive: IsCollapsedTopLineActive() && CollapsedTopLine != null,
+                isMediaActive: _isMediaActive,
+                hasAnyVisibleStatusBadges: badges.HasAnyVisible);
+        }
+
+        private FrameworkElement GetCollapsedLayerElement(CollapsedLayerKind layerKind)
+        {
+            FrameworkElement element = layerKind switch
+            {
+                CollapsedLayerKind.Recording => CollapsedRecording,
+                CollapsedLayerKind.VoiceListening => CollapsedVoiceListening,
+                CollapsedLayerKind.OsdHud => CollapsedOsdHud,
+                CollapsedLayerKind.DeviceAlert => CollapsedDeviceAlert,
+                CollapsedLayerKind.BatteryAlert => CollapsedBattery,
+                CollapsedLayerKind.ClipboardChip => CollapsedClipboardChip,
+                CollapsedLayerKind.TopLine => CollapsedTopLine,
+                CollapsedLayerKind.Media => CollapsedMedia,
+                _ => CollapsedDefaultState
+            };
+
+            return element ?? CollapsedDefaultState;
+        }
+
+        private void PreallocateLayerAnimation(FrameworkElement el)
+        {
+            if (el == null) return;
+            _layerShown[el] = el.Visibility == Visibility.Visible;
+            if (!_layerAnimations.ContainsKey(el))
+            {
+                _layerAnimations[el] = new CachedLayerAnimation(el, _layerShown);
+            }
+        }
+
         /// <summary>
         /// GPU-composited fade + vertical slide for collapsed layers / carousel slides.
-        /// Opacity and RenderTransform animations run on the compositor thread, so they stay
-        /// smooth even when the UI thread is busy or the PC is slow.
+        /// Reuses pre-allocated Storyboard, DoubleAnimation, easing, and completion handlers
+        /// per element so layer switches allocate zero objects on the UI thread hot path.
         /// </summary>
         private void AnimateLayer(FrameworkElement el, bool show, double offsetY)
         {
@@ -1438,51 +1555,31 @@ namespace IslandOS.UI
             if (currentlyShown == show) return;
             _layerShown[el] = show;
 
-            if (el.RenderTransform is not TranslateTransform tt)
+            if (!_layerAnimations.TryGetValue(el, out CachedLayerAnimation cached))
             {
-                tt = new TranslateTransform();
-                el.RenderTransform = tt;
+                cached = new CachedLayerAnimation(el, _layerShown);
+                _layerAnimations[el] = cached;
             }
 
+            double currentOpacity = el.Opacity;
+            cached.Storyboard.Stop();
+
             var duration = new Duration(TimeSpan.FromMilliseconds(show ? 240 : 160));
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var sb = new Storyboard();
+            cached.FadeAnimation.From = show ? 0 : currentOpacity;
+            cached.FadeAnimation.To = show ? 1 : 0;
+            cached.FadeAnimation.Duration = duration;
 
-            var fade = new DoubleAnimation
-            {
-                From = show ? 0 : el.Opacity,
-                To = show ? 1 : 0,
-                Duration = duration,
-                EasingFunction = ease
-            };
-            Storyboard.SetTarget(fade, el);
-            Storyboard.SetTargetProperty(fade, "Opacity");
-            sb.Children.Add(fade);
-
-            var slide = new DoubleAnimation
-            {
-                From = show ? offsetY : 0,
-                To = show ? 0 : -offsetY,
-                Duration = duration,
-                EasingFunction = show ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.25 } : ease
-            };
-            Storyboard.SetTarget(slide, tt);
-            Storyboard.SetTargetProperty(slide, "Y");
-            sb.Children.Add(slide);
+            cached.SlideAnimation.From = show ? offsetY : 0;
+            cached.SlideAnimation.To = show ? 0 : -offsetY;
+            cached.SlideAnimation.Duration = duration;
+            cached.SlideAnimation.EasingFunction = show ? cached.ShowSlideEase : cached.EaseOut;
 
             if (show)
             {
                 el.Visibility = Visibility.Visible;
             }
-            else
-            {
-                sb.Completed += (s, e) =>
-                {
-                    if (_layerShown.TryGetValue(el, out bool nowShown) && !nowShown)
-                        el.Visibility = Visibility.Collapsed;
-                };
-            }
-            sb.Begin();
+
+            cached.Storyboard.Begin();
         }
 
         private List<FrameworkElement> GetIdleSlides()
@@ -1703,187 +1800,378 @@ namespace IslandOS.UI
                     return;
                 }
 
-                _notificationVersion++;
-                _clipboardChipTimer?.Stop();
-                _isClipboardChipActive = false;
+                if (_isExpanded || _cueCoordinator == null) return;
 
-                NotifBannerApp.Text = (appName ?? "ISLANDOS").ToUpperInvariant();
-                NotifBannerTime.Text = DateTime.Now.ToString("HH:mm");
-                NotifBannerTitle.Text = string.IsNullOrWhiteSpace(title) ? "Notification" : title;
-                NotifBannerBody.Text = body ?? "";
-                NotifBannerBody.Visibility = string.IsNullOrWhiteSpace(body) ? Visibility.Collapsed : Visibility.Visible;
-                NotifBannerIcon.Glyph = glyph;
-                if (NotifBannerIconBorder != null)
-                {
-                    if (swatchColor.HasValue)
-                    {
-                        NotifBannerIconBorder.Background = new SolidColorBrush(swatchColor.Value);
-                        NotifBannerIcon.Visibility = Visibility.Collapsed;
-                    }
-                    else
-                    {
-                        NotifBannerIconBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x26, 0x38, 0xBD, 0xF8));
-                        NotifBannerIcon.Visibility = Visibility.Visible;
-                    }
-                }
-
+                string resolvedAppName = (appName ?? "ISLANDOS").ToUpperInvariant();
+                string resolvedTitle = string.IsNullOrWhiteSpace(title) ? "Notification" : title;
                 NotificationBannerAction resolvedAction = action ??
                     (!string.IsNullOrWhiteSpace(targetTab) ? NotificationBannerAction.ExpandTab(targetTab) : null);
 
-                if (NotifBannerActionBadge != null && NotifBannerActionText != null)
-                {
-                    bool showActionBadge = !string.IsNullOrWhiteSpace(resolvedAction?.ActionLabel);
-                    NotifBannerActionBadge.Visibility = showActionBadge ? Visibility.Visible : Visibility.Collapsed;
-                    NotifBannerActionText.Text = showActionBadge ? resolvedAction.ActionLabel : "";
-                }
+                var payload = new NotificationCuePayload(
+                    AppName: resolvedAppName,
+                    Title: resolvedTitle,
+                    Body: body ?? "",
+                    Glyph: glyph,
+                    TargetTab: !string.IsNullOrWhiteSpace(resolvedAction?.TargetTab)
+                        ? resolvedAction.TargetTab
+                        : (string.IsNullOrWhiteSpace(targetTab) ? null : targetTab),
+                    Action: resolvedAction,
+                    SwatchColor: swatchColor);
 
-                if (NotifBannerSecondaryActionButton != null)
+                _cueCoordinator.Submit(new EphemeralCueRequest(
+                    Kind: EphemeralCueKind.NotificationBanner,
+                    Priority: EphemeralCuePriority.NotificationBanner,
+                    CoalesceKey: $"notif:{resolvedAppName}:{resolvedTitle}",
+                    DurationMs: 4200,
+                    Payload: payload,
+                    IsPassive: isPassive,
+                    IsCritical: false,
+                    RequeueOnPreempt: true));
+            });
+        }
+
+        private void CueCoordinator_ActiveCueChanged(object sender, ActiveCueChangedEventArgs e)
+        {
+            EphemeralCueEntry current = e.CurrentCue;
+            EphemeralCueEntry previous = e.PreviousCue;
+
+            _isNotificationShowing = current?.Kind == EphemeralCueKind.NotificationBanner;
+            _isOsdHudActive = current?.Kind == EphemeralCueKind.OsdHud;
+            _isDeviceAlertActive = current?.Kind == EphemeralCueKind.DeviceAlert;
+            _isBatteryAlertActive = current?.Kind == EphemeralCueKind.BatteryAlert;
+            _isClipboardChipActive = current?.Kind == EphemeralCueKind.ClipboardChip;
+
+            bool leavingNotification = previous?.Kind == EphemeralCueKind.NotificationBanner && !_isNotificationShowing;
+            if (leavingNotification)
+            {
+                _notificationTargetTab = null;
+                _notificationAction = null;
+                if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
+                if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
+                if (NotificationBanner != null) NotificationBanner.Visibility = Visibility.Collapsed;
+            }
+
+            if (current == null)
+            {
+                if (!_isExpanded)
                 {
-                    bool showAllowButton = resolvedAction?.Kind == NotificationActionKind.OpenDataGuard &&
-                        DataGuardAppResolver.IsValidWindowsExecutablePath(resolvedAction.BlockedAppPath, out _);
-                    NotifBannerSecondaryActionButton.Visibility = showAllowButton ? Visibility.Visible : Visibility.Collapsed;
-                    if (showAllowButton)
+                    if (leavingNotification)
                     {
-                        string allowTarget = string.IsNullOrWhiteSpace(resolvedAction.BlockedAppName)
-                            ? "blocked app"
-                            : resolvedAction.BlockedAppName;
-                        AutomationProperties.SetName(NotifBannerSecondaryActionButton, $"Allow {allowTarget}");
+                        _activeStiffness = CloseSpringStiffness;
+                        _activeDamping = CloseSpringDamping;
+                        ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                        CollapsedContent.Visibility = Visibility.Visible;
+                    }
+                    UpdateCollapsedState();
+                    if (leavingNotification)
+                    {
+                        RecalculateTargetSize();
                     }
                 }
+                SyncAudioWaveformState();
+                return;
+            }
 
-                if (NotificationBannerActionButton != null)
+            switch (current.Kind)
+            {
+                case EphemeralCueKind.NotificationBanner:
+                    if (current.Payload is NotificationCuePayload notifPayload)
+                    {
+                        ApplyNotificationBannerCue(notifPayload);
+                    }
+                    break;
+
+                case EphemeralCueKind.OsdHud:
+                    if (leavingNotification && !_isExpanded)
+                    {
+                        ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                        CollapsedContent.Visibility = Visibility.Visible;
+                    }
+                    if (current.Payload is OsdCuePayload osdPayload)
+                    {
+                        ApplyOsdHudCue(osdPayload, wasOsdActive: previous?.Kind == EphemeralCueKind.OsdHud);
+                    }
+                    break;
+
+                case EphemeralCueKind.DeviceAlert:
+                    if (leavingNotification && !_isExpanded)
+                    {
+                        ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                        CollapsedContent.Visibility = Visibility.Visible;
+                    }
+                    if (current.Payload is DeviceAlertCuePayload devicePayload)
+                    {
+                        ApplyDeviceAlertCue(devicePayload);
+                    }
+                    break;
+
+                case EphemeralCueKind.BatteryAlert:
+                    if (leavingNotification && !_isExpanded)
+                    {
+                        ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                        CollapsedContent.Visibility = Visibility.Visible;
+                    }
+                    if (current.Payload is BatteryCuePayload batteryPayload)
+                    {
+                        ApplyBatteryAlertCue(batteryPayload);
+                    }
+                    break;
+
+                case EphemeralCueKind.ClipboardChip:
+                    if (leavingNotification && !_isExpanded)
+                    {
+                        ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                        CollapsedContent.Visibility = Visibility.Visible;
+                    }
+                    if (current.Payload is ClipboardChipCuePayload clipPayload)
+                    {
+                        ApplyClipboardChipCue(clipPayload);
+                    }
+                    break;
+            }
+        }
+
+        private void ApplyNotificationBannerCue(NotificationCuePayload payload)
+        {
+            if (_isExpanded) return;
+
+            NotifBannerApp.Text = payload.AppName;
+            NotifBannerTime.Text = DateTime.Now.ToString("HH:mm");
+            NotifBannerTitle.Text = payload.Title;
+            NotifBannerBody.Text = payload.Body;
+            NotifBannerBody.Visibility = string.IsNullOrWhiteSpace(payload.Body) ? Visibility.Collapsed : Visibility.Visible;
+            NotifBannerIcon.Glyph = payload.Glyph;
+            if (NotifBannerIconBorder != null)
+            {
+                if (payload.SwatchColor.HasValue)
                 {
-                    AutomationProperties.SetName(NotificationBannerActionButton, $"{NotifBannerApp.Text}: {NotifBannerTitle.Text}");
+                    Windows.UI.Color sc = payload.SwatchColor.Value;
+                    NotifBannerIconBorder.Background = GetCachedBrush(sc.A, sc.R, sc.G, sc.B);
+                    NotifBannerIcon.Visibility = Visibility.Collapsed;
                 }
+                else
+                {
+                    NotifBannerIconBorder.Background = GetCachedBrush(0x26, 0x38, 0xBD, 0xF8);
+                    NotifBannerIcon.Visibility = Visibility.Visible;
+                }
+            }
 
-                if (_isExpanded) return;
+            NotificationBannerAction resolvedAction = payload.Action;
+            if (NotifBannerActionBadge != null && NotifBannerActionText != null)
+            {
+                bool showActionBadge = !string.IsNullOrWhiteSpace(resolvedAction?.ActionLabel);
+                NotifBannerActionBadge.Visibility = showActionBadge ? Visibility.Visible : Visibility.Collapsed;
+                NotifBannerActionText.Text = showActionBadge ? resolvedAction.ActionLabel : "";
+            }
 
-                _contentTransitionVersion++;
-                CancelPendingHoverExpand(recalculateSize: false);
-                _isNotificationShowing = true;
-                _notificationAction = resolvedAction;
-                _notificationTargetTab = !string.IsNullOrWhiteSpace(resolvedAction?.TargetTab)
-                    ? resolvedAction.TargetTab
-                    : (string.IsNullOrWhiteSpace(targetTab) ? null : targetTab);
-                _isNotificationBannerHovered = false;
-                _isNotificationBannerFocused = false;
-                _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
+            if (NotifBannerSecondaryActionButton != null)
+            {
+                bool showAllowButton = resolvedAction?.Kind == NotificationActionKind.OpenDataGuard &&
+                    DataGuardAppResolver.IsValidWindowsExecutablePath(resolvedAction.BlockedAppPath, out _);
+                NotifBannerSecondaryActionButton.Visibility = showAllowButton ? Visibility.Visible : Visibility.Collapsed;
+                if (showAllowButton)
+                {
+                    string allowTarget = string.IsNullOrWhiteSpace(resolvedAction.BlockedAppName)
+                        ? "blocked app"
+                        : resolvedAction.BlockedAppName;
+                    AutomationProperties.SetName(NotifBannerSecondaryActionButton, $"Allow {allowTarget}");
+                }
+            }
 
+            if (NotificationBannerActionButton != null)
+            {
+                AutomationProperties.SetName(NotificationBannerActionButton, $"{NotifBannerApp.Text}: {NotifBannerTitle.Text}");
+            }
+
+            _contentTransitionVersion++;
+            CancelPendingHoverExpand(recalculateSize: false);
+            _notificationAction = resolvedAction;
+            _notificationTargetTab = payload.TargetTab;
+
+            // Preserve hard modal precedence for recording / voice listening.
+            if (!_isRecordingActive && !_isVoiceListeningActive)
+            {
                 ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
                 ResetContentVisualImmediate(ExpandedContent, 1.0f, 0.0f);
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
-                _accessibilityAnnouncer?.AnnounceAlert(
-                    AccessibilityAnnouncementPolicy.FormatNotificationBanner(
-                        NotifBannerApp.Text,
-                        NotifBannerTitle.Text,
-                        NotifBannerBody.Text),
-                    AccessibilityAnnouncementPolicy.NotificationActivityId);
-                SyncAudioWaveformState();
-                SyncActiveTimers();
-
-                _activeStiffness = OpenSpringStiffness;
-                _activeDamping = OpenSpringDamping;
-                RecalculateTargetSize();
-
-                StartNotificationAutoHideTimer(_notificationRemainingDuration);
-            });
-        }
-
-        private void StartNotificationAutoHideTimer(TimeSpan duration)
-        {
-            if (_notificationAutoHideTimer == null) return;
-            _notificationAutoHideTimer.Stop();
-            _notificationRemainingDuration = duration < TimeSpan.FromMilliseconds(500)
-                ? TimeSpan.FromMilliseconds(500)
-                : duration;
-            _notificationAutoHideTimer.Interval = _notificationRemainingDuration;
-            _notificationTimerStartedTick = Environment.TickCount64;
-            _notificationAutoHideTimer.Start();
-        }
-
-        private void PauseNotificationAutoHideTimer()
-        {
-            if (_notificationAutoHideTimer == null || !_notificationAutoHideTimer.IsEnabled) return;
-            long elapsedMs = Math.Max(0, Environment.TickCount64 - _notificationTimerStartedTick);
-            double remainingMs = Math.Max(500, _notificationRemainingDuration.TotalMilliseconds - elapsedMs);
-            _notificationRemainingDuration = TimeSpan.FromMilliseconds(remainingMs);
-            _notificationAutoHideTimer.Stop();
-        }
-
-        private void ResumeNotificationAutoHideTimerIfIdle()
-        {
-            if (!_isNotificationShowing) return;
-            if (_focusCoordinator.ShouldPauseNotificationAutoHide(_isNotificationBannerHovered, _isNotificationBannerFocused))
-            {
-                return;
             }
 
-            StartNotificationAutoHideTimer(_notificationRemainingDuration);
+            _accessibilityAnnouncer?.AnnounceAlert(
+                AccessibilityAnnouncementPolicy.FormatNotificationBanner(
+                    NotifBannerApp.Text,
+                    NotifBannerTitle.Text,
+                    NotifBannerBody.Text),
+                AccessibilityAnnouncementPolicy.NotificationActivityId);
+            SyncAudioWaveformState();
+            SyncActiveTimers();
+
+            _activeStiffness = OpenSpringStiffness;
+            _activeDamping = OpenSpringDamping;
+            RecalculateTargetSize();
         }
 
-        private void NotificationAutoHideTimer_Tick(object sender, object e)
+        private void ApplyOsdHudCue(OsdCuePayload payload, bool wasOsdActive)
         {
-            _notificationAutoHideTimer?.Stop();
-            if (_isNotificationShowing && !_focusCoordinator.ShouldPauseNotificationAutoHide(_isNotificationBannerHovered, _isNotificationBannerFocused))
+            _activeOsdMode = payload.Mode;
+            int clamped = Math.Clamp(payload.Percent, 0, 100);
+            _suppressOsdSlider = true;
+            try
             {
-                HideNotificationBanner();
+                if (payload.Mode == "Volume")
+                {
+                    OsdHudLabel.Text = payload.IsMuted ? "Muted" : "Vol";
+                    string nextOsdGlyph = payload.IsMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
+                    if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
+                    {
+                        KineticIconAnimator.PlayGlyphCrossfadeSwap(OsdHudIcon, nextOsdGlyph);
+                    }
+                    else
+                    {
+                        OsdHudIcon.Glyph = nextOsdGlyph;
+                        if (!wasOsdActive || payload.IsMuted)
+                        {
+                            KineticIconAnimator.PlayScaleSpringPop(OsdHudIcon);
+                        }
+                    }
+                    var brush = payload.IsMuted ? GetCachedBrush(255, 248, 113, 113) : GetCachedBrush(255, 56, 189, 248);
+                    OsdHudIcon.Foreground = brush;
+                    OsdHudSlider.Foreground = brush;
+                    OsdHudSlider.Value = payload.IsMuted ? 0 : clamped;
+                    AutomationProperties.SetName(OsdHudSlider, "Volume");
+                    OsdHudValueText.Text = payload.IsMuted ? "0%" : $"{clamped}%";
+                }
+                else
+                {
+                    OsdHudLabel.Text = "Bright";
+                    string nextOsdGlyph = "\uE706";
+                    if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
+                    {
+                        KineticIconAnimator.PlayGlyphCrossfadeSwap(OsdHudIcon, nextOsdGlyph);
+                    }
+                    else
+                    {
+                        OsdHudIcon.Glyph = nextOsdGlyph;
+                        if (!wasOsdActive)
+                        {
+                            KineticIconAnimator.PlayScaleSpringPop(OsdHudIcon);
+                        }
+                    }
+                    var brush = GetCachedBrush(255, 251, 191, 36);
+                    OsdHudIcon.Foreground = brush;
+                    OsdHudSlider.Foreground = brush;
+                    OsdHudSlider.Value = clamped;
+                    AutomationProperties.SetName(OsdHudSlider, "Brightness");
+                    OsdHudValueText.Text = $"{clamped}%";
+                }
             }
+            finally
+            {
+                _suppressOsdSlider = false;
+            }
+
+            UpdateCollapsedState();
+
+            _accessibilityAnnouncer?.AnnounceTransientValue(
+                AccessibilityAnnouncementPolicy.FormatOsdValue(payload.Mode, clamped, payload.IsMuted),
+                AccessibilityAnnouncementPolicy.GetOsdActivityId(payload.Mode),
+                AccessibilityAnnouncementPolicy.DefaultOsdDebounceMs);
+        }
+
+        private void ApplyDeviceAlertCue(DeviceAlertCuePayload payload)
+        {
+            _deviceAlertTargetTab = payload.TargetTab;
+
+            DeviceAlertIconBg.Fill = GetCachedBrush(48, payload.Accent.R, payload.Accent.G, payload.Accent.B);
+            KineticIconAnimator.PlayGlyphCrossfadeSwap(DeviceAlertIcon, payload.Glyph);
+            KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, 10.0f);
+            var accentBrush = GetCachedBrush(payload.Accent.A, payload.Accent.R, payload.Accent.G, payload.Accent.B);
+            DeviceAlertIcon.Foreground = accentBrush;
+            DeviceAlertTitle.Text = payload.Title;
+            DeviceAlertSubtitle.Text = payload.Subtitle ?? "";
+            DeviceAlertSubtitle.Foreground = accentBrush;
+
+            UpdateCollapsedState();
+
+            _accessibilityAnnouncer?.AnnounceAlert(
+                AccessibilityAnnouncementPolicy.FormatDeviceAlert(payload.Title, payload.Subtitle),
+                AccessibilityAnnouncementPolicy.DeviceAlertActivityId);
+        }
+
+        private void ApplyBatteryAlertCue(BatteryCuePayload payload)
+        {
+            UpdateCollapsedState();
+
+            _accessibilityAnnouncer?.AnnounceAlert(
+                AccessibilityAnnouncementPolicy.FormatBatteryAlert(
+                    payload.StateLabel ?? BatteryStateLabel?.Text,
+                    payload.BatteryText ?? BatteryText?.Text),
+                AccessibilityAnnouncementPolicy.BatteryAlertActivityId);
+        }
+
+        private void ApplyClipboardChipCue(ClipboardChipCuePayload payload)
+        {
+            if (ClipboardChipIcon != null)
+            {
+                ClipboardChipIcon.Glyph = payload.IsImage ? "\uEB9F" : "\uE8C8";
+                KineticIconAnimator.PlayScaleSpringPop(ClipboardChipIcon);
+                KineticIconAnimator.PlayRotationNudge(ClipboardChipIcon, 10.0f);
+            }
+            if (ClipboardChipText != null)
+            {
+                ClipboardChipText.Text = payload.IsImage ? "Image copied" : "Copied";
+            }
+
+            UpdateCollapsedState();
         }
 
         private void HideNotificationBanner(bool restorePreviousFocus = false)
         {
-            _notificationAutoHideTimer?.Stop();
-            _isNotificationShowing = false;
-            _notificationTargetTab = null;
-            _notificationAction = null;
-            _isNotificationBannerHovered = false;
-            _isNotificationBannerFocused = false;
-            if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
-            if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
-            NotificationBanner.Visibility = Visibility.Collapsed;
+            if (_cueCoordinator?.ActiveCueKind == EphemeralCueKind.NotificationBanner)
+            {
+                _cueCoordinator.DismissActive(promoteNext: true);
+            }
+            else
+            {
+                _isNotificationShowing = false;
+                _notificationTargetTab = null;
+                _notificationAction = null;
+                if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
+                if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
+                if (NotificationBanner != null) NotificationBanner.Visibility = Visibility.Collapsed;
+            }
 
             if (_isExpanded)
             {
                 ResetContentVisualImmediate(ExpandedContent, 1.0f, 0.0f);
                 ExpandedContent.Visibility = Visibility.Visible;
                 SelectTabUI(_activeTab);
+                RecalculateTargetSize();
+                SyncAudioWaveformState();
             }
-            else
+            else if (!_isNotificationShowing)
             {
-                _activeStiffness = CloseSpringStiffness;
-                _activeDamping = CloseSpringDamping;
-                ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
-                CollapsedContent.Visibility = Visibility.Visible;
-                UpdateCollapsedState();
-
                 if (restorePreviousFocus || _focusCoordinator.IsInputFocusPromoted || _focusCoordinator.IsIslandForeground(_hwnd))
                 {
                     _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: true);
                 }
             }
-
-            RecalculateTargetSize();
-            SyncAudioWaveformState();
         }
 
         private void NotificationBanner_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            _isNotificationBannerHovered = true;
-            PauseNotificationAutoHideTimer();
+            _cueCoordinator?.SetPointerHovered(true);
         }
 
         private void NotificationBanner_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            _isNotificationBannerHovered = false;
-            ResumeNotificationAutoHideTimerIfIdle();
+            _cueCoordinator?.SetPointerHovered(false);
         }
 
         private void NotificationBanner_GotFocus(object sender, RoutedEventArgs e)
         {
-            _isNotificationBannerFocused = true;
-            PauseNotificationAutoHideTimer();
+            _cueCoordinator?.SetFocusPaused(true);
         }
 
         private void NotificationBanner_LostFocus(object sender, RoutedEventArgs e)
@@ -1893,8 +2181,7 @@ namespace IslandOS.UI
                 : null;
             if (!IsDescendantOf(focused, NotificationBanner))
             {
-                _isNotificationBannerFocused = false;
-                ResumeNotificationAutoHideTimerIfIdle();
+                _cueCoordinator?.SetFocusPaused(false);
             }
         }
 
@@ -1913,27 +2200,11 @@ namespace IslandOS.UI
         {
             NotificationBannerAction activeAction = _notificationAction;
             string targetTab = ResolveCollapsedTargetTab();
-            _notificationVersion++;
-            _notificationAutoHideTimer?.Stop();
-            _isNotificationShowing = false;
-            _notificationTargetTab = null;
-            _notificationAction = null;
-            _isNotificationBannerHovered = false;
-            _isNotificationBannerFocused = false;
-            if (NotifBannerActionBadge != null) NotifBannerActionBadge.Visibility = Visibility.Collapsed;
-            if (NotifBannerSecondaryActionButton != null) NotifBannerSecondaryActionButton.Visibility = Visibility.Collapsed;
-            NotificationBanner.Visibility = Visibility.Collapsed;
 
             if (activeAction?.Kind == NotificationActionKind.LaunchMeetingUrl &&
                 CalendarMeetingHelper.TryParseAllowedMeetingUri(activeAction.MeetingUrl, out Uri meetingUri))
             {
-                _activeStiffness = CloseSpringStiffness;
-                _activeDamping = CloseSpringDamping;
-                ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
-                CollapsedContent.Visibility = Visibility.Visible;
-                UpdateCollapsedState();
-                RecalculateTargetSize();
-                SyncAudioWaveformState();
+                _cueCoordinator?.DismissActive(promoteNext: true);
 
                 RunUiAction("LaunchMeetingFromBanner", async () =>
                 {
@@ -1945,6 +2216,8 @@ namespace IslandOS.UI
                 });
                 return;
             }
+
+            _cueCoordinator?.ClearAll();
 
             if (activeAction?.Kind == NotificationActionKind.OpenDataGuard)
             {
@@ -1980,7 +2253,6 @@ namespace IslandOS.UI
 
         private void DismissNotification_Click(object sender, RoutedEventArgs e)
         {
-            _notificationVersion++;
             bool isKeyboard = sender is Control ctrl && ctrl.FocusState == FocusState.Keyboard;
             HideNotificationBanner(restorePreviousFocus: isKeyboard);
         }
@@ -2898,6 +3170,7 @@ namespace IslandOS.UI
         private void RecalculateTargetSize(bool immediate = false)
         {
             bool isCollapsedTopLine = false;
+            bool isNotificationBanner = false;
             if (_isExpanded)
             {
                 double logicalW = IslandLayoutMath.GetExpandedTabLogicalWidth(_activeTab);
@@ -2905,79 +3178,80 @@ namespace IslandOS.UI
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
             }
-            else if (_isNotificationShowing)
-            {
-                double logicalW = 410;
-                NotificationBanner.Measure(new Windows.Foundation.Size(logicalW - 4, double.PositiveInfinity));
-                double measuredH = NotificationBanner.DesiredSize.Height + 4;
-                _targetWidth = logicalW;
-                _targetHeight = Math.Clamp(measuredH, 72, 115);
-            }
             else
             {
-                if (_isRecordingActive)
+                CollapsedStatusBadgesState badges = GetCollapsedStatusBadgesState();
+                CollapsedLayerDescriptor descriptor = ResolveCollapsedLayerDescriptor(badges);
+                isCollapsedTopLine = descriptor.IsCollapsedTopLine;
+                isNotificationBanner = descriptor.IsNotificationBanner;
+
+                switch (descriptor.Layer)
                 {
-                    _targetWidth = 382;
-                    _targetHeight = 42;
-                }
-                else if (_isVoiceListeningActive)
-                {
-                    _targetWidth = 268;
-                    _targetHeight = 42;
-                }
-                else if (_isOsdHudActive)
-                {
-                    _targetWidth = 252;
-                    _targetHeight = 42;
-                }
-                else if (_isDeviceAlertActive)
-                {
-                    _targetWidth = string.IsNullOrWhiteSpace(DeviceAlertSubtitle.Text) ? 185 : 246;
-                    _targetHeight = 42;
-                }
-                else if (_isBatteryAlertActive)
-                {
-                    _targetWidth = 195;
-                    _targetHeight = 42;
-                }
-                else if (_isClipboardChipActive)
-                {
-                    _targetWidth = 152;
-                    _targetHeight = 42;
-                }
-                else if (IsCollapsedTopLineActive())
-                {
-                    isCollapsedTopLine = true;
-                    _targetWidth = 116;
-                    _targetHeight = 9;
-                }
-                else if (_isMediaActive)
-                {
-                    CollapsedStatusBadgesState badges = GetCollapsedStatusBadgesState();
-                    bool hasTrackTitle = CollapsedTrackTitle != null && !string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text);
-                    CollapsedPillLayout mediaLayout = IslandLayoutMath.ComputeCollapsedMediaLayout(
-                        hasTrackTitle,
-                        badges,
-                        IslandLayoutMath.DefaultCanvasLogicalWidth);
-                    if (CollapsedTrackTitle != null)
+                    case CollapsedLayerKind.NotificationBanner:
                     {
-                        CollapsedTrackTitle.MaxWidth = mediaLayout.TrackTitleMaxWidthDip;
+                        double logicalW = 410;
+                        NotificationBanner.Measure(new Windows.Foundation.Size(logicalW - 4, double.PositiveInfinity));
+                        double measuredH = NotificationBanner.DesiredSize.Height + 4;
+                        _targetWidth = logicalW;
+                        _targetHeight = Math.Clamp(measuredH, 72, 115);
+                        break;
                     }
-                    _targetWidth = mediaLayout.TargetWidthDip;
-                    _targetHeight = 42;
-                }
-                else
-                {
-                    CollapsedStatusBadgesState badges = GetCollapsedStatusBadgesState();
-                    if (CollapsedTrackTitle != null)
+                    case CollapsedLayerKind.Recording:
+                        _targetWidth = 382;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.VoiceListening:
+                        _targetWidth = 268;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.OsdHud:
+                        _targetWidth = 252;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.DeviceAlert:
+                        _targetWidth = string.IsNullOrWhiteSpace(DeviceAlertSubtitle.Text) ? 185 : 246;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.BatteryAlert:
+                        _targetWidth = 195;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.ClipboardChip:
+                        _targetWidth = 152;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.TopLine:
+                        _targetWidth = 116;
+                        _targetHeight = 9;
+                        break;
+                    case CollapsedLayerKind.Media:
                     {
-                        CollapsedTrackTitle.MaxWidth = IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip;
+                        bool hasTrackTitle = CollapsedTrackTitle != null && !string.IsNullOrWhiteSpace(CollapsedTrackTitle.Text);
+                        CollapsedPillLayout mediaLayout = IslandLayoutMath.ComputeCollapsedMediaLayout(
+                            hasTrackTitle,
+                            badges,
+                            IslandLayoutMath.DefaultCanvasLogicalWidth);
+                        if (CollapsedTrackTitle != null)
+                        {
+                            CollapsedTrackTitle.MaxWidth = mediaLayout.TrackTitleMaxWidthDip;
+                        }
+                        _targetWidth = mediaLayout.TargetWidthDip;
+                        _targetHeight = 42;
+                        break;
                     }
-                    _targetWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(badges, IslandLayoutMath.DefaultCanvasLogicalWidth);
-                    _targetHeight = 42;
+                    default:
+                    {
+                        if (CollapsedTrackTitle != null)
+                        {
+                            CollapsedTrackTitle.MaxWidth = IslandLayoutMath.DefaultMediaTrackTitleMaxWidthDip;
+                        }
+                        _targetWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(badges, IslandLayoutMath.DefaultCanvasLogicalWidth);
+                        _targetHeight = 42;
+                        break;
+                    }
                 }
 
-                if (_hoverIntentCoordinator.IsHoverSwellActive)
+                if (!isNotificationBanner && _hoverIntentCoordinator.IsHoverSwellActive)
                 {
                     (_targetWidth, _targetHeight) = _hoverIntentCoordinator.GetTargetSizeWithSwell(_targetWidth, _targetHeight);
                 }
@@ -2985,7 +3259,7 @@ namespace IslandOS.UI
 
             _targetRadius = IslandLayoutMath.ComputeAdaptiveCornerRadius(
                 _isExpanded,
-                _isNotificationShowing,
+                isNotificationBanner,
                 isCollapsedTopLine,
                 _targetHeight);
 
@@ -3643,7 +3917,6 @@ namespace IslandOS.UI
 
             if (_isNotificationShowing)
             {
-                _notificationVersion++;
                 HideNotificationBanner(restorePreviousFocus: true);
                 return true;
             }
@@ -4162,8 +4435,8 @@ namespace IslandOS.UI
                 return;
             }
 
-            _clipboardChipTimer?.Stop();
-            _isClipboardChipActive = false;
+            _isExpanded = true;
+            _cueCoordinator?.ClearAll();
 
             EnsureExpandedTreeStyled();
 
@@ -4175,7 +4448,7 @@ namespace IslandOS.UI
             _focusCoordinator.BeginExpansion(activationSource, _hwnd);
             bool shouldActivate = _focusCoordinator.ShouldActivateWindowOnExpand(activationSource);
 
-            if (_isExpanded)
+            if (ExpandedContent.Visibility == Visibility.Visible)
             {
                 UpdateWindowSwitcherVisibility(isExpanded: true);
                 SelectTabUI(_activeTab);
@@ -4202,12 +4475,6 @@ namespace IslandOS.UI
                 return;
             }
 
-            _isExpanded = true;
-            _notificationAutoHideTimer?.Stop();
-            _isNotificationShowing = false;
-            _notificationTargetTab = null;
-            _isNotificationBannerHovered = false;
-            _isNotificationBannerFocused = false;
             _lastExpandTick = Environment.TickCount64;
             int ver = ++_contentTransitionVersion;
 
@@ -4424,12 +4691,19 @@ namespace IslandOS.UI
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
             _hoverCollapseDelayTimer?.Stop();
+            if (!_isExpanded && _cueCoordinator?.HasActiveCue == true)
+            {
+                _cueCoordinator.SetPointerHovered(true);
+            }
+
             if (RecordingInteractionPolicy.CanExpandOnHover(
                     _expandOnClick,
                     _isExpanded,
                     _isDraggingWindow,
                     _isOsdHudActive,
-                    _isRecordingActive))
+                    _isRecordingActive,
+                    isNotificationShowing: _isNotificationShowing,
+                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true))
             {
                 TryGetCursorDipPosition(e, out double xDip, out double yDip);
                 bool swellChanged = _hoverIntentCoordinator.OnPointerEntered(
@@ -4472,7 +4746,9 @@ namespace IslandOS.UI
                     _isExpanded,
                     _isDraggingWindow,
                     _isOsdHudActive,
-                    _isRecordingActive))
+                    _isRecordingActive,
+                    isNotificationShowing: _isNotificationShowing,
+                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true))
             {
                 CancelPendingHoverExpand(recalculateSize: !_isExpanded);
                 return;
@@ -4514,6 +4790,7 @@ namespace IslandOS.UI
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
+            _cueCoordinator?.SetPointerHovered(false);
             CancelPendingHoverExpand(recalculateSize: !_isExpanded);
 
             if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || HasOpenPopups()) return;
@@ -6927,121 +7204,31 @@ namespace IslandOS.UI
 
         private void ShowOsdHud(string mode, int percent, bool isMuted)
         {
-            bool wasOsdActive = _isOsdHudActive;
-            _osdHudVersion++;
-            int ver = _osdHudVersion;
-            _activeOsdMode = mode;
-            _isOsdHudActive = true;
-
+            if (_cueCoordinator == null) return;
             int clamped = Math.Clamp(percent, 0, 100);
-            _suppressOsdSlider = true;
-            try
-            {
-                if (mode == "Volume")
-                {
-                    OsdHudLabel.Text = isMuted ? "Muted" : "Vol";
-                    string nextOsdGlyph = isMuted || clamped == 0 ? "\uE74F" : (clamped < 35 ? "\uE993" : (clamped < 70 ? "\uE994" : "\uE767"));
-                    if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
-                    {
-                        KineticIconAnimator.PlayGlyphCrossfadeSwap(OsdHudIcon, nextOsdGlyph);
-                    }
-                    else
-                    {
-                        OsdHudIcon.Glyph = nextOsdGlyph;
-                        if (!wasOsdActive || isMuted)
-                        {
-                            KineticIconAnimator.PlayScaleSpringPop(OsdHudIcon);
-                        }
-                    }
-                    var brush = isMuted ? GetCachedBrush(255, 248, 113, 113) : GetCachedBrush(255, 56, 189, 248);
-                    OsdHudIcon.Foreground = brush;
-                    OsdHudSlider.Foreground = brush;
-                    OsdHudSlider.Value = isMuted ? 0 : clamped;
-                    AutomationProperties.SetName(OsdHudSlider, "Volume");
-                    OsdHudValueText.Text = isMuted ? "0%" : $"{clamped}%";
-                }
-                else
-                {
-                    OsdHudLabel.Text = "Bright";
-                    string nextOsdGlyph = "\uE706";
-                    if (!string.Equals(OsdHudIcon.Glyph, nextOsdGlyph, StringComparison.Ordinal))
-                    {
-                        KineticIconAnimator.PlayGlyphCrossfadeSwap(OsdHudIcon, nextOsdGlyph);
-                    }
-                    else
-                    {
-                        OsdHudIcon.Glyph = nextOsdGlyph;
-                        if (!wasOsdActive)
-                        {
-                            KineticIconAnimator.PlayScaleSpringPop(OsdHudIcon);
-                        }
-                    }
-                    var brush = GetCachedBrush(255, 251, 191, 36);
-                    OsdHudIcon.Foreground = brush;
-                    OsdHudSlider.Foreground = brush;
-                    OsdHudSlider.Value = clamped;
-                    AutomationProperties.SetName(OsdHudSlider, "Brightness");
-                    OsdHudValueText.Text = $"{clamped}%";
-                }
-            }
-            finally
-            {
-                _suppressOsdSlider = false;
-            }
-
-            UpdateCollapsedState();
-
-            _accessibilityAnnouncer?.AnnounceTransientValue(
-                AccessibilityAnnouncementPolicy.FormatOsdValue(mode, clamped, isMuted),
-                AccessibilityAnnouncementPolicy.GetOsdActivityId(mode),
-                AccessibilityAnnouncementPolicy.DefaultOsdDebounceMs);
-
-            Task.Delay(2100).ContinueWith(_ =>
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_osdHudVersion == ver)
-                    {
-                        _isOsdHudActive = false;
-                        UpdateCollapsedState();
-                    }
-                });
-            });
+            _cueCoordinator.Submit(new EphemeralCueRequest(
+                Kind: EphemeralCueKind.OsdHud,
+                Priority: EphemeralCuePriority.OsdHud,
+                CoalesceKey: $"osd:{mode}",
+                DurationMs: 2100,
+                Payload: new OsdCuePayload(mode, clamped, isMuted),
+                IsPassive: false,
+                IsCritical: false,
+                RequeueOnPreempt: false));
         }
 
         private void ShowDeviceAlert(string title, string subtitle, string glyph, Windows.UI.Color accent, string targetTab = "System", int durationMs = 3600)
         {
-            _deviceAlertVersion++;
-            int ver = _deviceAlertVersion;
-            _isDeviceAlertActive = true;
-            _deviceAlertTargetTab = targetTab;
-
-            DeviceAlertIconBg.Fill = GetCachedBrush(48, accent.R, accent.G, accent.B);
-            KineticIconAnimator.PlayGlyphCrossfadeSwap(DeviceAlertIcon, glyph);
-            KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon, 10.0f);
-            var accentBrush = GetCachedBrush(accent.A, accent.R, accent.G, accent.B);
-            DeviceAlertIcon.Foreground = accentBrush;
-            DeviceAlertTitle.Text = title;
-            DeviceAlertSubtitle.Text = subtitle ?? "";
-            DeviceAlertSubtitle.Foreground = accentBrush;
-
-            UpdateCollapsedState();
-
-            _accessibilityAnnouncer?.AnnounceAlert(
-                AccessibilityAnnouncementPolicy.FormatDeviceAlert(title, subtitle),
-                AccessibilityAnnouncementPolicy.DeviceAlertActivityId);
-
-            Task.Delay(durationMs).ContinueWith(_ =>
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_deviceAlertVersion == ver)
-                    {
-                        _isDeviceAlertActive = false;
-                        UpdateCollapsedState();
-                    }
-                });
-            });
+            if (_cueCoordinator == null) return;
+            _cueCoordinator.Submit(new EphemeralCueRequest(
+                Kind: EphemeralCueKind.DeviceAlert,
+                Priority: EphemeralCuePriority.DeviceAlert,
+                CoalesceKey: $"device:{title}",
+                DurationMs: durationMs,
+                Payload: new DeviceAlertCuePayload(title, subtitle ?? "", glyph, accent, targetTab),
+                IsPassive: true,
+                IsCritical: false,
+                RequeueOnPreempt: true));
         }
 
         private void RefreshSystemMetricsUI()
@@ -7786,46 +7973,23 @@ namespace IslandOS.UI
             ScheduleNextMinuteClockTick();
         }
 
-        private void ClipboardChipTimer_Tick(object sender, object e)
-        {
-            _clipboardChipTimer?.Stop();
-            if (_isClipboardChipActive)
-            {
-                _isClipboardChipActive = false;
-                UpdateCollapsedState();
-            }
-        }
-
         private void TryShowClipboardConfirmationChip(bool isImage)
         {
-            if (!InternalAlertPolicy.ShouldShowClipboardChip(
-                _internalAlertsEnabled,
-                _isExpanded,
-                _isNotificationShowing,
-                _isRecordingActive,
-                _isVoiceListeningActive,
-                _isOsdHudActive,
-                _isDeviceAlertActive,
-                _isBatteryAlertActive))
+            if (!_internalAlertsEnabled || _isExpanded || _isRecordingActive || _isVoiceListeningActive || _cueCoordinator == null)
             {
                 return;
             }
 
-            if (ClipboardChipIcon != null)
-            {
-                ClipboardChipIcon.Glyph = isImage ? "\uEB9F" : "\uE8C8";
-                KineticIconAnimator.PlayScaleSpringPop(ClipboardChipIcon);
-                KineticIconAnimator.PlayRotationNudge(ClipboardChipIcon, 10.0f);
-            }
-            if (ClipboardChipText != null)
-            {
-                ClipboardChipText.Text = isImage ? "Image copied" : "Copied";
-            }
-
-            _isClipboardChipActive = true;
-            _clipboardChipTimer?.Stop();
-            _clipboardChipTimer?.Start();
-            UpdateCollapsedState();
+            _cueCoordinator.Submit(new EphemeralCueRequest(
+                Kind: EphemeralCueKind.ClipboardChip,
+                Priority: EphemeralCuePriority.ClipboardChip,
+                CoalesceKey: "clipboard",
+                DurationMs: 1500,
+                Payload: new ClipboardChipCuePayload(isImage),
+                IsPassive: true,
+                IsCritical: false,
+                RequeueOnPreempt: false,
+                MaxQueueAgeMs: 3000));
         }
 
         private void CheckUpcomingMeetings(DateTime now)
@@ -8247,7 +8411,8 @@ namespace IslandOS.UI
 
             try
             {
-                _clipboardChipTimer?.Stop();
+                _cueCoordinator?.ClearAll();
+                _ephemeralCueTimer?.Stop();
                 CancelDataGuardRefresh();
                 if (_dataGuardController != null)
                 {
@@ -8287,6 +8452,8 @@ namespace IslandOS.UI
                 _topLineContrastTimer?.Stop();
                 _micMeterTimer?.Stop();
                 PlaySoundFile(null, IntPtr.Zero, 0);
+                _voiceSessionGeneration++;
+                _pendingVoiceStopTask = null;
                 _tinyAsrService?.Dispose();
                 _tinyAsrService = null;
                 _isVoiceListeningActive = false;
@@ -9608,26 +9775,19 @@ namespace IslandOS.UI
                 return;
             }
 
-            _batteryAlertVersion++;
-            int ver = _batteryAlertVersion;
-            _isBatteryAlertActive = true;
-            UpdateCollapsedState();
+            if (_cueCoordinator == null) return;
 
-            _accessibilityAnnouncer?.AnnounceAlert(
-                AccessibilityAnnouncementPolicy.FormatBatteryAlert(BatteryStateLabel?.Text, BatteryText?.Text),
-                AccessibilityAnnouncementPolicy.BatteryAlertActivityId);
+            bool isCritical = _isLowBatteryBadgeVisible;
 
-            Task.Delay(4000).ContinueWith(_ =>
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_batteryAlertVersion == ver)
-                    {
-                        _isBatteryAlertActive = false;
-                        UpdateCollapsedState();
-                    }
-                });
-            });
+            _cueCoordinator.Submit(new EphemeralCueRequest(
+                Kind: EphemeralCueKind.BatteryAlert,
+                Priority: isCritical ? EphemeralCuePriority.CriticalBattery : EphemeralCuePriority.BatteryAlert,
+                CoalesceKey: "battery",
+                DurationMs: 4000,
+                Payload: new BatteryCuePayload(BatteryStateLabel?.Text, BatteryText?.Text),
+                IsPassive: true,
+                IsCritical: isCritical,
+                RequeueOnPreempt: true));
         }
 
         private async Task SetupWifiMonitorAsync()
@@ -16607,7 +16767,7 @@ namespace IslandOS.UI
                     // Ctrl+Shift+Space: Toggle Voice Typing (Dictation)
                     if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == false)
                     {
-                        StopVoiceListeningAndFinalize();
+                        await StopVoiceListeningAndFinalizeAsync();
                     }
                     else
                     {
@@ -16619,7 +16779,7 @@ namespace IslandOS.UI
                     // Ctrl+Shift+V: Toggle Siri-like Voice Assistant
                     if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == true)
                     {
-                        StopVoiceListeningAndFinalize();
+                        await StopVoiceListeningAndFinalizeAsync();
                     }
                     else
                     {
@@ -16702,7 +16862,7 @@ namespace IslandOS.UI
             {
                 if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == false)
                 {
-                    StopVoiceListeningAndFinalize();
+                    await StopVoiceListeningAndFinalizeAsync();
                     return;
                 }
                 await StartVoiceListeningAsync(assistantMode: false, autoStopOnSilence: false);
@@ -16715,7 +16875,7 @@ namespace IslandOS.UI
             {
                 if (_isVoiceListeningActive && _tinyAsrService?.IsAssistantMode == true)
                 {
-                    StopVoiceListeningAndFinalize();
+                    await StopVoiceListeningAndFinalizeAsync();
                     return;
                 }
                 await StartVoiceListeningAsync(assistantMode: true, autoStopOnSilence: true);
@@ -16729,7 +16889,7 @@ namespace IslandOS.UI
 
         private void VoicePillStop_Click(object sender, RoutedEventArgs e)
         {
-            StopVoiceListeningAndFinalize();
+            RunUiAction(nameof(VoicePillStop_Click), StopVoiceListeningAndFinalizeAsync);
         }
 
         private void OpenQuickCommandBarFromHotkey()
@@ -17116,11 +17276,18 @@ namespace IslandOS.UI
         {
             if (_tinyAsrService == null) return;
 
-            if (_isVoiceListeningActive)
+            if (_pendingVoiceStopTask != null)
             {
-                StopVoiceListeningAndFinalize();
+                await _pendingVoiceStopTask;
+            }
+            else if (_isVoiceListeningActive)
+            {
+                await StopVoiceListeningAndFinalizeAsync();
             }
 
+            if (_hardwareMonitorsDisposed || _tinyAsrService == null) return;
+
+            long startGeneration = ++_voiceSessionGeneration;
             _assistantTranscriptBuffer = "";
 
             if (VoicePillLiveText != null)
@@ -17153,6 +17320,11 @@ namespace IslandOS.UI
             }
 
             var (ok, message) = await _tinyAsrService.StartListeningAsync(assistantMode, autoStopOnSilence);
+            if (_hardwareMonitorsDisposed || _tinyAsrService == null || startGeneration != _voiceSessionGeneration)
+            {
+                return;
+            }
+
             if (!ok)
             {
                 if (_tinyAsrService.IsLoaded)
@@ -17173,42 +17345,95 @@ namespace IslandOS.UI
             SyncVoiceAndTopLineTimers();
         }
 
-        private void StopVoiceListeningAndFinalize()
+        private Task StopVoiceListeningAndFinalizeAsync()
         {
-            if (_tinyAsrService == null || !_isVoiceListeningActive) return;
+            if (_pendingVoiceStopTask != null)
+            {
+                return _pendingVoiceStopTask;
+            }
 
-            bool wasAssistant = _tinyAsrService.IsAssistantMode;
+            if (_tinyAsrService == null || !_isVoiceListeningActive)
+            {
+                return Task.CompletedTask;
+            }
+
+            var service = _tinyAsrService;
+            long stopGeneration = _voiceSessionGeneration;
+            bool wasAssistant = service.IsAssistantMode;
+            string capturedAssistantBuffer = _assistantTranscriptBuffer;
+            _assistantTranscriptBuffer = "";
+
             _isVoiceListeningActive = false;
             TouchVoiceModelActivity();
             _voicePollTimer?.Stop();
 
-            string tail = _tinyAsrService.StopListening();
-            UpdateVoiceUi(_tinyAsrService.GetSnapshot());
+            Task<string> stopTask = _tinyAsrService.StopListeningAsync();
+            UpdateVoiceUi(service.GetSnapshot());
             UpdateCollapsedState();
             RecalculateTargetSize();
             SyncVoiceAndTopLineTimers();
 
-            if (wasAssistant)
+            Task finalizeTask = FinalizeVoiceListeningAfterStopAsync(
+                service,
+                stopTask,
+                stopGeneration,
+                wasAssistant,
+                capturedAssistantBuffer);
+
+            if (!finalizeTask.IsCompleted)
             {
-                string fullCmd = $"{_assistantTranscriptBuffer} {tail}".Trim();
-                _assistantTranscriptBuffer = "";
-                if (!string.IsNullOrWhiteSpace(fullCmd))
+                _pendingVoiceStopTask = finalizeTask;
+            }
+
+            return finalizeTask;
+        }
+
+        private async Task FinalizeVoiceListeningAfterStopAsync(
+            TinyAsrService service,
+            Task<string> stopTask,
+            long stopGeneration,
+            bool wasAssistant,
+            string capturedAssistantBuffer)
+        {
+            try
+            {
+                string tail = await stopTask;
+                if (_hardwareMonitorsDisposed || _tinyAsrService != service || stopGeneration != _voiceSessionGeneration)
                 {
-                    _ = ExecuteVoiceAssistantCommandAsync(fullCmd);
+                    return;
+                }
+
+                TouchVoiceModelActivity();
+                UpdateVoiceUi(service.GetSnapshot());
+                UpdateCollapsedState();
+                RecalculateTargetSize();
+                SyncVoiceAndTopLineTimers();
+
+                if (wasAssistant)
+                {
+                    string fullCmd = $"{capturedAssistantBuffer} {tail}".Trim();
+                    if (!string.IsNullOrWhiteSpace(fullCmd))
+                    {
+                        _ = ExecuteVoiceAssistantCommandAsync(fullCmd);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(tail))
+                {
+                    if (VoiceIntentParser.HasWakePrefix(tail))
+                    {
+                        _ = ExecuteVoiceAssistantCommandAsync(tail);
+                    }
+                    else
+                    {
+                        string correctedTail = VoicePersonalizer.ApplyCorrections(tail, _voiceProfile);
+                        TinyAsrService.TypeTextIntoFocusedWindow(correctedTail);
+                        SetVoiceTranscript($"Typed: \"{correctedTail}\"");
+                    }
                 }
             }
-            else if (!string.IsNullOrWhiteSpace(tail))
+            finally
             {
-                if (VoiceIntentParser.HasWakePrefix(tail))
-                {
-                    _ = ExecuteVoiceAssistantCommandAsync(tail);
-                }
-                else
-                {
-                    string correctedTail = VoicePersonalizer.ApplyCorrections(tail, _voiceProfile);
-                    TinyAsrService.TypeTextIntoFocusedWindow(correctedTail);
-                    SetVoiceTranscript($"Typed: \"{correctedTail}\"");
-                }
+                _pendingVoiceStopTask = null;
             }
         }
 
@@ -17256,13 +17481,18 @@ namespace IslandOS.UI
             if (eouTriggered || !isActive)
             {
                 string nativeErr = !isActive && !eouTriggered ? NativeInterop.GetAsrLastError() : "";
-                StopVoiceListeningAndFinalize();
-                if (!string.IsNullOrWhiteSpace(nativeErr))
+                _voicePollTimer?.Stop();
+                RunUiAction(nameof(VoicePollTimer_Tick), async () =>
                 {
-                    SetVoiceTranscript($"Mic error: {nativeErr}");
-                    if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
-                    ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720", "Voice");
-                }
+                    await StopVoiceListeningAndFinalizeAsync();
+                    if (_hardwareMonitorsDisposed) return;
+                    if (!string.IsNullOrWhiteSpace(nativeErr))
+                    {
+                        SetVoiceTranscript($"Mic error: {nativeErr}");
+                        if (VoiceStatusText != null) VoiceStatusText.Text = $"Mic error: {nativeErr}";
+                        ShowNotificationBanner("MIC ERROR", "Voice listening stopped", nativeErr, "\uE720", "Voice");
+                    }
+                });
             }
         }
 
