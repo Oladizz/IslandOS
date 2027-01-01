@@ -188,10 +188,21 @@ pub fn words_to_srt(words: &[Word]) -> String {
 #[cfg(target_os = "windows")]
 struct DictationShared {
     stop_requested: AtomicBool,
+    stop_event: Option<crate::recorder_core::WinEvent>,
     is_active: AtomicBool,
     eou_triggered: AtomicBool,
     committed_queue: Mutex<String>,
     current_partial: Mutex<String>,
+}
+
+#[cfg(target_os = "windows")]
+impl DictationShared {
+    fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::Release);
+        if let Some(ref ev) = self.stop_event {
+            ev.set();
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -217,8 +228,10 @@ fn run_dictation_loop(
         update_live_mic_level,
     };
     use crate::recorder_dsp::convert_and_resample_to_48k_mono;
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT;
     use windows::Win32::System::Com::CoUninitialize;
+    use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject, INFINITE};
 
     let com_ok = create_com_guard_pub();
     reset_live_mic_level();
@@ -233,15 +246,42 @@ fn run_dictation_loop(
         let mut denoiser = crate::recorder_dsp::AudioDenoiser::new();
         let mut heard_any_words = false;
         let mut last_activity = Instant::now();
+        const SILENCE_AUTO_STOP: Duration = Duration::from_millis(1800);
 
         while !shared.stop_requested.load(Ordering::Acquire) {
             let mut packet_len = unsafe { mic.capture_client.GetNextPacketSize().unwrap_or(0) };
             if packet_len == 0 {
-                if auto_stop_on_silence && heard_any_words && last_activity.elapsed() > Duration::from_millis(1800) {
+                let wait_ms = if auto_stop_on_silence && heard_any_words {
+                    let elapsed = last_activity.elapsed();
+                    if elapsed >= SILENCE_AUTO_STOP {
+                        shared.eou_triggered.store(true, Ordering::Release);
+                        break;
+                    }
+                    let remaining = SILENCE_AUTO_STOP.saturating_sub(elapsed);
+                    u32::try_from(remaining.as_millis()).unwrap_or(1800).max(1)
+                } else {
+                    INFINITE
+                };
+
+                let wait_res = if let Some(ref stop_ev) = shared.stop_event {
+                    let handles = [stop_ev.handle(), mic.sample_ready_event.handle()];
+                    unsafe { WaitForMultipleObjects(&handles, false, wait_ms) }
+                } else {
+                    unsafe { WaitForSingleObject(mic.sample_ready_event.handle(), wait_ms) }
+                };
+
+                if shared.stop_event.is_some() && wait_res == WAIT_OBJECT_0 {
+                    // Stop event was signaled; exit immediately without sleeping.
+                    break;
+                }
+                if wait_res == WAIT_TIMEOUT
+                    && auto_stop_on_silence
+                    && heard_any_words
+                    && last_activity.elapsed() >= SILENCE_AUTO_STOP
+                {
                     shared.eou_triggered.store(true, Ordering::Release);
                     break;
                 }
-                thread::sleep(Duration::from_millis(10));
                 continue;
             }
 
@@ -346,7 +386,7 @@ fn run_dictation_loop(
                         Event::Eou { at: _, p } => {
                             if auto_stop_on_silence && heard_any_words && p > 0.55 {
                                 shared.eou_triggered.store(true, Ordering::Release);
-                                shared.stop_requested.store(true, Ordering::Release);
+                                shared.request_stop();
                             }
                         }
                         Event::Replace(_) => {}
@@ -606,6 +646,7 @@ pub extern "C" fn islandos_asr_dictation_start(
 
             let shared = Arc::new(DictationShared {
                 stop_requested: AtomicBool::new(false),
+                stop_event: crate::recorder_core::WinEvent::new(true).ok(),
                 is_active: AtomicBool::new(true),
                 eou_triggered: AtomicBool::new(false),
                 committed_queue: Mutex::new(String::new()),
@@ -714,7 +755,7 @@ pub extern "C" fn islandos_asr_dictation_stop(final_buf: *mut u8, final_max: usi
             };
 
             if let Some(mut d) = active {
-                d.shared.stop_requested.store(true, Ordering::Release);
+                d.shared.request_stop();
                 if let Some(h) = d.worker.take() {
                     let _ = h.join();
                 }
