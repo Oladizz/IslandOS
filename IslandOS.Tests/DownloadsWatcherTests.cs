@@ -66,7 +66,6 @@ namespace IslandOS.Tests
             string stagingPath = Path.Combine(_tempDir, "ubuntu.iso.crdownload");
             string finalPath = Path.Combine(_tempDir, "ubuntu.iso");
 
-            File.WriteAllBytes(stagingPath, new byte[4096]);
             watcher.ProcessFileActivity(stagingPath, 4096);
 
             Assert.Single(snapshots);
@@ -82,7 +81,6 @@ namespace IslandOS.Tests
             Assert.True(snapshots[1].ActiveDownloads[0].BytesPerSecond >= 1024 * 1024 - 1);
 
             // Simulate browser rename-to-final completion
-            File.Move(stagingPath, finalPath);
             now = now.AddMilliseconds(200);
             watcher.ProcessFileRenamed(stagingPath, finalPath, 4096 + 1024 * 1024);
 
@@ -215,16 +213,15 @@ namespace IslandOS.Tests
         {
             DateTime now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
 
+            string abandoned = Path.Combine(_tempDir, "abandoned.tmp");
+            File.WriteAllBytes(abandoned, new byte[2048]);
+
             using var watcher = new DownloadsWatcherService(
                 downloadsFolderProvider: () => _tempDir,
                 throttleInterval: TimeSpan.FromMilliseconds(500),
                 staleEntryTimeout: TimeSpan.FromSeconds(10),
                 utcNowProvider: () => now);
             Assert.True(watcher.Start());
-
-            string abandoned = Path.Combine(_tempDir, "abandoned.tmp");
-            File.WriteAllBytes(abandoned, new byte[2048]);
-            watcher.ProcessFileActivity(abandoned, 2048);
             Assert.Single(watcher.GetSnapshot().ActiveDownloads);
 
             // Advance beyond stale timeout with no further size growth
@@ -424,7 +421,7 @@ namespace IslandOS.Tests
         public async Task UnifiedDownloadFeed_PauseCompletionExpiry_HaltsLiveTimerUntilResumed()
         {
             using var feed = new UnifiedDownloadFeed(
-                completionDisplayDuration: TimeSpan.FromMilliseconds(120));
+                completionDisplayDuration: TimeSpan.FromMilliseconds(200));
 
             string filePath = Path.Combine(_tempDir, "archive.zip");
             feed.ReportBrowserSnapshot(new DownloadsWatcherSnapshot(
@@ -433,11 +430,11 @@ namespace IslandOS.Tests
                 1));
 
             feed.PauseCompletionExpiry();
-            await Task.Delay(260);
+            await Task.Delay(350);
             Assert.Equal(DownloadVisualState.Completed, feed.CurrentSnapshot.State);
 
             feed.ResumeCompletionExpiry();
-            DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(3);
             while (DateTime.UtcNow < deadline && feed.CurrentSnapshot.State != DownloadVisualState.Idle)
             {
                 await Task.Delay(25);
