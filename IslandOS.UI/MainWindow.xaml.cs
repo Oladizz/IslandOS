@@ -1022,11 +1022,11 @@ namespace IslandOS.UI
                     SetupWifiMonitorAsync());
                 InitializeSystemNotificationListener();
 
-                // Wave 3: optional safety-net trim if still collapsed, idle, and under memory pressure
+                // Wave 3: compact managed heap if still collapsed and idle without paging out hot UI code
                 await Task.Delay(8000);
                 if (!_hardwareMonitorsDisposed && !_isExpanded && !_isRecordingActive && !_isVoiceListeningActive)
                 {
-                    MemoryOptimizer.TryTrimWorkingSetAsSafetyNet(_latestRamPercent, triggerOptimizedGc: true);
+                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, allowWorkingSetEviction: false);
                 }
             }
             catch (Exception ex)
@@ -7748,7 +7748,7 @@ namespace IslandOS.UI
                 ReleaseHiddenClipboardThumbnails();
                 ReleaseHiddenShelfThumbnails();
                 ScheduleMediaArtPrune();
-                MemoryOptimizer.TryTrimWorkingSetAsSafetyNet(_latestRamPercent, triggerOptimizedGc: true);
+                MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, allowWorkingSetEviction: false);
                 _lastCollapsedTick = 0;
             }
         }
@@ -7767,7 +7767,7 @@ namespace IslandOS.UI
             {
                 if (_tinyAsrService.TryUnloadModelsIfIdle())
                 {
-                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: false);
+                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, allowWorkingSetEviction: false);
                     _lastVoiceActiveTick = 0;
                 }
             }
@@ -17151,7 +17151,7 @@ namespace IslandOS.UI
                     }
 
                     case VoiceIntentKind.OptimizeMemory:
-                        MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, minIntervalMs: 0);
+                        MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, minIntervalMs: 0, allowWorkingSetEviction: true);
                         reply = "Memory optimized.";
                         break;
 
