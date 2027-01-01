@@ -136,7 +136,10 @@ namespace IslandOS.UI
         private LinearGradientBrush _obsidianShellRimBrush;
         private PillClipBounds _lastClipBounds;
         private bool _hasAppliedPillClip = false;
-        private bool _isClickThroughActive = false;
+        private InputNonClientPointerSource _nonClientInputSource;
+        private PassthroughRegionRect[] _lastPassthroughRects;
+        private bool _hasAppliedPassthroughState = false;
+        private bool _isPopupInputOverrideActive = false;
 
         /// <summary>
         /// Transparent DirectComposition SystemBackdrop that clears the window backdrop to
@@ -281,7 +284,6 @@ namespace IslandOS.UI
 
         // OS Callback Handles & Subscription State
         private IntPtr _brightnessNotifyHandle = IntPtr.Zero;
-        private bool _mouseRawInputRegistered = false;
         private bool _isCapsLockMonitoringActive = false;
         private bool _capsLockEventSubscribed = false;
         private readonly HardwareMonitorLifecycleController _hardwareMonitorLifecycle = new HardwareMonitorLifecycleController();
@@ -682,11 +684,6 @@ namespace IslandOS.UI
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
-        [DllImport("user32.dll", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
-
         [StructLayout(LayoutKind.Sequential)]
         private struct MARGINS
         {
@@ -794,17 +791,6 @@ namespace IslandOS.UI
             uint cbSizeHeader);
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct RAWMOUSE
-        {
-            public ushort usFlags;
-            public uint ulButtons;
-            public uint ulRawButtons;
-            public int lLastX;
-            public int lLastY;
-            public uint ulExtraInformation;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
         private struct RAWKEYBOARD
         {
             public ushort MakeCode;
@@ -820,8 +806,6 @@ namespace IslandOS.UI
         {
             [FieldOffset(0)]
             public RAWINPUTHEADER header;
-            [FieldOffset(24)]
-            public RAWMOUSE mouse;
             [FieldOffset(24)]
             public RAWKEYBOARD keyboard;
         }
@@ -856,12 +840,9 @@ namespace IslandOS.UI
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
         private const uint RID_INPUT = 0x10000003;
         private const uint RID_HEADER = 0x10000005;
-        private const uint RIM_TYPEMOUSE = 0;
         private const uint RIM_TYPEKEYBOARD = 1;
         private const uint RIDEV_REMOVE = 0x00000001;
         private const uint RIDEV_INPUTSINK = 0x00000100;
-        private const ushort RI_MOUSE_LEFT_BUTTON_DOWN = 0x0001;
-        private const ushort RI_MOUSE_RIGHT_BUTTON_DOWN = 0x0004;
         private const ushort RI_KEY_BREAK = 0x0001;
         private const ushort VK_ESCAPE = 0x1B;
         private const ushort VK_CAPITAL = 0x14;
@@ -878,9 +859,6 @@ namespace IslandOS.UI
         private const int WS_BORDER = 0x00800000;
         private const int WS_DLGFRAME = 0x00400000;
         private const int WS_SYSMENU = 0x00080000;
-        private const int WS_EX_TRANSPARENT = 0x00000020;
-        private const int WS_EX_LAYERED = 0x00080000;
-        private const uint LWA_ALPHA = 0x00000002;
         private const uint WM_MOUSEACTIVATE = 0x0021;
         private const int MA_NOACTIVATE = 3;
 
@@ -1989,14 +1967,6 @@ namespace IslandOS.UI
                     cyBottomHeight = -1
                 };
                 DwmExtendFrameIntoClientArea(_hwnd, ref margins);
-
-                // Enable WS_EX_LAYERED with full alpha (255) so dynamic WS_EX_TRANSPARENT pass-through works cross-process
-                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                if ((exStyle & WS_EX_LAYERED) == 0)
-                {
-                    SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
-                }
-                SetLayeredWindowAttributes(_hwnd, 0, 255, LWA_ALPHA);
             }
             catch { }
         }
@@ -2032,6 +2002,7 @@ namespace IslandOS.UI
                 WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
                 _appWindow = AppWindow.GetFromWindowId(windowId);
                 if (_appWindow == null) return;
+                EnsureNonClientInputSource();
 
                 // Load custom IslandOS App Icon for window & system tray
                 try
@@ -2081,9 +2052,8 @@ namespace IslandOS.UI
                 SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
                 RegisterClipboardFormatListener();
 
-                // Event-driven OS callbacks for display brightness & boundary click-through mouse routing
+                // Event-driven OS callbacks for display brightness
                 _brightnessNotifyHandle = BrightnessController.RegisterBrightnessNotification(_hwnd);
-                RegisterMouseClickThroughRawInput();
 
                 // Hover/click-outside hit-testing timer only runs while expanded (saves CPU when idle)
                 _instance = this;
@@ -2116,43 +2086,12 @@ namespace IslandOS.UI
             catch { }
         }
 
-        private void RegisterMouseClickThroughRawInput()
+        private void EnsureNonClientInputSource()
         {
-            if (_hwnd == IntPtr.Zero || _mouseRawInputRegistered) return;
+            if (_nonClientInputSource != null || _appWindow == null) return;
             try
             {
-                var rid = new RAWINPUTDEVICE[]
-                {
-                    new RAWINPUTDEVICE
-                    {
-                        usUsagePage = 0x01, // HID_USAGE_PAGE_GENERIC
-                        usUsage = 0x02,     // HID_USAGE_GENERIC_MOUSE (boundary click-through routing)
-                        dwFlags = RIDEV_INPUTSINK,
-                        hwndTarget = _hwnd
-                    }
-                };
-                _mouseRawInputRegistered = RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
-            }
-            catch { }
-        }
-
-        private void UnregisterMouseClickThroughRawInput()
-        {
-            if (!_mouseRawInputRegistered) return;
-            _mouseRawInputRegistered = false;
-            try
-            {
-                var rid = new RAWINPUTDEVICE[]
-                {
-                    new RAWINPUTDEVICE
-                    {
-                        usUsagePage = 0x01,
-                        usUsage = 0x02,
-                        dwFlags = RIDEV_REMOVE,
-                        hwndTarget = IntPtr.Zero
-                    }
-                };
-                RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                _nonClientInputSource = InputNonClientPointerSource.GetForWindowId(_appWindow.Id);
             }
             catch { }
         }
@@ -2164,34 +2103,101 @@ namespace IslandOS.UI
             {
                 return true;
             }
-            return _isExpanded && HasOpenPopups();
+            return _isPopupInputOverrideActive || (_isExpanded && HasOpenPopups());
         }
 
-        private void SetCanvasClickThrough(bool enableClickThrough)
+        private void UpdateCompositorPassthroughRegions(
+            bool force = false,
+            bool useTargetBounds = false,
+            bool? hasOpenPopupOverride = null)
         {
-            if (_hwnd == IntPtr.Zero || _isClickThroughActive == enableClickThrough) return;
+            if (_appWindow == null || _hwnd == IntPtr.Zero) return;
+            EnsureNonClientInputSource();
+            if (_nonClientInputSource == null) return;
+
+            if (hasOpenPopupOverride.HasValue)
+            {
+                _isPopupInputOverrideActive = hasOpenPopupOverride.Value;
+            }
+
             try
             {
-                int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                int newExStyle = enableClickThrough
-                    ? (exStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT)
-                    : ((exStyle | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT);
-                if (newExStyle != exStyle)
+                bool hasOpenPopups = _isPopupInputOverrideActive || HasOpenPopups();
+                bool allowPassthrough = !_isDraggingWindow && !hasOpenPopups;
+
+                PassthroughRegionRect[] nextRects;
+                if (!allowPassthrough)
                 {
-                    SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
+                    nextRects = Array.Empty<PassthroughRegionRect>();
                 }
-                _isClickThroughActive = enableClickThrough;
+                else
+                {
+                    double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale > 0 ? _dpiScale : GetDpiScale());
+                    int canvasW = _canvasW > 0 ? _canvasW : (int)Math.Round(CanvasLogicalW * scale);
+                    int canvasH = _canvasH > 0 ? _canvasH : (int)Math.Round(CanvasLogicalH * scale);
+                    double activeWidthDip = useTargetBounds ? _targetWidth : _currentWidth;
+                    double activeHeightDip = useTargetBounds ? _targetHeight : _currentHeight;
+                    double activeRadiusDip = useTargetBounds ? _targetRadius : _currentRadius;
+
+                    PillRegionBounds activePill = IslandLayoutMath.ComputePillRegionBounds(
+                        activeWidthDip,
+                        activeHeightDip,
+                        activeRadiusDip,
+                        scale,
+                        canvasW,
+                        CanvasLogicalW,
+                        CanvasLogicalH,
+                        _shellTopInsetDip);
+
+                    nextRects = IslandLayoutMath.ComputePassthroughRects(
+                        canvasW,
+                        canvasH,
+                        activePill.Left,
+                        activePill.Top,
+                        activePill.Width,
+                        activePill.Height,
+                        allowPassthrough: true);
+                }
+
+                if (!force && _hasAppliedPassthroughState &&
+                    IslandLayoutMath.ArePassthroughRectsEqual(nextRects, _lastPassthroughRects))
+                {
+                    return;
+                }
+
+                if (nextRects.Length == 0)
+                {
+                    _nonClientInputSource.ClearRegionRects(NonClientRegionKind.Passthrough);
+                }
+                else
+                {
+                    var winRects = new Windows.Graphics.RectInt32[nextRects.Length];
+                    for (int i = 0; i < nextRects.Length; i++)
+                    {
+                        PassthroughRegionRect r = nextRects[i];
+                        winRects[i] = new Windows.Graphics.RectInt32(r.X, r.Y, r.Width, r.Height);
+                    }
+                    _nonClientInputSource.SetRegionRects(NonClientRegionKind.Passthrough, winRects);
+                }
+
+                _lastPassthroughRects = nextRects;
+                _hasAppliedPassthroughState = true;
             }
             catch { }
         }
 
-        private void UpdateCanvasClickThroughForCursor()
+        private void WindowPopup_Opened(object sender, object e)
         {
-            if (_hwnd == IntPtr.Zero) return;
-            if (GetCursorPos(out POINT pt))
+            UpdateCompositorPassthroughRegions(hasOpenPopupOverride: true);
+        }
+
+        private void WindowPopup_Closed(object sender, object e)
+        {
+            _isPopupInputOverrideActive = false;
+            UpdateCompositorPassthroughRegions(hasOpenPopupOverride: false);
+            if (HasOpenPopups())
             {
-                bool shouldPassThrough = !IsPointInInteractiveRegion(pt.X, pt.Y);
-                SetCanvasClickThrough(shouldPassThrough);
+                DispatcherQueue?.TryEnqueue(() => UpdateCompositorPassthroughRegions());
             }
         }
 
@@ -2264,20 +2270,12 @@ namespace IslandOS.UI
                         var header = default(RAWINPUTHEADER);
                         uint headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
                         uint headerRead = GetRawInputData(lParam, RID_HEADER, ref header, ref headerSize, headerSize);
-                        if (headerRead != uint.MaxValue)
+                        if (headerRead != uint.MaxValue &&
+                            header.dwType == RIM_TYPEKEYBOARD &&
+                            _expandedEscapeRawInputRegistered &&
+                            _isExpanded)
                         {
-                            if (header.dwType == RIM_TYPEMOUSE)
-                            {
-                                UpdateCanvasClickThroughForCursor();
-                                if (_isExpanded && !_isDraggingFromShelf && !_isDraggingWindow)
-                                {
-                                    HandleExpandedRawMouseInput(lParam);
-                                }
-                            }
-                            else if (header.dwType == RIM_TYPEKEYBOARD && _expandedEscapeRawInputRegistered && _isExpanded)
-                            {
-                                HandleExpandedRawKeyboardInput(lParam);
-                            }
+                            HandleExpandedRawKeyboardInput(lParam);
                         }
                     }
                     catch (Exception ex)
@@ -2624,6 +2622,7 @@ namespace IslandOS.UI
             {
                 _targetHeight = newTargetHeight;
                 ApplyTargetContainerLayout();
+                UpdateCompositorPassthroughRegions(useTargetBounds: true);
                 StartSpringAnimation();
             }
         }
@@ -2845,10 +2844,12 @@ namespace IslandOS.UI
                 _velW = _velH = _velR = 0;
                 ApplyTargetContainerLayout(forceCollapsedSync: true);
                 ApplyPillRegionAndVisuals();
+                UpdateCompositorPassthroughRegions();
             }
             else
             {
                 ApplyTargetContainerLayout(forceCollapsedSync: false);
+                UpdateCompositorPassthroughRegions(useTargetBounds: true);
                 StartSpringAnimation();
             }
         }
@@ -2886,7 +2887,7 @@ namespace IslandOS.UI
                 ApplyTargetContainerLayout();
                 InvalidatePillClipCache();
                 ApplyPillRegionAndVisuals();
-                UpdateCanvasClickThroughForCursor();
+                UpdateCompositorPassthroughRegions(force: true);
                 UpdatePositionCoordsLabel();
             }
             finally
@@ -3061,6 +3062,10 @@ namespace IslandOS.UI
             }
 
             ApplyPillRegionAndVisuals();
+            if (settled)
+            {
+                UpdateCompositorPassthroughRegions();
+            }
         }
 
         /// <summary>
@@ -3731,79 +3736,6 @@ namespace IslandOS.UI
             }
         }
 
-        private void HandleExpandedRawMouseInput(IntPtr lParam)
-        {
-            if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || _hwnd == IntPtr.Zero) return;
-            if (!GetCursorPos(out POINT pt)) return;
-
-            var raw = default(RAWINPUT);
-            uint size = (uint)Marshal.SizeOf<RAWINPUT>();
-            uint headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
-            ushort buttonFlags = 0;
-            if (GetRawInputData(lParam, RID_INPUT, ref raw, ref size, headerSize) != uint.MaxValue)
-            {
-                buttonFlags = (ushort)(raw.mouse.ulButtons & 0xFFFF);
-            }
-
-            // Manage one-shot hover-close for MoreTabsFlyout when cursor moves outside button & flyout
-            if (MoreTabsFlyout != null && MoreTabsFlyout.IsOpen && _moreTabsOpenedByHover)
-            {
-                if (IsCursorOverMoreTabsOrFlyout(pt))
-                {
-                    _moreTabsHoverCloseTimer?.Stop();
-                }
-                else if (_moreTabsHoverCloseTimer != null && !_moreTabsHoverCloseTimer.IsEnabled)
-                {
-                    _moreTabsHoverCloseTimer.Start();
-                }
-            }
-
-            if (HasOpenPopups()) return;
-
-            int margin = IslandLayoutMath.GetScaledHoverMarginPx(_dpiScale);
-            bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
-                            pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
-
-            bool outsideMouseDown = (buttonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN)) != 0;
-            if (!isInside && outsideMouseDown && (Environment.TickCount64 - _lastExpandTick > 280))
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_isExpanded && !_isDraggingFromShelf && !_isDraggingWindow && !HasOpenPopups())
-                    {
-                        CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
-                    }
-                });
-                return;
-            }
-
-            bool isIslandForeground = GetForegroundWindow() == _hwnd;
-            bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
-            bool skipAutoCollapse = _focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(
-                _expandOnClick,
-                isIslandForeground,
-                textFocused);
-
-            if (!skipAutoCollapse)
-            {
-                if (isInside)
-                {
-                    _hoverCollapseDelayTimer?.Stop();
-                }
-                else if (Environment.TickCount64 - _lastExpandTick > 300)
-                {
-                    if (_hoverCollapseDelayTimer != null && !_hoverCollapseDelayTimer.IsEnabled)
-                    {
-                        _hoverCollapseDelayTimer.Start();
-                    }
-                }
-            }
-            else
-            {
-                _hoverCollapseDelayTimer?.Stop();
-            }
-        }
-
         private void HoverCollapseDelayTimer_Tick(object sender, object e)
         {
             _hoverCollapseDelayTimer?.Stop();
@@ -3816,7 +3748,15 @@ namespace IslandOS.UI
             int margin = IslandLayoutMath.GetScaledHoverMarginPx(_dpiScale);
             bool isInside = pt.X >= (_windowX - margin) && pt.X <= (_windowX + _windowW + margin) &&
                             pt.Y >= (_windowY - margin) && pt.Y <= (_windowY + _windowH + margin);
-            if (isInside) return;
+            if (isInside)
+            {
+                // If cursor is in the outer hover grace margin (outside the active pill), re-arm so moving further away still collapses.
+                if (!IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH))
+                {
+                    _hoverCollapseDelayTimer?.Start();
+                }
+                return;
+            }
 
             bool isIslandForeground = GetForegroundWindow() == _hwnd;
             bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
@@ -3834,10 +3774,17 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (GetCursorPos(out POINT pt) && !IsCursorOverMoreTabsOrFlyout(pt))
+            if (GetCursorPos(out POINT pt))
             {
-                _moreTabsOpenedByHover = false;
-                try { MoreTabsFlyout.Hide(); } catch { }
+                if (!IsCursorOverMoreTabsOrFlyout(pt))
+                {
+                    _moreTabsOpenedByHover = false;
+                    try { MoreTabsFlyout.Hide(); } catch { }
+                }
+                else
+                {
+                    _moreTabsHoverCloseTimer?.Start();
+                }
             }
         }
 
@@ -4114,7 +4061,18 @@ namespace IslandOS.UI
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            // Handled via event-driven raw mouse movement & one-shot hover collapse timer
+            if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || HasOpenPopups()) return;
+            if (Environment.TickCount64 - _lastExpandTick <= 300) return;
+
+            bool isIslandForeground = GetForegroundWindow() == _hwnd;
+            bool textFocused = isIslandForeground && IsTextInputFocusedInsideRoot();
+            if (!_focusCoordinator.ShouldSkipCursorOutsideAutoCollapse(_expandOnClick, isIslandForeground, textFocused))
+            {
+                if (_hoverCollapseDelayTimer != null && !_hoverCollapseDelayTimer.IsEnabled)
+                {
+                    _hoverCollapseDelayTimer.Start();
+                }
+            }
         }
 
         private void Island_DragEnter(object sender, DragEventArgs e)
@@ -4140,6 +4098,7 @@ namespace IslandOS.UI
             if (GetCursorPos(out POINT pt))
             {
                 _isDraggingWindow = true;
+                UpdateCompositorPassthroughRegions();
                 _dragStartCursor = pt;
                 _dragStartCanvasX = _canvasX;
                 _dragStartCanvasY = _canvasY;
@@ -4258,12 +4217,21 @@ namespace IslandOS.UI
                 {
                     PlaceCanvasWindow(dpiScaleOverride: currentScale);
                 }
+                else
+                {
+                    UpdateCompositorPassthroughRegions();
+                }
                 SaveSettings();
             }
             else if (sender == CollapsedContent && !_isExpanded)
             {
+                UpdateCompositorPassthroughRegions();
                 _suppressNextCollapsedClick = true;
                 ExpandIsland(ResolveCollapsedTargetTab());
+            }
+            else
+            {
+                UpdateCompositorPassthroughRegions();
             }
         }
 
@@ -7467,7 +7435,7 @@ namespace IslandOS.UI
             }
             catch { }
 
-            UnregisterMouseClickThroughRawInput();
+            _nonClientInputSource = null;
 
             try
             {
@@ -11695,6 +11663,7 @@ namespace IslandOS.UI
 
         private void ShelfCardContextFlyout_Opening(object sender, object e)
         {
+            WindowPopup_Opened(sender, e);
             if (sender is not MenuFlyout flyout)
             {
                 return;
@@ -15351,6 +15320,11 @@ namespace IslandOS.UI
         private void MoreTabsButton_PointerExited(object sender, PointerRoutedEventArgs e)
         {
             CancelPendingMoreTabsHoverOpen();
+            if (MoreTabsFlyout != null && MoreTabsFlyout.IsOpen && _moreTabsOpenedByHover &&
+                _moreTabsHoverCloseTimer != null && !_moreTabsHoverCloseTimer.IsEnabled)
+            {
+                _moreTabsHoverCloseTimer.Start();
+            }
         }
 
         private void MoreTabsButton_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -15382,6 +15356,11 @@ namespace IslandOS.UI
         private void MoreTabsFlyout_Opening(object sender, object e)
         {
             CancelPendingMoreTabsHoverOpen();
+            WindowPopup_Opened(sender, e);
+            if (_moreTabsOpenedByHover && _moreTabsHoverCloseTimer != null && !_moreTabsHoverCloseTimer.IsEnabled)
+            {
+                _moreTabsHoverCloseTimer.Start();
+            }
         }
 
         private void MoreTabsFlyout_Closed(object sender, object e)
@@ -15390,6 +15369,7 @@ namespace IslandOS.UI
             _moreTabsHoverCloseTimer?.Stop();
             _moreTabsOpenedByHover = false;
             _moreTabsFlyoutClosedTick = Environment.TickCount64;
+            WindowPopup_Closed(sender, e);
         }
 
         private void MoreTabMenuItem_Click(object sender, RoutedEventArgs e)

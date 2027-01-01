@@ -14,6 +14,16 @@ namespace IslandOS.UI
         int CornerDiameterPx);
 
     /// <summary>
+    /// Window-relative physical pixel rectangle passed to InputNonClientPointerSource.SetRegionRects
+    /// for NonClientRegionKind.Passthrough.
+    /// </summary>
+    internal readonly record struct PassthroughRegionRect(
+        int X,
+        int Y,
+        int Width,
+        int Height);
+
+    /// <summary>
     /// Visibility flags for persistent collapsed pill status badges rendered inside CollapsedStatusBadgeRail.
     /// </summary>
     internal readonly record struct CollapsedStatusBadgesState(
@@ -814,6 +824,94 @@ namespace IslandOS.UI
             int topInCanvas = Math.Max(0, (int)Math.Round(safeTopInset * scale));
 
             return new PillRegionBounds(leftInCanvas, topInCanvas, pillW, pillH, rPx);
+        }
+
+        /// <summary>
+        /// Computes non-overlapping window-relative physical pixel rectangles covering all canvas space
+        /// outside the active pill rectangle for InputNonClientPointerSource NonClientRegionKind.Passthrough.
+        /// Returns an empty array when passthrough is disabled (dragging or open popups) or when the active
+        /// region covers the entire canvas.
+        /// </summary>
+        public static PassthroughRegionRect[] ComputePassthroughRects(
+            int canvasWidthPx,
+            int canvasHeightPx,
+            int activeLeftPx,
+            int activeTopPx,
+            int activeWidthPx,
+            int activeHeightPx,
+            bool allowPassthrough = true)
+        {
+            if (!allowPassthrough || canvasWidthPx <= 0 || canvasHeightPx <= 0)
+            {
+                return Array.Empty<PassthroughRegionRect>();
+            }
+
+            if (activeWidthPx <= 0 || activeHeightPx <= 0)
+            {
+                return new[] { new PassthroughRegionRect(0, 0, canvasWidthPx, canvasHeightPx) };
+            }
+
+            int left = Math.Clamp(activeLeftPx, 0, canvasWidthPx);
+            int right = Math.Clamp(activeLeftPx + activeWidthPx, left, canvasWidthPx);
+            int top = Math.Clamp(activeTopPx, 0, canvasHeightPx);
+            int bottom = Math.Clamp(activeTopPx + activeHeightPx, top, canvasHeightPx);
+
+            if (right <= left || bottom <= top)
+            {
+                return new[] { new PassthroughRegionRect(0, 0, canvasWidthPx, canvasHeightPx) };
+            }
+
+            var rects = new List<PassthroughRegionRect>(4);
+
+            // Top strip above the active pill
+            if (top > 0)
+            {
+                rects.Add(new PassthroughRegionRect(0, 0, canvasWidthPx, top));
+            }
+
+            // Bottom strip below the active pill
+            if (bottom < canvasHeightPx)
+            {
+                rects.Add(new PassthroughRegionRect(0, bottom, canvasWidthPx, canvasHeightPx - bottom));
+            }
+
+            // Left strip beside the active pill
+            int bandHeight = bottom - top;
+            if (left > 0 && bandHeight > 0)
+            {
+                rects.Add(new PassthroughRegionRect(0, top, left, bandHeight));
+            }
+
+            // Right strip beside the active pill
+            if (right < canvasWidthPx && bandHeight > 0)
+            {
+                rects.Add(new PassthroughRegionRect(right, top, canvasWidthPx - right, bandHeight));
+            }
+
+            return rects.Count == 0 ? Array.Empty<PassthroughRegionRect>() : rects.ToArray();
+        }
+
+        public static bool ArePassthroughRectsEqual(PassthroughRegionRect[] a, PassthroughRegionRect[] b)
+        {
+            if (ReferenceEquals(a, b))
+            {
+                return true;
+            }
+
+            if (a == null || b == null || a.Length != b.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         public static bool ShouldUpdateGdiRegion(

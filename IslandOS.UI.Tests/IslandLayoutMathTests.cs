@@ -330,5 +330,167 @@ namespace IslandOS.UI.Tests
             Assert.False(IslandLayoutMath.IsPointInMoreTabsOrFlyout(
                 originX - 50, originY + 500, originX, originY, btnX, btnY, btnW, btnH, popups, dpiScale));
         }
+
+        private static bool ContainsPointInPassthrough(PassthroughRegionRect[] rects, int x, int y)
+        {
+            for (int i = 0; i < rects.Length; i++)
+            {
+                PassthroughRegionRect r = rects[i];
+                if (x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [Theory]
+        [InlineData(1.0)]
+        [InlineData(1.25)]
+        [InlineData(1.5)]
+        [InlineData(2.0)]
+        public void ComputePassthroughRects_PartitionsCanvasOutsideCollapsedPillExactlyAcrossDpiScales(double dpiScale)
+        {
+            const double canvasLogicalW = 600;
+            const double canvasLogicalH = 520;
+            const double pillW = 142;
+            const double pillH = 42;
+            const double topInset = 8;
+
+            int canvasW = (int)System.Math.Round(canvasLogicalW * dpiScale);
+            int canvasH = (int)System.Math.Round(canvasLogicalH * dpiScale);
+
+            PillRegionBounds pill = IslandLayoutMath.ComputePillRegionBounds(
+                pillW,
+                pillH,
+                IslandLayoutMath.CollapsedPillCornerRadiusDip,
+                dpiScale,
+                canvasW,
+                canvasLogicalW,
+                canvasLogicalH,
+                topInset);
+
+            PassthroughRegionRect[] rects = IslandLayoutMath.ComputePassthroughRects(
+                canvasW,
+                canvasH,
+                pill.Left,
+                pill.Top,
+                pill.Width,
+                pill.Height,
+                allowPassthrough: true);
+
+            // Top inset > 0 and centered pill -> 4 non-overlapping strips (Top, Bottom, Left, Right)
+            Assert.Equal(4, rects.Length);
+
+            long passthroughArea = 0;
+            for (int i = 0; i < rects.Length; i++)
+            {
+                Assert.True(rects[i].Width > 0);
+                Assert.True(rects[i].Height > 0);
+                Assert.InRange(rects[i].X, 0, canvasW);
+                Assert.InRange(rects[i].Y, 0, canvasH);
+                Assert.True(rects[i].X + rects[i].Width <= canvasW);
+                Assert.True(rects[i].Y + rects[i].Height <= canvasH);
+                passthroughArea += (long)rects[i].Width * rects[i].Height;
+
+                // Pairwise disjoint check
+                for (int j = i + 1; j < rects.Length; j++)
+                {
+                    bool overlapsX = rects[i].X < rects[j].X + rects[j].Width && rects[j].X < rects[i].X + rects[i].Width;
+                    bool overlapsY = rects[i].Y < rects[j].Y + rects[j].Height && rects[j].Y < rects[i].Y + rects[i].Height;
+                    Assert.False(overlapsX && overlapsY);
+                }
+            }
+
+            long expectedArea = (long)canvasW * canvasH - (long)pill.Width * pill.Height;
+            Assert.Equal(expectedArea, passthroughArea);
+
+            // Points 1-2px outside each pill edge must be in passthrough
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left - 1, pill.Top + pill.Height / 2));
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left - 2, pill.Top + pill.Height / 2));
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left + pill.Width, pill.Top + pill.Height / 2));
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left + pill.Width + 1, pill.Top + pill.Height / 2));
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left + pill.Width / 2, pill.Top - 1));
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left + pill.Width / 2, pill.Top + pill.Height));
+            Assert.True(ContainsPointInPassthrough(rects, pill.Left + pill.Width / 2, pill.Top + pill.Height + 1));
+
+            // Points inside the pill must NOT be in passthrough
+            Assert.False(ContainsPointInPassthrough(rects, pill.Left, pill.Top));
+            Assert.False(ContainsPointInPassthrough(rects, pill.Left + pill.Width / 2, pill.Top + pill.Height / 2));
+            Assert.False(ContainsPointInPassthrough(rects, pill.Left + pill.Width - 1, pill.Top + pill.Height - 1));
+        }
+
+        [Fact]
+        public void ComputePassthroughRects_TopDockedPillProducesThreeStrips()
+        {
+            PassthroughRegionRect[] rects = IslandLayoutMath.ComputePassthroughRects(
+                canvasWidthPx: 600,
+                canvasHeightPx: 520,
+                activeLeftPx: 229,
+                activeTopPx: 0,
+                activeWidthPx: 142,
+                activeHeightPx: 42,
+                allowPassthrough: true);
+
+            Assert.Equal(3, rects.Length);
+            Assert.Contains(new PassthroughRegionRect(0, 42, 600, 478), rects);
+            Assert.Contains(new PassthroughRegionRect(0, 0, 229, 42), rects);
+            Assert.Contains(new PassthroughRegionRect(371, 0, 229, 42), rects);
+        }
+
+        [Fact]
+        public void ComputePassthroughRects_ReturnsEmptyWhenPassthroughDisabledForDragOrPopup()
+        {
+            PassthroughRegionRect[] rects = IslandLayoutMath.ComputePassthroughRects(
+                canvasWidthPx: 600,
+                canvasHeightPx: 520,
+                activeLeftPx: 229,
+                activeTopPx: 8,
+                activeWidthPx: 142,
+                activeHeightPx: 42,
+                allowPassthrough: false);
+
+            Assert.Empty(rects);
+        }
+
+        [Fact]
+        public void ComputePassthroughRects_ReturnsEmptyWhenActiveCoversFullCanvas()
+        {
+            PassthroughRegionRect[] rects = IslandLayoutMath.ComputePassthroughRects(
+                canvasWidthPx: 600,
+                canvasHeightPx: 520,
+                activeLeftPx: 0,
+                activeTopPx: 0,
+                activeWidthPx: 600,
+                activeHeightPx: 520,
+                allowPassthrough: true);
+
+            Assert.Empty(rects);
+        }
+
+        [Fact]
+        public void ArePassthroughRectsEqual_DetectsIdenticalAndModifiedRectSets()
+        {
+            var a = new[]
+            {
+                new PassthroughRegionRect(0, 0, 600, 8),
+                new PassthroughRegionRect(0, 50, 600, 470)
+            };
+            var b = new[]
+            {
+                new PassthroughRegionRect(0, 0, 600, 8),
+                new PassthroughRegionRect(0, 50, 600, 470)
+            };
+            var c = new[]
+            {
+                new PassthroughRegionRect(0, 0, 600, 8),
+                new PassthroughRegionRect(0, 51, 600, 469)
+            };
+
+            Assert.True(IslandLayoutMath.ArePassthroughRectsEqual(a, b));
+            Assert.False(IslandLayoutMath.ArePassthroughRectsEqual(a, c));
+            Assert.False(IslandLayoutMath.ArePassthroughRectsEqual(a, System.Array.Empty<PassthroughRegionRect>()));
+            Assert.False(IslandLayoutMath.ArePassthroughRectsEqual(a, null));
+        }
     }
 }
