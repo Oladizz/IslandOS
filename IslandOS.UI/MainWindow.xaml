@@ -13,6 +13,7 @@
     <Grid x:Name="RootLayout"
           Background="Transparent"
           PointerEntered="Island_PointerEntered"
+          PointerMoved="Island_PointerMoved"
           PointerExited="Island_PointerExited"
           PreviewKeyDown="RootLayout_PreviewKeyDown"
           AllowDrop="True"
@@ -86,9 +87,6 @@
                       PointerMoved="IslandDrag_PointerMoved"
                       PointerReleased="IslandDrag_PointerReleased"
                       PointerWheelChanged="CollapsedContent_PointerWheelChanged">
-                    <Grid.RenderTransform>
-                        <TranslateTransform x:Name="CollapsedContentTransform" X="0" Y="0"/>
-                    </Grid.RenderTransform>
 
                     <!-- Primary focusable expand button (sibling to CollapsedRamIndicator and OsdHudSlider) -->
                     <Button x:Name="CollapsedExpandButton"
@@ -673,9 +671,6 @@
 
                 <!-- 3. EXPANDED DASHBOARD CONTENT -->
                 <Grid x:Name="ExpandedContent" Margin="14,12,14,14" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Top">
-                    <Grid.RenderTransform>
-                        <TranslateTransform x:Name="ExpandedContentTransform" X="0" Y="0"/>
-                    </Grid.RenderTransform>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
