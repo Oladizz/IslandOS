@@ -583,6 +583,66 @@ namespace IslandOS.UI.Tests
                 isRecordingActive: false,
                 isNotificationShowing: false,
                 isInteractiveCueActive: true));
+
+            Assert.False(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isOsdHudActive: false,
+                isRecordingActive: false,
+                isNotificationShowing: false,
+                isInteractiveCueActive: false,
+                hasOpenPopups: true));
+        }
+
+        [Fact]
+        public void MainWindow_CollapsedPopups_GuardHitTestingHoverExpiryTargetCaptureAndShelfFeedback()
+        {
+            string xamlPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml");
+            string xaml = File.ReadAllText(xamlPath);
+            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
+            string source = File.ReadAllText(csPath);
+
+            // Collapsed RAM context flyout and CollapsedDownloadActionFlyout wire Opening and Closed
+            Assert.Contains("<MenuFlyout Opening=\"WindowPopup_Opened\" Closed=\"WindowPopup_Closed\">", xaml);
+            Assert.Contains("x:Name=\"CollapsedDownloadActionFlyout\"", xaml);
+            Assert.Contains("Opening=\"CollapsedDownloadActionFlyout_Opening\"", xaml);
+            Assert.Contains("Closed=\"CollapsedDownloadActionFlyout_Closed\"", xaml);
+
+            // IsPointInInteractiveRegion does not gate HasOpenPopups() on _isExpanded
+            string hitRegion = ExtractMethodBody(source, "private bool IsPointInInteractiveRegion(");
+            Assert.Contains("return _isPopupInputOverrideActive || HasOpenPopups();", hitRegion);
+            Assert.DoesNotContain("_isExpanded && HasOpenPopups()", hitRegion);
+
+            // WindowPopup_Opened cancels pending hover expand
+            string popupOpened = ExtractMethodBody(source, "private void WindowPopup_Opened(");
+            Assert.Contains("CancelPendingHoverExpand(", popupOpened);
+
+            // Both hover entry points pass popup state to CanExpandOnHover
+            string pointerEntered = ExtractMethodBody(source, "private void Island_PointerEntered(");
+            string dwellTick = ExtractMethodBody(source, "private void HoverExpandDwellTimer_Tick(");
+            Assert.Contains("hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()", pointerEntered);
+            Assert.Contains("hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()", dwellTick);
+
+            // Download flyout Opening/Closed pause/resume expiry and capture frozen target
+            string downloadOpening = ExtractMethodBody(source, "private void CollapsedDownloadActionFlyout_Opening(");
+            string downloadClosed = ExtractMethodBody(source, "private void CollapsedDownloadActionFlyout_Closed(");
+            Assert.Contains("_unifiedDownloadFeed?.PauseCompletionExpiry()", downloadOpening);
+            Assert.Contains("WindowPopup_Opened(sender, e)", downloadOpening);
+            Assert.Contains("_capturedDownloadFlyoutItem =", downloadOpening);
+            Assert.Contains("_unifiedDownloadFeed?.ResumeCompletionExpiry()", downloadClosed);
+            Assert.Contains("WindowPopup_Closed(sender, e)", downloadClosed);
+
+            // Action handlers resolve against frozen target and Add to Shelf confirms both new and already-staged files
+            string openClick = ExtractMethodBody(source, "private void CollapsedDownloadOpenFile_Click(");
+            string shelfClick = ExtractMethodBody(source, "private void CollapsedDownloadAddToShelf_Click(");
+            string revealClick = ExtractMethodBody(source, "private void CollapsedDownloadReveal_Click(");
+            Assert.Contains("ConsumeCapturedDownloadFlyoutItem()", openClick);
+            Assert.Contains("ConsumeCapturedDownloadFlyoutItem()", shelfClick);
+            Assert.Contains("ConsumeCapturedDownloadFlyoutItem()", revealClick);
+            Assert.Contains("\"Added to Shelf\"", shelfClick);
+            Assert.Contains("\"Already on Shelf\"", shelfClick);
+            Assert.Contains("targetTab: \"Shelf\"", shelfClick);
         }
 
         // =====================================================================

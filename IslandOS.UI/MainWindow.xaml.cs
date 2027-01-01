@@ -540,6 +540,9 @@ namespace IslandOS.UI
         private DownloadsWatcherService _downloadsWatcherService;
         private UnifiedDownloadFeed _unifiedDownloadFeed;
         private UnifiedDownloadSnapshot _latestDownloadSnapshot = UnifiedDownloadSnapshot.Idle;
+        private UnifiedDownloadItem _pendingDownloadFlyoutItem;
+        private UnifiedDownloadItem _capturedDownloadFlyoutItem;
+        private long _downloadFlyoutGeneration;
         private bool _watchDownloadsFolder = true;
 
         // Telegram TinyASR Voice Typing, Captions & Siri-like Assistant State
@@ -2739,7 +2742,7 @@ namespace IslandOS.UI
             {
                 return true;
             }
-            return _isPopupInputOverrideActive || (_isExpanded && HasOpenPopups());
+            return _isPopupInputOverrideActive || HasOpenPopups();
         }
 
         private void UpdateCompositorPassthroughRegions(
@@ -2824,6 +2827,7 @@ namespace IslandOS.UI
 
         private void WindowPopup_Opened(object sender, object e)
         {
+            CancelPendingHoverExpand(recalculateSize: !_isExpanded);
             UpdateCompositorPassthroughRegions(hasOpenPopupOverride: true);
         }
 
@@ -5046,7 +5050,8 @@ namespace IslandOS.UI
                     _isOsdHudActive,
                     _isRecordingActive,
                     isNotificationShowing: _isNotificationShowing,
-                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true))
+                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
             {
                 TryGetCursorDipPosition(e, out double xDip, out double yDip);
                 bool swellChanged = _hoverIntentCoordinator.OnPointerEntered(
@@ -5095,7 +5100,8 @@ namespace IslandOS.UI
                     _isOsdHudActive,
                     _isRecordingActive,
                     isNotificationShowing: _isNotificationShowing,
-                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true))
+                    isInteractiveCueActive: _cueCoordinator?.HasActiveInteractiveCue == true,
+                    hasOpenPopups: _isPopupInputOverrideActive || HasOpenPopups()))
             {
                 CancelPendingHoverExpand(recalculateSize: !_isExpanded);
                 return;
@@ -5415,7 +5421,11 @@ namespace IslandOS.UI
                 if (snap.State == DownloadVisualState.Completed && !string.IsNullOrWhiteSpace(item.FinalFilePath))
                 {
                     SyncDownloadActionFlyoutItems(item);
-                    CollapsedDownloadActionFlyout?.ShowAt(CollapsedDownloadIndicator);
+                    if (CollapsedDownloadActionFlyout != null)
+                    {
+                        _pendingDownloadFlyoutItem = item;
+                        CollapsedDownloadActionFlyout.ShowAt(CollapsedDownloadIndicator);
+                    }
                     return;
                 }
 
@@ -5460,9 +5470,40 @@ namespace IslandOS.UI
             }
         }
 
+        private void CollapsedDownloadActionFlyout_Opening(object sender, object e)
+        {
+            _downloadFlyoutGeneration++;
+            _capturedDownloadFlyoutItem = _pendingDownloadFlyoutItem ?? _latestDownloadSnapshot?.PrimaryDownload;
+            _pendingDownloadFlyoutItem = null;
+            SyncDownloadActionFlyoutItems(_capturedDownloadFlyoutItem);
+            _unifiedDownloadFeed?.PauseCompletionExpiry();
+            WindowPopup_Opened(sender, e);
+        }
+
+        private void CollapsedDownloadActionFlyout_Closed(object sender, object e)
+        {
+            long closedGeneration = _downloadFlyoutGeneration;
+            _unifiedDownloadFeed?.ResumeCompletionExpiry();
+            WindowPopup_Closed(sender, e);
+            DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_downloadFlyoutGeneration == closedGeneration)
+                {
+                    _capturedDownloadFlyoutItem = null;
+                }
+            });
+        }
+
+        private UnifiedDownloadItem ConsumeCapturedDownloadFlyoutItem()
+        {
+            UnifiedDownloadItem item = _capturedDownloadFlyoutItem ?? _latestDownloadSnapshot?.PrimaryDownload;
+            _capturedDownloadFlyoutItem = null;
+            return item;
+        }
+
         private void CollapsedDownloadOpenFile_Click(object sender, RoutedEventArgs e)
         {
-            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            var item = ConsumeCapturedDownloadFlyoutItem();
             if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
             {
                 return;
@@ -5474,11 +5515,15 @@ namespace IslandOS.UI
 
         private void CollapsedDownloadAddToShelf_Click(object sender, RoutedEventArgs e)
         {
-            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            var item = ConsumeCapturedDownloadFlyoutItem();
             if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
             {
                 return;
             }
+
+            string displayTitle = string.IsNullOrWhiteSpace(item.Title)
+                ? Path.GetFileName(item.FinalFilePath)
+                : item.Title;
 
             EnsureShelfHydrated();
             var added = _shelfController.AddFiles(new[] { item.FinalFilePath });
@@ -5487,17 +5532,38 @@ namespace IslandOS.UI
                 SaveShelf();
                 UpdateShelfHeaderAndSize();
                 _accessibilityAnnouncer?.AnnounceStatus(
-                    $"Added {item.Title} to Shelf",
+                    $"Added {displayTitle} to Shelf",
                     UnifiedDownloadFeed.DownloadAnnouncementActivityId,
                     actionCompleted: true);
+                _unifiedDownloadFeed?.DismissCompletionCue();
+                ShowNotificationBanner(
+                    "SHELF",
+                    "Added to Shelf",
+                    $"{displayTitle} — click to open Shelf",
+                    "\uE8F1",
+                    targetTab: "Shelf",
+                    isPassive: false);
             }
-
-            _unifiedDownloadFeed?.DismissCompletionCue();
+            else
+            {
+                _accessibilityAnnouncer?.AnnounceStatus(
+                    $"{displayTitle} is already on Shelf",
+                    UnifiedDownloadFeed.DownloadAnnouncementActivityId,
+                    actionCompleted: true);
+                _unifiedDownloadFeed?.DismissCompletionCue();
+                ShowNotificationBanner(
+                    "SHELF",
+                    "Already on Shelf",
+                    $"{displayTitle} — click to open Shelf",
+                    "\uE8F1",
+                    targetTab: "Shelf",
+                    isPassive: false);
+            }
         }
 
         private void CollapsedDownloadReveal_Click(object sender, RoutedEventArgs e)
         {
-            var item = _latestDownloadSnapshot?.PrimaryDownload;
+            var item = ConsumeCapturedDownloadFlyoutItem();
             if (item == null || string.IsNullOrWhiteSpace(item.FinalFilePath) || !File.Exists(item.FinalFilePath))
             {
                 return;
@@ -5513,6 +5579,7 @@ namespace IslandOS.UI
 
         private void CollapsedDownloadDismiss_Click(object sender, RoutedEventArgs e)
         {
+            _capturedDownloadFlyoutItem = null;
             _unifiedDownloadFeed?.DismissCompletionCue();
         }
 

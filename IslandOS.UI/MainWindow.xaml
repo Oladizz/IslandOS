@@ -270,7 +270,7 @@
                                     ToolTipService.ToolTip="High RAM warning — click to open System, right-click to snooze popups"
                                     AutomationProperties.Name="High RAM warning">
                                 <Button.ContextFlyout>
-                                    <MenuFlyout>
+                                    <MenuFlyout Opening="WindowPopup_Opened" Closed="WindowPopup_Closed">
                                         <MenuFlyoutItem x:Name="CollapsedRamSnoozeMenuItem"
                                                         Text="Snooze RAM popups this session"
                                                         Click="ToggleRamAlertSnooze_Click"/>
@@ -395,7 +395,9 @@
                                     ToolTipService.ToolTip="Download in progress"
                                     AutomationProperties.Name="Download in progress">
                                 <Button.ContextFlyout>
-                                    <MenuFlyout x:Name="CollapsedDownloadActionFlyout">
+                                    <MenuFlyout x:Name="CollapsedDownloadActionFlyout"
+                                                Opening="CollapsedDownloadActionFlyout_Opening"
+                                                Closed="CollapsedDownloadActionFlyout_Closed">
                                         <MenuFlyoutItem x:Name="CollapsedDownloadOpenFileMenuItem"
                                                         Text="Open file"
                                                         Click="CollapsedDownloadOpenFile_Click"/>
