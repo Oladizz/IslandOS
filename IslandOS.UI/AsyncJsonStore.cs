@@ -2,6 +2,8 @@ using System;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,6 +12,7 @@ namespace IslandOS.UI
     /// <summary>
     /// Thread-safe asynchronous JSON persistence store with per-file serialization,
     /// coalesced debounced writes, atomic temp-file replacement, and bounded shutdown flushing.
+    /// Uses System.Text.Json source-generated metadata exclusively (no reflection fallback).
     /// </summary>
     public sealed class AsyncJsonStore : IDisposable
     {
@@ -32,14 +35,14 @@ namespace IslandOS.UI
             new ConcurrentDictionary<string, FileWriteState>(StringComparer.OrdinalIgnoreCase);
 
         private readonly TimeSpan _defaultDebounceDelay;
-        private readonly JsonSerializerOptions _serializerOptions;
+        private readonly JsonSerializerContext _serializerContext;
         private long _completedWriteCount;
         private int _disposed;
 
-        public AsyncJsonStore(TimeSpan? defaultDebounceDelay = null, JsonSerializerOptions serializerOptions = null)
+        public AsyncJsonStore(TimeSpan? defaultDebounceDelay = null, JsonSerializerContext serializerContext = null)
         {
             _defaultDebounceDelay = defaultDebounceDelay ?? TimeSpan.FromMilliseconds(250);
-            _serializerOptions = serializerOptions;
+            _serializerContext = serializerContext ?? IslandOSJsonContext.Default;
         }
 
         /// <summary>
@@ -48,15 +51,31 @@ namespace IslandOS.UI
         public long CompletedWriteCount => Interlocked.Read(ref _completedWriteCount);
 
         /// <summary>
-        /// Reads and deserializes a JSON file asynchronously on a background thread.
+        /// Reads and deserializes a JSON file asynchronously on a background thread using source-generated metadata.
         /// Returns default(T) if the file does not exist, exceeds maxBytes, or cannot be parsed.
         /// </summary>
         public Task<T> ReadAsync<T>(
             string filePath,
             CancellationToken cancellationToken = default,
-            JsonSerializerOptions serializerOptions = null,
+            JsonSerializerContext serializerContext = null,
             long? maxBytes = null)
         {
+            JsonTypeInfo<T> typeInfo = IslandOSJsonContext.GetRequiredTypeInfo<T>(serializerContext ?? _serializerContext);
+            return ReadAsync(filePath, typeInfo, cancellationToken, maxBytes);
+        }
+
+        /// <summary>
+        /// Reads and deserializes a JSON file asynchronously on a background thread using explicit source-generated JsonTypeInfo.
+        /// Returns default(T) if the file does not exist, exceeds maxBytes, or cannot be parsed.
+        /// </summary>
+        public Task<T> ReadAsync<T>(
+            string filePath,
+            JsonTypeInfo<T> jsonTypeInfo,
+            CancellationToken cancellationToken = default,
+            long? maxBytes = null)
+        {
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+
             if (string.IsNullOrWhiteSpace(filePath))
             {
                 return Task.FromResult(default(T));
@@ -64,7 +83,6 @@ namespace IslandOS.UI
 
             string fullPath = Path.GetFullPath(filePath);
             var state = GetOrCreateState(fullPath);
-            var effectiveOptions = serializerOptions ?? _serializerOptions;
 
             return Task.Run(async () =>
             {
@@ -89,7 +107,7 @@ namespace IslandOS.UI
                         return default(T);
                     }
 
-                    return await JsonSerializer.DeserializeAsync<T>(fs, effectiveOptions, cancellationToken)
+                    return await JsonSerializer.DeserializeAsync(fs, jsonTypeInfo, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -108,15 +126,32 @@ namespace IslandOS.UI
         }
 
         /// <summary>
-        /// Schedules a coalesced, debounced atomic JSON write for an already-captured immutable snapshot.
-        /// Rapid consecutive calls for the same path cancel earlier timers and persist only the latest snapshot.
+        /// Schedules a coalesced, debounced atomic JSON write for an already-captured immutable snapshot
+        /// using source-generated metadata.
         /// </summary>
         public void ScheduleSave<T>(
             string filePath,
             T snapshot,
             TimeSpan? debounceDelay = null,
-            JsonSerializerOptions serializerOptions = null)
+            JsonSerializerContext serializerContext = null)
         {
+            JsonTypeInfo<T> typeInfo = IslandOSJsonContext.GetRequiredTypeInfo<T>(serializerContext ?? _serializerContext);
+            ScheduleSave(filePath, snapshot, typeInfo, debounceDelay);
+        }
+
+        /// <summary>
+        /// Schedules a coalesced, debounced atomic JSON write for an already-captured immutable snapshot
+        /// using explicit source-generated JsonTypeInfo.
+        /// Rapid consecutive calls for the same path cancel earlier timers and persist only the latest snapshot.
+        /// </summary>
+        public void ScheduleSave<T>(
+            string filePath,
+            T snapshot,
+            JsonTypeInfo<T> jsonTypeInfo,
+            TimeSpan? debounceDelay = null)
+        {
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+
             if (string.IsNullOrWhiteSpace(filePath) || Volatile.Read(ref _disposed) != 0)
             {
                 return;
@@ -125,14 +160,13 @@ namespace IslandOS.UI
             string fullPath = Path.GetFullPath(filePath);
             var state = GetOrCreateState(fullPath);
             TimeSpan delay = debounceDelay ?? _defaultDebounceDelay;
-            var effectiveOptions = serializerOptions ?? _serializerOptions;
 
             CancellationTokenSource newCts;
             CancellationTokenSource oldCts;
             long version;
 
             Func<Stream, CancellationToken, Task> serializer = (stream, ct) =>
-                JsonSerializer.SerializeAsync(stream, snapshot, effectiveOptions, ct);
+                JsonSerializer.SerializeAsync(stream, snapshot, jsonTypeInfo, ct);
 
             lock (state.SyncRoot)
             {

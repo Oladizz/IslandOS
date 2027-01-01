@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
@@ -638,6 +639,18 @@ namespace IslandOS.UI
             };
         }
 
+        [UnconditionalSuppressMessage(
+            "Trimming",
+            "IL2072",
+            Justification = "CoreAudio MMDeviceEnumerator is activated from its Windows COM CLSID with BuiltInComInteropSupport=true; all managed COM interfaces and callback sinks are explicitly preserved via DynamicDependency.")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IMMDeviceEnumerator))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IMMNotificationClient))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IMMDevice))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IPropertyStore))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IAudioEndpointVolumeCallback))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IAudioEndpointVolume))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(EndpointVolumeCallbackSink))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(DeviceNotificationClientSink))]
         private static void EnsureEnumeratorWorker()
         {
             if (_enumerator != null) return;

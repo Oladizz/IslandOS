@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace IslandOS.UI
@@ -478,14 +479,16 @@ namespace IslandOS.UI
         }
     }
 
+    [JsonSourceGenerationOptions(
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(VoiceProfile))]
+    internal partial class VoiceProfileJsonContext : JsonSerializerContext
+    {
+    }
+
     public sealed class VoiceProfileStore
     {
-        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNameCaseInsensitive = true
-        };
-
         private readonly string _path;
 
         public VoiceProfileStore(string path)
@@ -505,7 +508,7 @@ namespace IslandOS.UI
             {
                 if (!File.Exists(_path)) return VoiceProfile.CreateDefault();
                 string json = File.ReadAllText(_path);
-                var loaded = JsonSerializer.Deserialize<VoiceProfile>(json, JsonOptions);
+                var loaded = JsonSerializer.Deserialize(json, VoiceProfileJsonContext.Default.VoiceProfile);
                 if (loaded == null) return VoiceProfile.CreateDefault();
                 loaded.Corrections = new Dictionary<string, string>(
                     loaded.Corrections ?? new Dictionary<string, string>(),
@@ -534,7 +537,7 @@ namespace IslandOS.UI
             {
                 Directory.CreateDirectory(dir);
             }
-            string json = JsonSerializer.Serialize(profile, JsonOptions);
+            string json = JsonSerializer.Serialize(profile, VoiceProfileJsonContext.Default.VoiceProfile);
             File.WriteAllText(_path, json);
         }
     }

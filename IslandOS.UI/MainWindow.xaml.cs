@@ -969,11 +969,11 @@ namespace IslandOS.UI
                     SetupWifiMonitorAsync());
                 InitializeSystemNotificationListener();
 
-                // Wave 3: gently trim cold startup pages if still collapsed & idle
+                // Wave 3: optional safety-net trim if still collapsed, idle, and under memory pressure
                 await Task.Delay(8000);
                 if (!_hardwareMonitorsDisposed && !_isExpanded && !_isRecordingActive && !_isVoiceListeningActive)
                 {
-                    MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true);
+                    MemoryOptimizer.TryTrimWorkingSetAsSafetyNet(_latestRamPercent, triggerOptimizedGc: true);
                 }
             }
             catch (Exception ex)
@@ -5512,7 +5512,7 @@ namespace IslandOS.UI
             PersistedSettings doc = null;
             try
             {
-                doc = await _jsonStore.ReadAsync<PersistedSettings>(_settingsDataPath);
+                doc = await _jsonStore.ReadAsync(_settingsDataPath, IslandOSJsonContext.Default.PersistedSettings);
             }
             catch { }
 
@@ -5659,7 +5659,7 @@ namespace IslandOS.UI
                     PreferredMusicApp = _preferredMusicApp,
                     Hotkeys = _hotkeyManager.GetSettingsSnapshot()
                 };
-                _jsonStore.ScheduleSave(_settingsDataPath, doc);
+                _jsonStore.ScheduleSave(_settingsDataPath, doc, IslandOSJsonContext.Default.PersistedSettings);
             }
             catch { }
         }
@@ -6916,7 +6916,7 @@ namespace IslandOS.UI
                         ReleaseHiddenClipboardThumbnails();
                         ReleaseHiddenShelfThumbnails();
                         ScheduleMediaArtPrune();
-                        MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true);
+                        MemoryOptimizer.TryTrimWorkingSetAsSafetyNet(_latestRamPercent, triggerOptimizedGc: true);
                         _lastCollapsedTick = 0;
                     }
                     if (_tinyAsrService != null &&
@@ -7522,7 +7522,7 @@ namespace IslandOS.UI
             {
                 if (!string.IsNullOrEmpty(_mediaHistoryPath))
                 {
-                    var items = await _jsonStore.ReadAsync<List<MediaHistoryItem>>(_mediaHistoryPath);
+                    var items = await _jsonStore.ReadAsync(_mediaHistoryPath, IslandOSJsonContext.Default.ListMediaHistoryItem);
                     if (items != null)
                     {
                         filtered = items.Where(i => IsDedicatedMusicApp("", i.AppName)).Take(8).ToList();
@@ -7579,7 +7579,7 @@ namespace IslandOS.UI
                         ThumbnailPath = m.ThumbnailPath,
                         PlayedAtUtc = m.PlayedAtUtc
                     }).ToList();
-                    _jsonStore.ScheduleSave(_mediaHistoryPath, snapshot);
+                    _jsonStore.ScheduleSave(_mediaHistoryPath, snapshot, IslandOSJsonContext.Default.ListMediaHistoryItem);
                 }
             }
             catch { }
@@ -8659,7 +8659,7 @@ namespace IslandOS.UI
             List<PersistedTaskItem> items = null;
             try
             {
-                items = await _jsonStore.ReadAsync<List<PersistedTaskItem>>(_tasksDataPath);
+                items = await _jsonStore.ReadAsync(_tasksDataPath, IslandOSJsonContext.Default.ListPersistedTaskItem);
             }
             catch { }
 
@@ -8728,7 +8728,7 @@ namespace IslandOS.UI
                     IsCompleted = t.IsCompleted,
                     Notified = t.Notified
                 }).ToList();
-                _jsonStore.ScheduleSave(_tasksDataPath, list);
+                _jsonStore.ScheduleSave(_tasksDataPath, list, IslandOSJsonContext.Default.ListPersistedTaskItem);
             }
             catch { }
             RefreshTasksEmptyState();
@@ -8885,9 +8885,10 @@ namespace IslandOS.UI
             {
                 validItems = await Task.Run(() =>
                 {
-                    var items = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration<PersistedClipboardItem>(
+                    var items = ClipboardSecurityHelper.LoadEncryptedHistoryWithMigration(
                         _clipboardDataPath,
-                        _legacyClipboardDataPath);
+                        _legacyClipboardDataPath,
+                        IslandOSJsonContext.Default.ListPersistedClipboardItem);
                     return items
                         .Where(i => !i.IsImage || (!string.IsNullOrWhiteSpace(i.ImagePath) && File.Exists(i.ImagePath)))
                         .ToList();
@@ -8963,7 +8964,10 @@ namespace IslandOS.UI
                     ImagePath = c.ImagePath,
                     ImageDimensions = c.ImageDimensions
                 }).ToList();
-                ClipboardSecurityHelper.SaveEncryptedJson(_clipboardDataPath, list);
+                ClipboardSecurityHelper.SaveEncryptedJson(
+                    _clipboardDataPath,
+                    list,
+                    IslandOSJsonContext.Default.ListPersistedClipboardItem);
             }
             catch { }
         }
@@ -9827,7 +9831,7 @@ namespace IslandOS.UI
             List<PersistedCalendarEvent> loaded = null;
             try
             {
-                loaded = await _jsonStore.ReadAsync<List<PersistedCalendarEvent>>(_calendarDataPath);
+                loaded = await _jsonStore.ReadAsync(_calendarDataPath, IslandOSJsonContext.Default.ListPersistedCalendarEvent);
                 if (loaded != null)
                 {
                     foreach (var ev in loaded)
@@ -9887,7 +9891,7 @@ namespace IslandOS.UI
                     TimeText = e.TimeText,
                     MeetingUrl = e.MeetingUrl
                 }).ToList();
-                _jsonStore.ScheduleSave(_calendarDataPath, snapshot);
+                _jsonStore.ScheduleSave(_calendarDataPath, snapshot, IslandOSJsonContext.Default.ListPersistedCalendarEvent);
             }
             catch { }
         }
@@ -10799,7 +10803,7 @@ namespace IslandOS.UI
             List<string> data = null;
             try
             {
-                data = await _jsonStore.ReadAsync<List<string>>(_shelfDataPath);
+                data = await _jsonStore.ReadAsync(_shelfDataPath, IslandOSJsonContext.Default.ListString);
             }
             catch { }
 
@@ -10832,7 +10836,7 @@ namespace IslandOS.UI
             {
                 _shelfModifiedByUser = true;
                 var snapshot = new List<string>(_shelfController.Files);
-                _jsonStore.ScheduleSave(_shelfDataPath, snapshot);
+                _jsonStore.ScheduleSave(_shelfDataPath, snapshot, IslandOSJsonContext.Default.ListString);
             }
             catch { }
         }
@@ -13642,7 +13646,7 @@ namespace IslandOS.UI
             try
             {
                 if (string.IsNullOrWhiteSpace(_wifiSessionDataPath)) return;
-                var persisted = await _jsonStore.ReadAsync<PersistedWifiSessionState>(_wifiSessionDataPath);
+                var persisted = await _jsonStore.ReadAsync(_wifiSessionDataPath, IslandOSJsonContext.Default.PersistedWifiSessionState);
                 if (persisted?.LastSession != null)
                 {
                     _wifiSessionTracker.LoadPersistedState(persisted);
@@ -13661,7 +13665,10 @@ namespace IslandOS.UI
             try
             {
                 if (string.IsNullOrWhiteSpace(_wifiSessionDataPath)) return;
-                _jsonStore.ScheduleSave(_wifiSessionDataPath, _wifiSessionTracker.ExportPersistedState());
+                _jsonStore.ScheduleSave(
+                    _wifiSessionDataPath,
+                    _wifiSessionTracker.ExportPersistedState(),
+                    IslandOSJsonContext.Default.PersistedWifiSessionState);
             }
             catch { }
         }
