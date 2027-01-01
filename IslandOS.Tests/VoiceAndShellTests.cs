@@ -484,6 +484,8 @@ namespace IslandOS.Tests
             public int DictationStartCalls;
             public int DictationStopCalls;
             public int TranscribeCalls;
+            public int ClearCaptionAudioCalls;
+            public int LoadResult;
             public int DictationStartResult;
             public int UnloadResult = 1;
             public bool ThrowOnUnload;
@@ -506,7 +508,7 @@ namespace IslandOS.Tests
             public int LoadModels(string asrPath, string vadPath, uint threads)
             {
                 Interlocked.Increment(ref LoadCalls);
-                return 0;
+                return LoadResult;
             }
 
             public int UnloadModels()
@@ -546,7 +548,50 @@ namespace IslandOS.Tests
                 return OnTranscribe != null ? OnTranscribe(srtPath, lang) : 0;
             }
 
+            public int ClearRecordingCaptionAudio()
+            {
+                Interlocked.Increment(ref ClearCaptionAudioCalls);
+                return 0;
+            }
+
             public string GetLastError() => LastError;
+        }
+
+        [Fact]
+        public async Task TinyAsrService_GenerateRecordingCaptions_ClearsBufferOnBlankPathAndModelSetupFailure()
+        {
+            long clock = 1_000;
+            var bridge = new FakeTinyAsrNativeBridge
+            {
+                LoadResult = -4,
+                LastError = "Simulated model load failure"
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "IslandOS_TinyAsr_ClearBufTest_" + Guid.NewGuid().ToString("N"));
+            using var service = new TinyAsrService(
+                bridge,
+                tickProvider: () => Interlocked.Read(ref clock),
+                areModelsDownloaded: () => true,
+                modelsDirProvider: () => tempDir);
+
+            // Blank path returns early and releases buffered caption PCM.
+            var blankResult = await service.GenerateRecordingCaptionsAsync("   ");
+            Assert.False(blankResult.Ok);
+            Assert.Equal(0, bridge.TranscribeCalls);
+            Assert.Equal(1, bridge.ClearCaptionAudioCalls);
+
+            // Failed EnsureModelsReadyAsync returns early and releases buffered caption PCM.
+            var loadFailResult = await service.GenerateRecordingCaptionsAsync(Path.Combine(tempDir, "clip.mp4"));
+            Assert.False(loadFailResult.Ok);
+            Assert.Equal(0, bridge.TranscribeCalls);
+            Assert.Equal(2, bridge.ClearCaptionAudioCalls);
+
+            // Once models load and native transcribe runs, ClearRecordingCaptionAudio is not redundantly called.
+            bridge.LoadResult = 0;
+            var okResult = await service.GenerateRecordingCaptionsAsync(Path.Combine(tempDir, "clip.mp4"));
+            Assert.True(okResult.Ok);
+            Assert.Equal(1, bridge.TranscribeCalls);
+            Assert.Equal(2, bridge.ClearCaptionAudioCalls);
         }
 
         [Fact]

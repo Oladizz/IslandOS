@@ -1140,6 +1140,7 @@ fn run_mic_audio_loop(shared: &RecorderShared) -> Result<(), String> {
                             if shared.captions_enabled.load(Ordering::Acquire)
                                 && shared.mic_enabled.load(Ordering::Acquire)
                             {
+                                shared.had_caption_audio.store(true, Ordering::Release);
                                 crate::tinyasr_bridge::append_recording_caption_audio_48k(
                                     &processed,
                                 );
@@ -1764,6 +1765,7 @@ pub extern "C" fn islandos_recorder_start(
                             safe_fps,
                             ready_tx,
                         ) {
+                            crate::tinyasr_bridge::clear_recording_caption_audio();
                             set_last_error(err);
                         }
                     });

@@ -36,6 +36,7 @@ namespace IslandOS.UI
         int DictationPoll(byte[] committedBuf, UIntPtr committedMax, byte[] partialBuf, UIntPtr partialMax, out int isActive, out int eouTriggered);
         int DictationStop(byte[] finalBuf, UIntPtr finalMax);
         int TranscribeRecordingToSrt(string srtPath, string lang);
+        int ClearRecordingCaptionAudio();
         string GetLastError();
     }
 
@@ -62,6 +63,9 @@ namespace IslandOS.UI
 
         public int TranscribeRecordingToSrt(string srtPath, string lang) =>
             NativeInterop.islandos_asr_transcribe_recording_to_srt(srtPath, lang);
+
+        public int ClearRecordingCaptionAudio() =>
+            NativeInterop.islandos_asr_clear_recording_caption_audio();
 
         public string GetLastError() => NativeInterop.GetAsrLastError();
     }
@@ -679,13 +683,27 @@ namespace IslandOS.UI
             }
         }
 
+        private void TryClearRecordingCaptionAudio()
+        {
+            try
+            {
+                _native.ClearRecordingCaptionAudio();
+            }
+            catch
+            {
+                // Best-effort native buffer cleanup; never mask caller status or exceptions.
+            }
+        }
+
         public async Task<(bool Ok, string SrtPath, string Message)> GenerateRecordingCaptionsAsync(string mp4Path)
         {
             if (string.IsNullOrWhiteSpace(mp4Path))
             {
+                TryClearRecordingCaptionAudio();
                 return (false, "", "No recording file path.");
             }
 
+            bool nativeTranscribeInvoked = false;
             Interlocked.Increment(ref _activeCaptionJobs);
             try
             {
@@ -695,6 +713,7 @@ namespace IslandOS.UI
                 string srtPath = Path.ChangeExtension(mp4Path, ".srt");
                 return await Task.Run(() =>
                 {
+                    nativeTranscribeInvoked = true;
                     int rc = _native.TranscribeRecordingToSrt(
                         srtPath,
                         TinyAsrModelCatalog.DefaultLanguageCode);
@@ -711,6 +730,10 @@ namespace IslandOS.UI
             }
             finally
             {
+                if (!nativeTranscribeInvoked)
+                {
+                    TryClearRecordingCaptionAudio();
+                }
                 Interlocked.Decrement(ref _activeCaptionJobs);
                 if (_modelsLoaded)
                 {
