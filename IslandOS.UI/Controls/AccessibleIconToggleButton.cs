@@ -12,7 +12,7 @@ namespace IslandOS.UI.Controls
     /// enforces an accessible name and tooltip, supports checked/unchecked/indeterminate glyphs,
     /// hides decorative visuals from the UIA Control view, and renders a built-in non-color active indicator.
     /// </summary>
-    public sealed class AccessibleIconToggleButton : ToggleButton
+    public sealed partial class AccessibleIconToggleButton : ToggleButton
     {
         private readonly FontIcon _icon;
         private readonly Border _activeIndicator;

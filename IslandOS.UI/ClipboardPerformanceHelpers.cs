@@ -119,7 +119,7 @@ namespace IslandOS.UI
         }
     }
 
-    public class BatchObservableCollection<T> : ObservableCollection<T>
+    public partial class BatchObservableCollection<T> : ObservableCollection<T>
     {
         public bool ReplaceAll(IReadOnlyList<T> items)
         {

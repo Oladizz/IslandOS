@@ -10,7 +10,7 @@ namespace IslandOS.UI.Controls
     /// Reusable icon-only WinUI 3 button that enforces an accessible UI Automation name,
     /// synchronizes its tooltip, and hides its inner decorative glyph from the UIA Control view.
     /// </summary>
-    public sealed class AccessibleIconButton : Button
+    public sealed partial class AccessibleIconButton : Button
     {
         private readonly FontIcon _icon;
 
