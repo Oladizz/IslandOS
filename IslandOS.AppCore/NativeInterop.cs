@@ -114,6 +114,10 @@ namespace IslandOS.UI
             [MarshalAs(UnmanagedType.LPUTF8Str)] string srtPathUtf8,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string langUtf8);
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
+        public static extern int islandos_asr_clear_recording_caption_audio();
+
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern int islandos_asr_dictation_start(

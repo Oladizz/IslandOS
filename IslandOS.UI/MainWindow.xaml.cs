@@ -13737,7 +13737,11 @@ namespace IslandOS.UI
                 _isStoppingRecording = false;
             }
 
-            if (_hardwareMonitorsDisposed) return;
+            if (_hardwareMonitorsDisposed)
+            {
+                TryClearRecordingCaptionAudio();
+                return;
+            }
 
             RefreshHotkeySettingsUi();
             var (ok, outputPath, error) = stopResult;
@@ -13752,6 +13756,7 @@ namespace IslandOS.UI
             SyncRecorderToggleVisuals();
             UpdateCollapsedState();
 
+            bool startedCaptionGeneration = false;
             if (unexpectedNativeError != null)
             {
                 string errText = !string.IsNullOrWhiteSpace(unexpectedNativeError)
@@ -13781,6 +13786,7 @@ namespace IslandOS.UI
 
                 if (generateCaptions)
                 {
+                    startedCaptionGeneration = true;
                     _ = GenerateCaptionsForRecordingAsync(outputPath);
                 }
             }
@@ -13793,6 +13799,11 @@ namespace IslandOS.UI
                         ? (!string.IsNullOrWhiteSpace(error) ? $"Recording error: {error}" : "Recording failed to save.")
                         : (string.IsNullOrWhiteSpace(error) ? "Recording stopped." : error);
                 }
+            }
+
+            if (!startedCaptionGeneration)
+            {
+                TryClearRecordingCaptionAudio();
             }
 
             if (pillHadFocus)
@@ -13812,9 +13823,18 @@ namespace IslandOS.UI
             }
         }
 
+        private static void TryClearRecordingCaptionAudio()
+        {
+            try { NativeInterop.islandos_asr_clear_recording_caption_audio(); } catch { }
+        }
+
         private async Task GenerateCaptionsForRecordingAsync(string mp4Path)
         {
-            if (_tinyAsrService == null) return;
+            if (_tinyAsrService == null)
+            {
+                TryClearRecordingCaptionAudio();
+                return;
+            }
             try
             {
                 var (ok, srtPath, msg) = await _tinyAsrService.GenerateRecordingCaptionsAsync(mp4Path);

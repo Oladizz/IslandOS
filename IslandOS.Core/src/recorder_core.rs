@@ -106,6 +106,7 @@ pub struct RecorderShared {
     pub system_audio_enabled: AtomicBool,
     pub noise_cancellation_enabled: AtomicBool,
     pub captions_enabled: AtomicBool,
+    pub had_caption_audio: AtomicBool,
     pub elapsed_ms: AtomicU64,
     pub sys_audio_queue: Mutex<VecDeque<i16>>,
     pub mic_audio_queue: Mutex<VecDeque<f32>>,
@@ -123,6 +124,7 @@ impl RecorderShared {
             system_audio_enabled: AtomicBool::new(system_audio_enabled),
             noise_cancellation_enabled: AtomicBool::new(noise_cancellation_enabled),
             captions_enabled: AtomicBool::new(false),
+            had_caption_audio: AtomicBool::new(false),
             elapsed_ms: AtomicU64::new(0),
             sys_audio_queue: Mutex::new(VecDeque::new()),
             mic_audio_queue: Mutex::new(VecDeque::new()),
@@ -310,6 +312,8 @@ impl RecorderManager {
     }
 
     /// Stops and joins the active recording session (if any).
+    /// Releases buffered caption PCM audio immediately when no caption audio was enabled
+    /// during the session (or when no session was active).
     pub fn stop_session(&self) -> bool {
         let active = {
             let mut guard = lock_or_recover(&self.active);
@@ -321,8 +325,15 @@ impl RecorderManager {
             if let Some(handle) = rec.worker.take() {
                 let _ = handle.join();
             }
+            let keep_caption_audio = rec.shared.had_caption_audio.load(Ordering::Acquire)
+                || (rec.shared.captions_enabled.load(Ordering::Acquire)
+                    && rec.shared.mic_enabled.load(Ordering::Acquire));
+            if !keep_caption_audio {
+                crate::tinyasr_bridge::clear_recording_caption_audio();
+            }
             return true;
         }
+        crate::tinyasr_bridge::clear_recording_caption_audio();
         false
     }
 
@@ -339,6 +350,9 @@ impl RecorderManager {
         let guard = lock_or_recover(&self.active);
         if let Some(ref rec) = *guard {
             rec.shared.mic_enabled.store(enabled, Ordering::Release);
+            if enabled && rec.shared.captions_enabled.load(Ordering::Acquire) {
+                rec.shared.had_caption_audio.store(true, Ordering::Release);
+            }
             return true;
         }
         false
@@ -372,6 +386,9 @@ impl RecorderManager {
             rec.shared
                 .captions_enabled
                 .store(enabled, Ordering::Release);
+            if enabled && rec.shared.mic_enabled.load(Ordering::Acquire) {
+                rec.shared.had_caption_audio.store(true, Ordering::Release);
+            }
             return true;
         }
         false
@@ -587,6 +604,7 @@ mod tests {
         assert_eq!(StartError::AlreadyActive.ffi_code(), -4);
 
         // Toggle controls and stop cleanly.
+        let _caption_guard = lock_or_recover(&crate::tinyasr_bridge::CAPTION_AUDIO_TEST_LOCK);
         assert!(manager.set_paused(true));
         assert!(manager.set_mic(false));
         assert!(manager.set_system_audio(true));
@@ -659,5 +677,83 @@ mod tests {
         assert!(!shared.stop_requested.load(Ordering::Acquire));
         shared.request_stop();
         assert!(shared.stop_requested.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stop_session_clears_caption_audio_when_captions_or_mic_never_jointly_enabled() {
+        let _caption_guard = lock_or_recover(&crate::tinyasr_bridge::CAPTION_AUDIO_TEST_LOCK);
+        let manager = RecorderManager::new();
+
+        let started = manager.start_session(
+            false,
+            true,
+            false,
+            Duration::from_secs(2),
+            |shared, ready_tx| {
+                thread::spawn(move || {
+                    let _ = ready_tx.send(Ok(()));
+                    while !shared.stop_requested.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    shared.is_recording.store(false, Ordering::Release);
+                })
+            },
+        );
+        assert!(started.is_ok());
+
+        // Seed stray PCM and enable captions while mic remains disabled.
+        crate::tinyasr_bridge::clear_recording_caption_audio();
+        crate::tinyasr_bridge::append_recording_caption_audio_48k(&vec![0.2f32; 4800]);
+        assert!(manager.set_captions(true));
+        assert!(crate::tinyasr_bridge::recording_caption_audio_len_and_capacity().0 > 0);
+
+        assert!(manager.stop_session());
+        assert_eq!(
+            crate::tinyasr_bridge::recording_caption_audio_len_and_capacity(),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn stop_session_preserves_caption_audio_when_enabled_and_set_captions_false_does_not_clear() {
+        let _caption_guard = lock_or_recover(&crate::tinyasr_bridge::CAPTION_AUDIO_TEST_LOCK);
+        let manager = RecorderManager::new();
+
+        let started = manager.start_session(
+            true,
+            false,
+            false,
+            Duration::from_secs(2),
+            |shared, ready_tx| {
+                thread::spawn(move || {
+                    let _ = ready_tx.send(Ok(()));
+                    while !shared.stop_requested.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    shared.is_recording.store(false, Ordering::Release);
+                })
+            },
+        );
+        assert!(started.is_ok());
+
+        crate::tinyasr_bridge::clear_recording_caption_audio();
+        assert!(manager.set_captions(true));
+        crate::tinyasr_bridge::append_recording_caption_audio_48k(&vec![0.3f32; 4800]);
+
+        // Toggling captions off mid-recording must not clear buffered PCM.
+        assert!(manager.set_captions(false));
+        assert_eq!(
+            crate::tinyasr_bridge::recording_caption_audio_len_and_capacity().0,
+            1600
+        );
+
+        // Stopping preserves the captured caption audio for post-stop transcription.
+        assert!(manager.stop_session());
+        assert_eq!(
+            crate::tinyasr_bridge::recording_caption_audio_len_and_capacity().0,
+            1600
+        );
+
+        crate::tinyasr_bridge::clear_recording_caption_audio();
     }
 }

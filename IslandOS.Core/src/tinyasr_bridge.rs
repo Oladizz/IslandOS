@@ -22,6 +22,15 @@ lazy_static::lazy_static! {
     static ref LAST_RECORDING_AUDIO_16K: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 }
 
+#[cfg(test)]
+pub(crate) static CAPTION_AUDIO_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn recording_caption_audio_len_and_capacity() -> (usize, usize) {
+    let buf = lock_or_recover(&LAST_RECORDING_AUDIO_16K);
+    (buf.len(), buf.capacity())
+}
+
 fn set_asr_error(msg: impl Into<String>) {
     let mut g = lock_or_recover(&ASR_LAST_ERROR);
     *g = msg.into();
@@ -520,6 +529,14 @@ pub extern "C" fn islandos_asr_get_noise_cancellation() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn islandos_asr_clear_recording_caption_audio() -> i32 {
+    catch_unwind_ffi(-1, Some(set_asr_error_str), || {
+        clear_recording_caption_audio();
+        0
+    })
+}
+
+#[no_mangle]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn islandos_asr_transcribe_recording_to_srt(
     srt_path_utf8: *const c_char,
@@ -527,6 +544,13 @@ pub extern "C" fn islandos_asr_transcribe_recording_to_srt(
 ) -> i32 {
     catch_unwind_ffi(-99, Some(set_asr_error_str), || {
         clear_asr_error();
+        // Unconditionally take ownership of the buffered PCM up front so every early
+        // error return or panic releases the heap allocation rather than pinning RAM.
+        let audio_16k = {
+            let mut buf = lock_or_recover(&LAST_RECORDING_AUDIO_16K);
+            std::mem::take(&mut *buf)
+        };
+
         if srt_path_utf8.is_null() {
             set_asr_error("SRT path is null.");
             return -1;
@@ -556,11 +580,6 @@ pub extern "C" fn islandos_asr_transcribe_recording_to_srt(
                 set_asr_error("TinyASR model is not loaded yet.");
                 return -3;
             }
-        };
-
-        let audio_16k = {
-            let mut buf = lock_or_recover(&LAST_RECORDING_AUDIO_16K);
-            std::mem::take(&mut *buf)
         };
 
         if audio_16k.len() < 1600 {
@@ -877,6 +896,7 @@ mod tests {
 
     #[test]
     fn asr_ffi_handles_null_and_zero_length_pointers() {
+        let _caption_guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
         assert_eq!(islandos_asr_load_models(std::ptr::null(), std::ptr::null(), 1), -1);
         assert_eq!(
             islandos_asr_transcribe_recording_to_srt(std::ptr::null(), std::ptr::null()),
@@ -885,5 +905,62 @@ mod tests {
         assert_eq!(islandos_asr_get_last_error(std::ptr::null_mut(), 64), 0);
         let mut buf = [0u8; 16];
         assert_eq!(islandos_asr_get_last_error(buf.as_mut_ptr(), 0), 0);
+    }
+
+    #[test]
+    fn transcribe_recording_to_srt_drains_caption_audio_on_all_early_errors() {
+        let _caption_guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
+        let sample_chunk = vec![0.25f32; 4800];
+
+        // 1. Null SRT path (-1) must drain and release capacity.
+        clear_recording_caption_audio();
+        append_recording_caption_audio_48k(&sample_chunk);
+        assert!(recording_caption_audio_len_and_capacity().0 > 0);
+        assert_eq!(
+            islandos_asr_transcribe_recording_to_srt(std::ptr::null(), std::ptr::null()),
+            -1
+        );
+        assert_eq!(recording_caption_audio_len_and_capacity(), (0, 0));
+
+        // 2. Invalid UTF-8 SRT path (-2) must drain and release capacity.
+        append_recording_caption_audio_48k(&sample_chunk);
+        assert!(recording_caption_audio_len_and_capacity().0 > 0);
+        let invalid_utf8: [u8; 3] = [0xFF, 0xFE, 0x00];
+        assert_eq!(
+            islandos_asr_transcribe_recording_to_srt(
+                invalid_utf8.as_ptr() as *const c_char,
+                std::ptr::null()
+            ),
+            -2
+        );
+        assert_eq!(recording_caption_audio_len_and_capacity(), (0, 0));
+
+        // 3. Unloaded model (-3) must drain and release capacity.
+        {
+            let mut models = lock_or_recover(&LOADED_MODELS);
+            *models = None;
+        }
+        append_recording_caption_audio_48k(&sample_chunk);
+        assert!(recording_caption_audio_len_and_capacity().0 > 0);
+        let valid_path = std::ffi::CString::new("test_captions.srt").unwrap();
+        let valid_lang = std::ffi::CString::new("en").unwrap();
+        assert_eq!(
+            islandos_asr_transcribe_recording_to_srt(valid_path.as_ptr(), valid_lang.as_ptr()),
+            -3
+        );
+        assert_eq!(recording_caption_audio_len_and_capacity(), (0, 0));
+    }
+
+    #[test]
+    fn clear_recording_caption_audio_ffi_resets_len_and_capacity_to_zero() {
+        let _caption_guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
+        clear_recording_caption_audio();
+        append_recording_caption_audio_48k(&vec![0.1f32; 9600]);
+        let (len_before, cap_before) = recording_caption_audio_len_and_capacity();
+        assert_eq!(len_before, 3200);
+        assert!(cap_before >= 3200);
+
+        assert_eq!(islandos_asr_clear_recording_caption_audio(), 0);
+        assert_eq!(recording_caption_audio_len_and_capacity(), (0, 0));
     }
 }
