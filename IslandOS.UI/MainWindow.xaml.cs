@@ -449,6 +449,8 @@ namespace IslandOS.UI
         private string _lastAnnouncedUpdateStatus;
         private bool _internalAlertsEnabled = true;
         private bool _isDraggingFromShelf = false;
+        private ShelfCardItem _activeShelfContextItem;
+        private bool _shelfActionInProgress = false;
         private string _activeTab = "Media";
         private long _lastExpandTick = 0;
         private long _cursorOutsideStartTick = 0;
@@ -10913,11 +10915,47 @@ namespace IslandOS.UI
                 }
             }
             if (ClearShelfBtn != null) ClearShelfBtn.Visibility = _shelfController.FileCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (ZipAllShelfBtn != null) ZipAllShelfBtn.IsEnabled = !_shelfActionInProgress && _shelfController.CanZipAll;
 
             if (recalculateSize && _isExpanded && _activeTab == "Shelf")
             {
                 RecalculateTargetSize();
             }
+        }
+
+        private void ShowShelfStatusFeedback(string message, bool announce = true)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            if (ShelfStatusText != null)
+            {
+                ShelfStatusText.Text = message;
+            }
+
+            if (announce && !string.Equals(message, _lastAnnouncedShelfStatus, StringComparison.Ordinal))
+            {
+                _lastAnnouncedShelfStatus = message;
+                _accessibilityAnnouncer?.AnnounceStatus(message, "islandos-shelf-status", actionCompleted: true);
+            }
+        }
+
+        private void StageGeneratedShelfFile(string outputPath, string statusMessage)
+        {
+            if (!string.IsNullOrWhiteSpace(outputPath))
+            {
+                EnsureShelfHydrated();
+                var added = _shelfController.AddFiles(new[] { outputPath });
+                if (added.Count > 0)
+                {
+                    SaveShelf();
+                }
+                UpdateShelfHeaderAndSize(recalculateSize: true, announce: false);
+            }
+
+            ShowShelfStatusFeedback(statusMessage);
         }
 
         private void ShelfItemsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
@@ -11251,6 +11289,283 @@ namespace IslandOS.UI
             _shelfThumbnailLoader.ClearCache();
             SaveShelf();
             UpdateShelfHeaderAndSize();
+        }
+
+        private static MenuFlyout FindShelfCardContextFlyout(DependencyObject startElement)
+        {
+            DependencyObject current = startElement;
+            while (current != null)
+            {
+                if (current is FrameworkElement fe && fe.ContextFlyout is MenuFlyout flyout)
+                {
+                    return flyout;
+                }
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return null;
+        }
+
+        private ShelfCardItem ResolveActiveShelfCardItem(object sender)
+        {
+            if ((sender as FrameworkElement)?.DataContext is ShelfCardItem direct && !direct.IsAddTile)
+            {
+                return direct;
+            }
+
+            return _activeShelfContextItem != null && !_activeShelfContextItem.IsAddTile
+                ? _activeShelfContextItem
+                : null;
+        }
+
+        private void ShelfCardOverflow_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not FrameworkElement anchor)
+            {
+                return;
+            }
+
+            if (anchor.DataContext is ShelfCardItem item && !item.IsAddTile)
+            {
+                _activeShelfContextItem = item;
+            }
+
+            MenuFlyout flyout = FindShelfCardContextFlyout(anchor);
+            if (flyout != null)
+            {
+                PlayTactileButtonClick();
+                flyout.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
+                {
+                    Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight
+                });
+            }
+        }
+
+        private void ShelfCardContextFlyout_Opening(object sender, object e)
+        {
+            if (sender is not MenuFlyout flyout)
+            {
+                return;
+            }
+
+            ShelfCardItem item = (flyout.Target as FrameworkElement)?.DataContext as ShelfCardItem
+                ?? _activeShelfContextItem;
+            _activeShelfContextItem = item != null && !item.IsAddTile ? item : null;
+
+            bool showImageActions = _activeShelfContextItem != null && _activeShelfContextItem.IsImageFile;
+            Visibility imageVisibility = showImageActions ? Visibility.Visible : Visibility.Collapsed;
+
+            foreach (MenuFlyoutItemBase menuItem in flyout.Items)
+            {
+                if (menuItem.Tag is string tag && string.Equals(tag, "ImageAction", StringComparison.Ordinal))
+                {
+                    menuItem.Visibility = imageVisibility;
+                }
+            }
+        }
+
+        private void ShelfCardCopyPath_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ShelfCardCopyPath_Click), async () =>
+            {
+                ShelfCardItem item = ResolveActiveShelfCardItem(sender);
+                if (item == null || string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    return;
+                }
+
+                bool exists = await Task.Run(() => File.Exists(item.FilePath));
+                if (!exists)
+                {
+                    ShowShelfStatusFeedback($"File not found: {item.FileName}");
+                    return;
+                }
+
+                _isSettingClipboardInternally = true;
+                try
+                {
+                    PlayTactileButtonClick();
+                    var package = new DataPackage
+                    {
+                        RequestedOperation = DataPackageOperation.Copy
+                    };
+                    package.SetText(item.FilePath);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    try { _clipboardSequenceTracker.MarkSuppressed(GetClipboardSequenceNumber()); } catch { }
+                    ShowShelfStatusFeedback($"Copied path: {item.FileName}");
+                }
+                catch (Exception ex)
+                {
+                    ShowShelfStatusFeedback($"Could not copy path: {ex.Message}");
+                }
+                finally
+                {
+                    _isSettingClipboardInternally = false;
+                }
+            });
+        }
+
+        private void ShelfCardRevealInExplorer_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ShelfCardRevealInExplorer_Click), async () =>
+            {
+                ShelfCardItem item = ResolveActiveShelfCardItem(sender);
+                if (item == null || string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    return;
+                }
+
+                bool exists = await Task.Run(() => File.Exists(item.FilePath));
+                if (!exists)
+                {
+                    ShowShelfStatusFeedback($"File not found: {item.FileName}");
+                    return;
+                }
+
+                PlayTactileButtonClick();
+                string args = ShelfFileActionService.BuildExplorerSelectArguments(item.FilePath);
+                bool started = ProcessLauncher.TryStart(
+                    new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = args,
+                        UseShellExecute = true
+                    },
+                    out Exception error);
+
+                if (started)
+                {
+                    ShowShelfStatusFeedback($"Revealed {item.FileName} in Explorer");
+                }
+                else
+                {
+                    ShowShelfStatusFeedback($"Could not open Explorer: {error?.Message ?? "launch failed"}");
+                }
+            });
+        }
+
+        private void ShelfCardZipFile_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ShelfCardZipFile_Click), async () =>
+            {
+                ShelfCardItem item = ResolveActiveShelfCardItem(sender);
+                if (item == null || string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    return;
+                }
+
+                PlayTactileButtonClick();
+                ShowShelfStatusFeedback($"Zipping {item.FileName}...", announce: false);
+
+                ShelfActionResult result = await ShelfFileActionService.ZipSingleFileAsync(item.FilePath);
+                if (result.Success)
+                {
+                    StageGeneratedShelfFile(result.OutputPath, result.StatusMessage);
+                }
+                else
+                {
+                    ShowShelfStatusFeedback(result.StatusMessage);
+                }
+            });
+        }
+
+        private void ShelfCardResizeImage_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ShelfCardResizeImage_Click), async () =>
+            {
+                ShelfCardItem item = ResolveActiveShelfCardItem(sender);
+                if (item == null || string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    return;
+                }
+
+                string presetTag = (sender as MenuFlyoutItem)?.Tag as string;
+                if (!ShelfFileActionService.TryParseResizeTag(presetTag, out ShelfImageResizePreset preset))
+                {
+                    return;
+                }
+
+                PlayTactileButtonClick();
+                ShowShelfStatusFeedback($"Resizing {item.FileName} ({preset.DisplayLabel})...", announce: false);
+
+                ShelfActionResult result = await ShelfFileActionService.ResizeImageAsync(item.FilePath, preset);
+                if (result.Success)
+                {
+                    StageGeneratedShelfFile(result.OutputPath, result.StatusMessage);
+                }
+                else
+                {
+                    ShowShelfStatusFeedback(result.StatusMessage);
+                }
+            });
+        }
+
+        private void ShelfCardConvertImage_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ShelfCardConvertImage_Click), async () =>
+            {
+                ShelfCardItem item = ResolveActiveShelfCardItem(sender);
+                if (item == null || string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    return;
+                }
+
+                string formatTag = (sender as MenuFlyoutItem)?.Tag as string;
+                if (!ShelfFileActionService.TryParseFormatTag(formatTag, out ShelfImageFormat targetFormat))
+                {
+                    return;
+                }
+
+                PlayTactileButtonClick();
+                string formatName = ShelfFileActionService.GetDisplayNameForFormat(targetFormat);
+                ShowShelfStatusFeedback($"Converting {item.FileName} to {formatName}...", announce: false);
+
+                ShelfActionResult result = await ShelfFileActionService.ConvertImageAsync(item.FilePath, targetFormat);
+                if (result.Success)
+                {
+                    StageGeneratedShelfFile(result.OutputPath, result.StatusMessage);
+                }
+                else
+                {
+                    ShowShelfStatusFeedback(result.StatusMessage);
+                }
+            });
+        }
+
+        private void ZipAllShelf_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ZipAllShelf_Click), async () =>
+            {
+                if (_shelfActionInProgress || !_shelfController.CanZipAll)
+                {
+                    return;
+                }
+
+                _shelfActionInProgress = true;
+                if (ZipAllShelfBtn != null) ZipAllShelfBtn.IsEnabled = false;
+
+                try
+                {
+                    PlayTactileButtonClick();
+                    var stagedPaths = _shelfController.Files.ToList();
+                    ShowShelfStatusFeedback($"Zipping {stagedPaths.Count} files...", announce: false);
+
+                    ShelfActionResult result = await ShelfFileActionService.ZipMultipleFilesAsync(stagedPaths);
+                    if (result.Success)
+                    {
+                        StageGeneratedShelfFile(result.OutputPath, result.StatusMessage);
+                    }
+                    else
+                    {
+                        ShowShelfStatusFeedback(result.StatusMessage);
+                    }
+                }
+                finally
+                {
+                    _shelfActionInProgress = false;
+                    if (ZipAllShelfBtn != null) ZipAllShelfBtn.IsEnabled = _shelfController.CanZipAll;
+                }
+            });
         }
 
         // ====================================================================
@@ -16185,12 +16500,16 @@ namespace IslandOS.UI
     public class ShelfCardItem : INotifyPropertyChanged
     {
         public bool IsAddTile { get; private set; }
+        public bool IsImageFile { get; private set; }
         public string FilePath { get; private set; } = string.Empty;
         public string FileName { get; private set; } = string.Empty;
         public string ExtensionLabel { get; private set; } = "FILE";
         public string ToolTipText { get; private set; } = string.Empty;
         public string OpenAutomationName { get; private set; } = string.Empty;
         public string RemoveAutomationName { get; private set; } = string.Empty;
+        public string MoreActionsAccessibleName => string.IsNullOrWhiteSpace(FileName)
+            ? "More actions for shelf file"
+            : $"More actions for {FileName}";
         public string CopyAccessibleName => string.IsNullOrWhiteSpace(FileName)
             ? "Copy file from shelf"
             : $"Copy {FileName} to clipboard";
@@ -16232,10 +16551,11 @@ namespace IslandOS.UI
             return new ShelfCardItem
             {
                 IsAddTile = false,
+                IsImageFile = ShelfFileActionService.IsSupportedImageFile(path),
                 FilePath = path,
                 FileName = fileName,
                 ExtensionLabel = ext,
-                ToolTipText = $"{fileName}\nDrag out or click Copy to copy • Click or press Enter to open",
+                ToolTipText = $"{fileName}\nClick to open • Drag out to copy • Right-click for more actions",
                 OpenAutomationName = $"Open {fileName}",
                 RemoveAutomationName = $"Remove {fileName} from Shelf"
             };
