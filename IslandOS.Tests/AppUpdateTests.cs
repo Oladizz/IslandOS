@@ -1175,5 +1175,35 @@ namespace IslandOS.Tests
                 TryDeleteDirectory(tempDir);
             }
         }
+
+        [Fact]
+        public void SmokeTestTabSequence_CoversAllElevenTabsWithoutDuplicates()
+        {
+            string[] sequence = AppLaunchPolicy.SmokeTestTabSequence;
+
+            Assert.Equal(11, sequence.Length);
+            Assert.Equal(sequence.Length, sequence.Distinct(StringComparer.Ordinal).Count());
+
+            foreach (string expectedTab in DeferredTabPanelCoordinator.PanelMap.Keys)
+            {
+                Assert.Contains(expectedTab, sequence);
+            }
+
+            Assert.True(AppLaunchPolicy.SmokeTestInitialSettleDelay > TimeSpan.Zero);
+            Assert.True(AppLaunchPolicy.SmokeTestStepDelay > TimeSpan.Zero);
+            Assert.True(AppLaunchPolicy.SmokeTestCollapseSettleDelay > TimeSpan.Zero);
+        }
+
+        [Fact]
+        public void SmokeTestCompletedMarker_IsSafeForCiErrorRegexAndCheckedInBuildWorkflow()
+        {
+            string marker = AppLaunchPolicy.SmokeTestCompletedMarker;
+            Assert.False(string.IsNullOrWhiteSpace(marker));
+            Assert.DoesNotMatch("FATAL ERROR|UnhandledException|Exception|failed", marker);
+
+            string workflowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), ".github", "workflows", "build.yml");
+            string workflowContent = File.ReadAllText(workflowPath);
+            Assert.Contains("Smoke test completed cleanly", workflowContent, StringComparison.Ordinal);
+        }
     }
 }

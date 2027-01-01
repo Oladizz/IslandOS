@@ -84,7 +84,7 @@ namespace IslandOS.UI
         }
     }
 
-    public sealed class CapturableWindowInfo
+    public sealed partial class CapturableWindowInfo
     {
         public IntPtr Hwnd { get; init; }
         public string Title { get; init; } = "";

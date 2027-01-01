@@ -36,6 +36,7 @@ namespace IslandOS.UI
 
         private readonly Func<IntPtr, int, int> _getWindowLong;
         private readonly Func<IntPtr, IntPtr, int, int, int, int, uint, bool> _setWindowPos;
+        private readonly Action<string, Exception> _errorLogger;
 
         public IslandTopMostCoordinator()
             : this(NativeGetWindowLong, NativeSetWindowPos)
@@ -44,10 +45,12 @@ namespace IslandOS.UI
 
         public IslandTopMostCoordinator(
             Func<IntPtr, int, int> getWindowLong,
-            Func<IntPtr, IntPtr, int, int, int, int, uint, bool> setWindowPos)
+            Func<IntPtr, IntPtr, int, int, int, int, uint, bool> setWindowPos,
+            Action<string, Exception> errorLogger = null)
         {
             _getWindowLong = getWindowLong ?? throw new ArgumentNullException(nameof(getWindowLong));
             _setWindowPos = setWindowPos ?? throw new ArgumentNullException(nameof(setWindowPos));
+            _errorLogger = errorLogger;
         }
 
         /// <summary>
@@ -83,8 +86,9 @@ namespace IslandOS.UI
                 int exStyle = _getWindowLong(hwnd, GwlExStyle);
                 return HasLostTopMostStyle(exStyle);
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("IslandTopMostCoordinator.IsTopMostStyleMissing failed", ex, _errorLogger);
                 return false;
             }
         }
@@ -129,8 +133,9 @@ namespace IslandOS.UI
                     0,
                     flags);
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("IslandTopMostCoordinator.EnsureTopMost failed", ex, _errorLogger);
                 return false;
             }
         }

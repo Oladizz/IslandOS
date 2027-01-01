@@ -13,13 +13,16 @@ namespace IslandOS.UI
             LogDirectoryName,
             "launch.log");
 
+        private static volatile App s_currentApp;
         private static volatile MainWindow s_mainWindow;
         private Window m_window;
+        private bool _smokeTestExitInitiated;
 
         public App()
         {
             try
             {
+                s_currentApp = this;
                 UiExceptionGuard.CrashLogger = WriteCrashLog;
                 AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
                 AppDomain.CurrentDomain.ProcessExit += CurrentDomain_ProcessExit;
@@ -52,7 +55,14 @@ namespace IslandOS.UI
 
                 if (AppLaunchPolicy.ShouldScheduleSmokeTestExit(Program.IsSmokeTest))
                 {
-                    ScheduleSmokeTestExit();
+                    if (m_window is MainWindow smokeWindow)
+                    {
+                        _ = RunSmokeTestSequenceAsync(smokeWindow);
+                    }
+                    else
+                    {
+                        FailSmokeTestFast("MainWindow was not created during --smoke-test.", null);
+                    }
                 }
             }
             catch (Exception ex)
@@ -62,23 +72,118 @@ namespace IslandOS.UI
             }
         }
 
-        private void ScheduleSmokeTestExit()
+        private async Task RunSmokeTestSequenceAsync(MainWindow mainWindow)
         {
-            var timer = new DispatcherTimer
+            try
             {
-                Interval = AppLaunchPolicy.SmokeTestExitDelay
-            };
-            timer.Tick += (_, _) =>
-            {
-                timer.Stop();
+                Program.WriteAppLog("Smoke test: waiting for initial layout settle.");
+                await Task.Delay(AppLaunchPolicy.SmokeTestInitialSettleDelay);
                 if (Program.SmokeTestFailed)
                 {
-                    Environment.ExitCode = 1;
+                    CloseAndExitSmokeTest();
+                    return;
                 }
-                try { m_window?.Close(); } catch { }
-                Exit();
-            };
-            timer.Start();
+
+                string[] tabs = AppLaunchPolicy.SmokeTestTabSequence;
+                string initialTab = tabs.Length > 0 ? tabs[0] : "Media";
+
+                Program.WriteAppLog($"Smoke test: expanding island on tab '{initialTab}'.");
+                mainWindow.RunSmokeTestExpand(initialTab);
+                await Task.Delay(AppLaunchPolicy.SmokeTestStepDelay);
+                if (Program.SmokeTestFailed)
+                {
+                    CloseAndExitSmokeTest();
+                    return;
+                }
+
+                for (int i = 1; i < tabs.Length; i++)
+                {
+                    string tab = tabs[i];
+                    Program.WriteAppLog($"Smoke test: switching to tab '{tab}'.");
+                    mainWindow.RunSmokeTestSelectTab(tab);
+                    await Task.Delay(AppLaunchPolicy.SmokeTestStepDelay);
+                    if (Program.SmokeTestFailed)
+                    {
+                        CloseAndExitSmokeTest();
+                        return;
+                    }
+                }
+
+                Program.WriteAppLog("Smoke test: collapsing island.");
+                mainWindow.RunSmokeTestCollapse();
+                await Task.Delay(AppLaunchPolicy.SmokeTestCollapseSettleDelay);
+
+                for (int attempt = 0; attempt < 3 && !mainWindow.IsSmokeTestCollapsedSettled(); attempt++)
+                {
+                    await Task.Delay(AppLaunchPolicy.SmokeTestStepDelay);
+                }
+
+                if (!mainWindow.IsSmokeTestCollapsedSettled())
+                {
+                    FailSmokeTestFast("Smoke test collapse did not settle to CollapsedContent.", null);
+                    return;
+                }
+
+                if (Program.SmokeTestFailed)
+                {
+                    CloseAndExitSmokeTest();
+                    return;
+                }
+
+                Program.WriteAppLog(AppLaunchPolicy.SmokeTestCompletedMarker);
+                CloseAndExitSmokeTest();
+            }
+            catch (Exception ex)
+            {
+                WriteCrashLog("App.RunSmokeTestSequenceAsync failed", ex);
+                FailSmokeTestFast("Smoke test sequence threw an exception.", ex);
+            }
+        }
+
+        private void FailSmokeTestFast(string reason, Exception ex)
+        {
+            Program.MarkSmokeTestFailed(reason, ex);
+            RequestSmokeTestAbort();
+        }
+
+        private void RequestSmokeTestAbort()
+        {
+            MainWindow mainWindow = s_mainWindow;
+            if (mainWindow?.DispatcherQueue != null)
+            {
+                try
+                {
+                    if (mainWindow.DispatcherQueue.HasThreadAccess)
+                    {
+                        CloseAndExitSmokeTest();
+                    }
+                    else
+                    {
+                        mainWindow.DispatcherQueue.TryEnqueue(CloseAndExitSmokeTest);
+                    }
+                    return;
+                }
+                catch { }
+            }
+
+            CloseAndExitSmokeTest();
+        }
+
+        private void CloseAndExitSmokeTest()
+        {
+            if (_smokeTestExitInitiated)
+            {
+                return;
+            }
+            _smokeTestExitInitiated = true;
+
+            if (Program.SmokeTestFailed)
+            {
+                Environment.ExitCode = 1;
+            }
+
+            try { m_window?.Close(); } catch { }
+            try { Exit(); } catch { }
         }
 
         private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
@@ -86,10 +191,8 @@ namespace IslandOS.UI
             WriteCrashLog("App.UnhandledException", e.Exception);
             if (Program.IsSmokeTest)
             {
-                Program.MarkSmokeTestFailed();
                 e.Handled = true;
-                try { m_window?.Close(); } catch { }
-                try { Exit(); } catch { }
+                FailSmokeTestFast("App.UnhandledException", e.Exception);
                 return;
             }
             if (UiExceptionGuard.IsRecoverableUiException(e.Exception))
@@ -115,7 +218,7 @@ namespace IslandOS.UI
             WriteCrashLog("AppDomain.CurrentDomain.UnhandledException", ex);
             if (Program.IsSmokeTest)
             {
-                Program.MarkSmokeTestFailed();
+                Program.MarkSmokeTestFailed("AppDomain.CurrentDomain.UnhandledException", ex);
             }
             RunBestEffortCrashCleanup();
         }
@@ -150,6 +253,12 @@ namespace IslandOS.UI
             catch
             {
                 // Intentionally swallow logging failures so the app does not die while reporting a crash.
+            }
+
+            if (Program.IsSmokeTest)
+            {
+                Program.MarkSmokeTestFailed(stage, ex);
+                s_currentApp?.RequestSmokeTestAbort();
             }
         }
     }

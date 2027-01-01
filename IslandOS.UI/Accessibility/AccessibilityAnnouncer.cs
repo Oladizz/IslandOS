@@ -11,7 +11,7 @@ namespace IslandOS.UI.Accessibility
     /// FrameworkElement anchor (RootLayout). Dispatches polite status updates, assertive
     /// alerts, and debounced coalesced HUD values without moving keyboard focus.
     /// </summary>
-    public sealed class AccessibilityAnnouncer : IDisposable
+    public sealed partial class AccessibilityAnnouncer : IDisposable
     {
         private readonly FrameworkElement _anchorElement;
         private readonly DispatcherQueue _dispatcherQueue;

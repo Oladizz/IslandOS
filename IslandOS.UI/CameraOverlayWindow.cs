@@ -28,7 +28,7 @@ namespace IslandOS.UI
     /// Because it is NOT marked WDA_EXCLUDEFROMCAPTURE, toggling it ON automatically includes
     /// the webcam bubble in screen recordings, and toggling it OFF removes it cleanly.
     /// </summary>
-    public sealed class CameraOverlayWindow : IRecorderCameraOverlay
+    public sealed partial class CameraOverlayWindow : IRecorderCameraOverlay
     {
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

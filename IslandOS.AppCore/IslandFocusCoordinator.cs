@@ -45,6 +45,7 @@ namespace IslandOS.UI
         private readonly Func<uint> _getCurrentThreadId;
         private readonly Func<uint, uint, bool, bool> _attachThreadInput;
         private readonly Func<IntPtr, bool> _bringWindowToTop;
+        private readonly Action<string, Exception> _errorLogger;
 
         public IslandActivationSource ActivationSource { get; private set; } = IslandActivationSource.None;
         public IntPtr PreviousForegroundHwnd { get; private set; } = IntPtr.Zero;
@@ -91,7 +92,8 @@ namespace IslandOS.UI
             Func<IntPtr, bool> setForegroundWindow,
             Func<IntPtr, int, int> getWindowLong,
             Func<IntPtr, int, int, int> setWindowLong,
-            Func<IntPtr, bool> applyFrameChange = null)
+            Func<IntPtr, bool> applyFrameChange = null,
+            Action<string, Exception> errorLogger = null)
             : this(
                 getForegroundWindow,
                 isWindow,
@@ -102,7 +104,8 @@ namespace IslandOS.UI
                 null,
                 null,
                 null,
-                null)
+                null,
+                errorLogger)
         {
         }
 
@@ -116,7 +119,8 @@ namespace IslandOS.UI
             Func<IntPtr, uint> getWindowThreadId,
             Func<uint> getCurrentThreadId,
             Func<uint, uint, bool, bool> attachThreadInput,
-            Func<IntPtr, bool> bringWindowToTop)
+            Func<IntPtr, bool> bringWindowToTop,
+            Action<string, Exception> errorLogger = null)
         {
             _getForegroundWindow = getForegroundWindow ?? throw new ArgumentNullException(nameof(getForegroundWindow));
             _isWindow = isWindow ?? throw new ArgumentNullException(nameof(isWindow));
@@ -128,6 +132,7 @@ namespace IslandOS.UI
             _getCurrentThreadId = getCurrentThreadId;
             _attachThreadInput = attachThreadInput;
             _bringWindowToTop = bringWindowToTop;
+            _errorLogger = errorLogger;
         }
 
         /// <summary>
@@ -143,9 +148,9 @@ namespace IslandOS.UI
                     PreviousForegroundHwnd = fg;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore interop errors when querying foreground window
+                UiExceptionGuard.LogException("IslandFocusCoordinator.CapturePreviousForegroundWindow failed", ex, _errorLogger);
             }
         }
 
@@ -292,8 +297,9 @@ namespace IslandOS.UI
             {
                 return _getForegroundWindow() == islandHwnd;
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("IslandFocusCoordinator.IsIslandForeground failed", ex, _errorLogger);
                 return false;
             }
         }
@@ -406,12 +412,14 @@ namespace IslandOS.UI
                 {
                     if (attached)
                     {
-                        try { _attachThreadInput(fgThread, currentThread, false); } catch { }
+                        try { _attachThreadInput(fgThread, currentThread, false); }
+                        catch (Exception ex) { UiExceptionGuard.LogException("IslandFocusCoordinator.TryActivateIslandWindow detach failed", ex, _errorLogger); }
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                UiExceptionGuard.LogException("IslandFocusCoordinator.TryActivateIslandWindow failed", ex, _errorLogger);
                 return false;
             }
         }
@@ -446,9 +454,9 @@ namespace IslandOS.UI
                     return _getForegroundWindow() == target;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore interop errors when restoring foreground window
+                UiExceptionGuard.LogException("IslandFocusCoordinator.TryRestorePreviousForegroundWindow failed", ex, _errorLogger);
             }
 
             return false;
@@ -474,9 +482,9 @@ namespace IslandOS.UI
                     _applyFrameChange(islandHwnd);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore interop errors when updating extended window styles
+                UiExceptionGuard.LogException("IslandFocusCoordinator.SetNoActivateStyle failed", ex, _errorLogger);
             }
         }
 
