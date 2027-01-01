@@ -182,6 +182,7 @@ namespace IslandOS.UI
         private readonly object _dictationLock = new object();
         private readonly byte[] _committedBuf = new byte[8192];
         private readonly byte[] _partialBuf = new byte[4096];
+        private volatile bool _modelsDownloaded;
         private volatile bool _modelsLoaded;
         private volatile bool _noiseCancellationEnabled = true;
         private volatile bool _isDownloading;
@@ -204,8 +205,25 @@ namespace IslandOS.UI
         public event Action<TinyAsrStatusSnapshot> StatusChanged;
 
         public TinyAsrService()
-            : this(DefaultTinyAsrNativeBridge.Instance, null, null, null, null)
+            : this(DefaultTinyAsrNativeBridge.Instance, null, null, null, null, DefaultDisposeStopTimeoutMs, deferModelCheck: false)
         {
+        }
+
+        /// <summary>
+        /// Creates a <see cref="TinyAsrService"/> without running synchronous <c>File.Exists</c> /
+        /// <c>FileInfo</c> disk checks on the calling (UI) thread. Call <see cref="RefreshModelsDownloadedAsync"/>
+        /// to probe model files asynchronously in the background.
+        /// </summary>
+        public static TinyAsrService CreateDeferred()
+        {
+            return new TinyAsrService(
+                DefaultTinyAsrNativeBridge.Instance,
+                tickProvider: null,
+                areModelsDownloaded: null,
+                modelsDirProvider: null,
+                downloadFileAsync: null,
+                disposeStopTimeoutMs: DefaultDisposeStopTimeoutMs,
+                deferModelCheck: true);
         }
 
         internal TinyAsrService(
@@ -214,7 +232,8 @@ namespace IslandOS.UI
             Func<bool> areModelsDownloaded = null,
             Func<string> modelsDirProvider = null,
             Func<string, string, string, int, int, CancellationToken, Task> downloadFileAsync = null,
-            int disposeStopTimeoutMs = DefaultDisposeStopTimeoutMs)
+            int disposeStopTimeoutMs = DefaultDisposeStopTimeoutMs,
+            bool deferModelCheck = false)
         {
             _native = nativeBridge ?? DefaultTinyAsrNativeBridge.Instance;
             _tickProvider = tickProvider ?? (() => Environment.TickCount64);
@@ -223,10 +242,19 @@ namespace IslandOS.UI
             _downloadFileAsync = downloadFileAsync ?? DownloadVerifyAndGunzipAsync;
             _disposeStopTimeoutMs = Math.Max(1, disposeStopTimeoutMs);
 
-            bool downloaded = _areModelsDownloaded();
-            _statusMessage = downloaded
-                ? "Offline · Ready"
-                : "34 MB offline voice model";
+            if (deferModelCheck)
+            {
+                _modelsDownloaded = false;
+                _statusMessage = "34 MB offline voice model";
+            }
+            else
+            {
+                bool downloaded = _areModelsDownloaded();
+                _modelsDownloaded = downloaded;
+                _statusMessage = downloaded
+                    ? "Offline · Ready"
+                    : "34 MB offline voice model";
+            }
         }
 
         private static HttpClient CreateHttpClient(bool useProxy)
@@ -267,6 +295,7 @@ namespace IslandOS.UI
             }
         }
 
+        public bool ModelsDownloadedCached => _modelsDownloaded;
         public bool IsLoaded => _modelsLoaded;
         public bool IsListening => _isListening;
         public bool IsStopping => _isStopping;
@@ -324,7 +353,7 @@ namespace IslandOS.UI
                     {
                         _modelsLoaded = false;
                         Interlocked.Exchange(ref _lastActivityTick, 0);
-                        _statusMessage = _areModelsDownloaded()
+                        _statusMessage = _modelsDownloaded
                             ? "Offline · Ready"
                             : "34 MB offline voice model";
                         unloaded = true;
@@ -342,9 +371,51 @@ namespace IslandOS.UI
             return false;
         }
 
+        /// <summary>
+        /// Checks whether the TinyASR model files exist on disk on a background thread,
+        /// updates the cached status, and publishes a snapshot if the status changed.
+        /// </summary>
+        public Task<bool> RefreshModelsDownloadedAsync(CancellationToken ct = default)
+        {
+            return Task.Run(() =>
+            {
+                if (IsDisposed || ct.IsCancellationRequested)
+                {
+                    return _modelsDownloaded;
+                }
+
+                bool downloaded = false;
+                try
+                {
+                    downloaded = _areModelsDownloaded();
+                }
+                catch
+                {
+                    downloaded = false;
+                }
+
+                bool previous = _modelsDownloaded;
+                _modelsDownloaded = downloaded;
+
+                if (!_isDownloading && !_isListening && !_modelsLoaded)
+                {
+                    _statusMessage = downloaded
+                        ? "Offline · Ready"
+                        : "34 MB offline voice model";
+                }
+
+                if (previous != downloaded)
+                {
+                    Publish();
+                }
+
+                return downloaded;
+            }, ct);
+        }
+
         public TinyAsrStatusSnapshot GetSnapshot() => new TinyAsrStatusSnapshot
         {
-            ModelsDownloaded = _areModelsDownloaded(),
+            ModelsDownloaded = _modelsDownloaded,
             ModelsLoaded = _modelsLoaded,
             IsDownloading = _isDownloading,
             DownloadPercent = _downloadPct,
@@ -372,7 +443,13 @@ namespace IslandOS.UI
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, ct);
                 CancellationToken effectiveToken = linkedCts.Token;
 
-                if (!_areModelsDownloaded())
+                bool downloaded = _modelsDownloaded;
+                if (!downloaded)
+                {
+                    downloaded = await RefreshModelsDownloadedAsync(effectiveToken).ConfigureAwait(false);
+                }
+
+                if (!downloaded)
                 {
                     var dl = await DownloadModelsAsync(effectiveToken).ConfigureAwait(false);
                     if (!dl.Ok) return dl;
@@ -503,6 +580,7 @@ namespace IslandOS.UI
                     return (false, "Voice service is disposed.");
                 }
 
+                _modelsDownloaded = true;
                 _modelsLoaded = true;
                 TouchActivity();
                 _downloadPct = 100;
