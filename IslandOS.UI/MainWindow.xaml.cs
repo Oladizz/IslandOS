@@ -137,7 +137,6 @@ namespace IslandOS.UI
         private CompositionSurfaceBrush _shellShadowMaskBrush;
         private BezelNotchPathBuilder _bezelNotchPathBuilder;
         private LinearGradientBrush _obsidianShellFillBrush;
-        private LinearGradientBrush _obsidianShellRimBrush;
         private PillClipBounds _lastClipBounds;
         private bool _hasAppliedPillClip = false;
         private InputNonClientPointerSource _nonClientInputSource;
@@ -1081,7 +1080,7 @@ namespace IslandOS.UI
                 _hoverTabSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(TabHoverSwitchCoordinator.DefaultDwellDelayMs) };
                 _hoverTabSwitchTimer.Tick += HoverTabSwitchTimer_Tick;
 
-                _moreTabsHoverOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _moreTabsHoverOpenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(TabHoverSwitchCoordinator.DefaultDwellDelayMs) };
                 _moreTabsHoverOpenTimer.Tick += MoreTabsHoverOpenTimer_Tick;
 
                 _ephemeralCueTimer = new DispatcherCueTimer();
@@ -2371,9 +2370,9 @@ namespace IslandOS.UI
             return 1.0;
         }
 
-        private void EnsureCleanWindowStyle()
+        private bool EnsureCleanWindowStyle()
         {
-            if (_hwnd == IntPtr.Zero) return;
+            if (_hwnd == IntPtr.Zero) return false;
             try
             {
                 // Remove WS_THICKFRAME / WS_CAPTION so Windows 11 DWM never forces an 8px rectangular border around the pill
@@ -2382,9 +2381,11 @@ namespace IslandOS.UI
                 if (style != cleanStyle)
                 {
                     SetWindowLong(_hwnd, GWL_STYLE, cleanStyle);
+                    return true;
                 }
             }
             catch { }
+            return false;
         }
 
         private void StripDwmOuterFrame()
@@ -2392,7 +2393,7 @@ namespace IslandOS.UI
             if (_hwnd == IntPtr.Zero) return;
             try
             {
-                EnsureCleanWindowStyle();
+                bool styleChanged = EnsureCleanWindowStyle();
 
                 // Disable Windows 11 DWM 8px corner rounding so GPU CompositionGeometricClip owns all corner rendering
                 int cornerPref = DWMWCP_DONOTROUND;
@@ -2411,6 +2412,12 @@ namespace IslandOS.UI
                     cyBottomHeight = -1
                 };
                 DwmExtendFrameIntoClientArea(_hwnd, ref margins);
+
+                if (styleChanged)
+                {
+                    // Flush GWL_STYLE changes immediately so Windows discards any cached non-client border frame
+                    EnsureAlwaysOnTop(frameChanged: true);
+                }
             }
             catch { }
         }
@@ -2427,18 +2434,25 @@ namespace IslandOS.UI
                 }
 
                 int exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
-                int newExStyle = _focusCoordinator.ApplyNoActivateFlag(exStyle);
-                if (newExStyle != exStyle)
+                int newExStyle = IslandTopMostCoordinator.ApplyOverlayExStyle(exStyle, showInSwitchers);
+                newExStyle = _focusCoordinator.ApplyNoActivateFlag(newExStyle);
+                bool exStyleChanged = newExStyle != exStyle;
+                if (exStyleChanged)
                 {
                     SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
                 }
 
-                EnsureAlwaysOnTop();
+                EnsureAlwaysOnTop(frameChanged: exStyleChanged);
             }
             catch { }
         }
 
         private void EnsureAlwaysOnTop()
+        {
+            EnsureAlwaysOnTop(frameChanged: false);
+        }
+
+        private void EnsureAlwaysOnTop(bool frameChanged)
         {
             if (_hwnd == IntPtr.Zero || _isHidden || _hardwareMonitorsDisposed) return;
             try
@@ -2448,7 +2462,7 @@ namespace IslandOS.UI
                     presenter.IsAlwaysOnTop = true;
                 }
 
-                _topMostCoordinator.EnsureTopMost(_hwnd, _isHidden, _hardwareMonitorsDisposed, HasOpenPopups());
+                _topMostCoordinator.EnsureTopMost(_hwnd, _isHidden, _hardwareMonitorsDisposed, HasOpenPopups(), frameChanged);
             }
             catch { }
         }
@@ -16796,22 +16810,6 @@ namespace IslandOS.UI
             brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x0A, 0x0B, 0x0E), Offset = 0.45 });
             brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x05, 0x06, 0x08), Offset = 1.0 });
             _obsidianShellFillBrush = brush;
-            return brush;
-        }
-
-        private LinearGradientBrush GetObsidianShellRimBrush()
-        {
-            if (_obsidianShellRimBrush != null) return _obsidianShellRimBrush;
-
-            var brush = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0),
-                EndPoint = new Windows.Foundation.Point(0, 1)
-            };
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF), Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF), Offset = 0.35 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF), Offset = 1.0 });
-            _obsidianShellRimBrush = brush;
             return brush;
         }
 
