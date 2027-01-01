@@ -238,5 +238,54 @@ namespace IslandOS.UI.Tests
 
             Assert.Equal("Pomodoro", target);
         }
+
+        [Fact]
+        public void ReturnsClipboard_WhenClipboardChipIsActiveOverMediaAndTimer()
+        {
+            string target = CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: false,
+                notificationTargetTab: null,
+                isVoiceListeningActive: false,
+                isOsdHudActive: false,
+                isDeviceAlertActive: false,
+                deviceAlertTargetTab: "System",
+                isBatteryAlertActive: false,
+                isMediaActive: true,
+                isTimerRunning: true,
+                isClipboardChipActive: true);
+
+            Assert.Equal("Clipboard", target);
+        }
+
+        [Theory]
+        [InlineData(true, "Tasks", false, false, false, null, false, "Tasks")]
+        [InlineData(false, null, true, false, false, null, false, "Voice")]
+        [InlineData(false, null, false, true, false, null, false, "System")]
+        [InlineData(false, null, false, false, true, "Bluetooth", false, "Bluetooth")]
+        [InlineData(false, null, false, false, false, null, true, "System")]
+        public void HigherPriorityOverlays_PreemptClipboardChipRouting(
+            bool isNotificationShowing,
+            string notificationTargetTab,
+            bool isVoiceListeningActive,
+            bool isOsdHudActive,
+            bool isDeviceAlertActive,
+            string deviceAlertTargetTab,
+            bool isBatteryAlertActive,
+            string expectedTab)
+        {
+            string target = CollapsedContextRouter.ResolveTargetTab(
+                isNotificationShowing: isNotificationShowing,
+                notificationTargetTab: notificationTargetTab,
+                isVoiceListeningActive: isVoiceListeningActive,
+                isOsdHudActive: isOsdHudActive,
+                isDeviceAlertActive: isDeviceAlertActive,
+                deviceAlertTargetTab: deviceAlertTargetTab,
+                isBatteryAlertActive: isBatteryAlertActive,
+                isMediaActive: true,
+                isTimerRunning: true,
+                isClipboardChipActive: true);
+
+            Assert.Equal(expectedTab, target);
+        }
     }
 }

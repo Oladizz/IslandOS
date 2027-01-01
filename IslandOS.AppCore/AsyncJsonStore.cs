@@ -152,6 +152,63 @@ namespace IslandOS.UI
         {
             ArgumentNullException.ThrowIfNull(jsonTypeInfo);
 
+            ScheduleSaveCustom(
+                filePath,
+                (stream, ct) => JsonSerializer.SerializeAsync(stream, snapshot, jsonTypeInfo, ct),
+                debounceDelay);
+        }
+
+        /// <summary>
+        /// Schedules a coalesced, debounced atomic encrypted JSON write for an already-captured immutable snapshot
+        /// using source-generated metadata. Serialization and encryption run off the calling thread.
+        /// </summary>
+        public void ScheduleSaveEncrypted<T>(
+            string filePath,
+            T snapshot,
+            Func<byte[], byte[]> protectFunc = null,
+            TimeSpan? debounceDelay = null,
+            JsonSerializerContext serializerContext = null)
+        {
+            JsonTypeInfo<T> typeInfo = IslandOSJsonContext.GetRequiredTypeInfo<T>(serializerContext ?? _serializerContext);
+            ScheduleSaveEncrypted(filePath, snapshot, typeInfo, protectFunc, debounceDelay);
+        }
+
+        /// <summary>
+        /// Schedules a coalesced, debounced atomic encrypted JSON write for an already-captured immutable snapshot
+        /// using explicit source-generated JsonTypeInfo. Serialization and encryption run off the calling thread.
+        /// </summary>
+        public void ScheduleSaveEncrypted<T>(
+            string filePath,
+            T snapshot,
+            JsonTypeInfo<T> jsonTypeInfo,
+            Func<byte[], byte[]> protectFunc = null,
+            TimeSpan? debounceDelay = null)
+        {
+            ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+
+            Func<byte[], byte[]> protect = protectFunc ?? ClipboardSecurityHelper.ProtectDpapi;
+            ScheduleSaveCustom(
+                filePath,
+                async (stream, ct) =>
+                {
+                    byte[] plainBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, jsonTypeInfo);
+                    byte[] protectedBytes = protect(plainBytes);
+                    await stream.WriteAsync(protectedBytes, ct).ConfigureAwait(false);
+                },
+                debounceDelay);
+        }
+
+        /// <summary>
+        /// Schedules a coalesced, debounced atomic write using a custom asynchronous stream writer delegate.
+        /// Rapid consecutive calls for the same path cancel earlier timers and persist only the latest writer.
+        /// </summary>
+        public void ScheduleSaveCustom(
+            string filePath,
+            Func<Stream, CancellationToken, Task> writer,
+            TimeSpan? debounceDelay = null)
+        {
+            ArgumentNullException.ThrowIfNull(writer);
+
             if (string.IsNullOrWhiteSpace(filePath) || Volatile.Read(ref _disposed) != 0)
             {
                 return;
@@ -165,12 +222,9 @@ namespace IslandOS.UI
             CancellationTokenSource oldCts;
             long version;
 
-            Func<Stream, CancellationToken, Task> serializer = (stream, ct) =>
-                JsonSerializer.SerializeAsync(stream, snapshot, jsonTypeInfo, ct);
-
             lock (state.SyncRoot)
             {
-                state.PendingSerializer = serializer;
+                state.PendingSerializer = writer;
                 state.Version++;
                 version = state.Version;
 
