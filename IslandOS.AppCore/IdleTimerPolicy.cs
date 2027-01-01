@@ -47,13 +47,9 @@ namespace IslandOS.UI
             bool isBatteryAlertActive,
             bool isMediaActive)
         {
-            return !isHidden
-                && !isExpanded
-                && !isNotificationShowing
-                && !isOsdHudActive
-                && !isDeviceAlertActive
-                && !isBatteryAlertActive
-                && !isMediaActive;
+            // Perpetual idle carousel rotation is retired: the collapsed pill remains static on TimeSlide
+            // and reveals live RAM/battery metrics only on explicit hover, scroll, or keyboard peek.
+            return false;
         }
 
         public static bool ShouldRunIdleRamSampling(
@@ -61,11 +57,44 @@ namespace IslandOS.UI
             bool isExpanded,
             string activeTab,
             bool showIdleMetrics,
-            bool ramAlertEnabled)
+            bool ramAlertEnabled,
+            bool isPeekActive = false)
         {
             if (isHidden) return false;
             if (IsSystemPanelVisible(isHidden, isExpanded, activeTab)) return false;
-            return showIdleMetrics || ramAlertEnabled;
+            return ramAlertEnabled || (showIdleMetrics && isPeekActive);
+        }
+
+        public static bool CanPeekIdleMetrics(
+            bool expandOnClick,
+            bool showIdleMetrics,
+            bool isHidden,
+            bool isExpanded,
+            bool isDraggingWindow,
+            bool isNotificationShowing,
+            bool isOsdHudActive,
+            bool isDeviceAlertActive,
+            bool isBatteryAlertActive,
+            bool isMediaActive,
+            bool isRecordingActive = false,
+            bool isVoiceListeningActive = false,
+            bool isClipboardChipActive = false,
+            bool isTopLineActive = false)
+        {
+            return expandOnClick
+                && showIdleMetrics
+                && !isHidden
+                && !isExpanded
+                && !isDraggingWindow
+                && !isNotificationShowing
+                && !isOsdHudActive
+                && !isDeviceAlertActive
+                && !isBatteryAlertActive
+                && !isMediaActive
+                && !isRecordingActive
+                && !isVoiceListeningActive
+                && !isClipboardChipActive
+                && !isTopLineActive;
         }
 
         public static bool ShouldRunMinuteClockTimer(bool isHidden)

@@ -98,14 +98,14 @@
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center">
                         <Grid VerticalAlignment="Center">
-                            <!-- Default Idle State: rotating carousel (Time -> Oladizz -> Metrics -> Battery) -->
+                            <!-- Default Idle State: static Time clock with on-demand hover/scroll/keyboard peek (Oladizz / Metrics / Battery) -->
                             <StackPanel x:Name="CollapsedDefaultState"
                                         Orientation="Horizontal"
                                         Spacing="7"
                                         HorizontalAlignment="Center"
                                         VerticalAlignment="Center">
                                 <Grid x:Name="IdleCarousel" Width="96" Height="26" VerticalAlignment="Center" IsHitTestVisible="False">
-                                    <!-- Slide 1: Time -->
+                                    <!-- Slide 1: Static Time Clock -->
                                     <StackPanel x:Name="TimeSlide" Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
                                         <FontIcon Glyph="&#xE823;" FontSize="12" Foreground="#10B981" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
@@ -119,7 +119,7 @@
                                                    VerticalAlignment="Center"/>
                                     </StackPanel>
 
-                                    <!-- Slide 2: Brand -->
+                                    <!-- Peek Slide: Brand -->
                                     <TextBlock x:Name="BrandSlide"
                                                Text="Oladizz"
                                                Visibility="Collapsed"
@@ -140,14 +140,14 @@
                                         </TextBlock.Foreground>
                                     </TextBlock>
 
-                                    <!-- Slide 3: Live RAM / CPU Metric -->
+                                    <!-- Peek Slide 1: Live RAM Metric -->
                                     <StackPanel x:Name="MetricsSlide" Orientation="Horizontal" Spacing="5" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
                                         <FontIcon x:Name="MetricsSlideIcon" Glyph="&#xE9D9;" FontSize="13" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="MetricsSlideText" Text="RAM 0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
                                     </StackPanel>
 
-                                    <!-- Slide 4: Battery % -->
+                                    <!-- Peek Slide 2: Battery % -->
                                     <StackPanel x:Name="BatterySlide" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
                                         <FontIcon x:Name="BatterySlideIcon" Glyph="&#xE83F;" FontSize="15" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
@@ -2630,7 +2630,7 @@
                                                                  IsOn="True"
                                                                  Toggled="SystemHudsToggle_Toggled"/>
 
-                                    <!-- Live Metrics in Idle Carousel -->
+                                    <!-- Live Metrics in Idle Peek -->
                                     <controls:SettingsToggleCard x:Name="IdleMetricsToggle"
                                                                  Title="Idle Metrics"
                                                                  IsOn="True"
