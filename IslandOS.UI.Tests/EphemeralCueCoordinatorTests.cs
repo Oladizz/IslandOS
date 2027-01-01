@@ -1,0 +1,640 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using IslandOS.UI;
+using Xunit;
+
+namespace IslandOS.UI.Tests
+{
+    public class EphemeralCueCoordinatorTests
+    {
+        private sealed class FakeCueTimer : IEphemeralCueTimer
+        {
+            public event EventHandler Tick;
+            public bool IsRunning { get; private set; }
+            public TimeSpan LastInterval { get; private set; }
+            public int StartCount { get; private set; }
+            public int StopCount { get; private set; }
+
+            public void Start(TimeSpan interval)
+            {
+                IsRunning = true;
+                LastInterval = interval;
+                StartCount++;
+            }
+
+            public void Stop()
+            {
+                IsRunning = false;
+                StopCount++;
+            }
+
+            public void FireTick()
+            {
+                IsRunning = false;
+                Tick?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        private static string FindRepoFile(params string[] relativeSegments)
+        {
+            string dir = AppContext.BaseDirectory;
+            while (!string.IsNullOrEmpty(dir))
+            {
+                string candidate = Path.Combine(new[] { dir }.Concat(relativeSegments).ToArray());
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+
+                dir = Path.GetDirectoryName(dir);
+            }
+
+            throw new FileNotFoundException("Could not locate " + Path.Combine(relativeSegments));
+        }
+
+        private static string ExtractMethodBody(string source, string methodSignature)
+        {
+            int start = source.IndexOf(methodSignature, StringComparison.Ordinal);
+            Assert.True(start >= 0, $"Could not find method signature: {methodSignature}");
+
+            int braceStart = source.IndexOf('{', start);
+            Assert.True(braceStart >= 0, $"Could not find opening brace for: {methodSignature}");
+
+            int depth = 0;
+            for (int i = braceStart; i < source.Length; i++)
+            {
+                if (source[i] == '{') depth++;
+                else if (source[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return source.Substring(braceStart, i - braceStart + 1);
+                    }
+                }
+            }
+
+            throw new InvalidOperationException($"Unclosed method body for: {methodSignature}");
+        }
+
+        // =====================================================================
+        // Priority ordering & queuing (zero dropped alerts)
+        // =====================================================================
+
+        [Fact]
+        public void Submit_BackToBackAlerts_ShowsHigherPriorityFirstAndQueuesLowerPriority()
+        {
+            long nowMs = 1000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            var shownSequence = new List<EphemeralCueKind?>();
+            coordinator.ActiveCueChanged += (_, e) => shownSequence.Add(e.CurrentCue?.Kind);
+
+            // Notification (priority 40) arrives first
+            var notifResult = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner,
+                EphemeralCuePriority.NotificationBanner,
+                "notif:mail:1",
+                4200,
+                Payload: "Mail"));
+            Assert.Equal(EphemeralCueSubmissionResult.Presented, notifResult);
+            Assert.Equal(EphemeralCueKind.NotificationBanner, coordinator.ActiveCueKind);
+
+            // Battery status (priority 20) arrives while notification is active -> queued
+            var battResult = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.BatteryAlert,
+                EphemeralCuePriority.BatteryAlert,
+                "battery",
+                4000,
+                Payload: "Charging 80%"));
+            Assert.Equal(EphemeralCueSubmissionResult.Queued, battResult);
+            Assert.Equal(1, coordinator.PendingCount);
+            Assert.Equal(EphemeralCueKind.NotificationBanner, coordinator.ActiveCueKind);
+
+            // Device alert (priority 30) arrives -> queued ahead of battery (priority 20)
+            var devResult = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.DeviceAlert,
+                EphemeralCuePriority.DeviceAlert,
+                "device:BT",
+                3600,
+                Payload: "AirPods"));
+            Assert.Equal(EphemeralCueSubmissionResult.Queued, devResult);
+            Assert.Equal(2, coordinator.PendingCount);
+
+            // Notification finishes -> DeviceAlert plays next
+            nowMs += 4200;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.DeviceAlert, coordinator.ActiveCueKind);
+            Assert.Equal(1, coordinator.PendingCount);
+
+            // DeviceAlert finishes -> BatteryAlert plays next
+            nowMs += 3600;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.BatteryAlert, coordinator.ActiveCueKind);
+            Assert.Equal(0, coordinator.PendingCount);
+
+            // BatteryAlert finishes -> returns to idle (null)
+            nowMs += 4000;
+            timer.FireTick();
+            Assert.Null(coordinator.ActiveCueKind);
+
+            Assert.Equal(
+                new EphemeralCueKind?[]
+                {
+                    EphemeralCueKind.NotificationBanner,
+                    EphemeralCueKind.DeviceAlert,
+                    EphemeralCueKind.BatteryAlert,
+                    null
+                },
+                shownSequence);
+        }
+
+        [Fact]
+        public void Submit_HigherPriorityAlertPreemptsAndRequeuesActiveAlertWithRemainingDuration()
+        {
+            long nowMs = 5000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            // BatteryAlert (priority 20, 4000ms) starts at t=5000
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.BatteryAlert,
+                EphemeralCuePriority.BatteryAlert,
+                "battery",
+                4000,
+                Payload: "Charging"));
+            Assert.Equal(EphemeralCueKind.BatteryAlert, coordinator.ActiveCueKind);
+
+            // 1000ms later, NotificationBanner (priority 40) preempts BatteryAlert
+            nowMs += 1000;
+            var notifRes = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner,
+                EphemeralCuePriority.NotificationBanner,
+                "notif:slack:msg",
+                4200,
+                Payload: "Slack"));
+
+            Assert.Equal(EphemeralCueSubmissionResult.Presented, notifRes);
+            Assert.Equal(EphemeralCueKind.NotificationBanner, coordinator.ActiveCueKind);
+            Assert.Equal(1, coordinator.PendingCount);
+
+            // After NotificationBanner finishes, BatteryAlert resumes for its remaining 3000ms
+            nowMs += 4200;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.BatteryAlert, coordinator.ActiveCueKind);
+            Assert.Equal(TimeSpan.FromMilliseconds(3000), timer.LastInterval);
+        }
+
+        // =====================================================================
+        // Same-key coalescing
+        // =====================================================================
+
+        [Fact]
+        public void Submit_RepeatedOsdVolumeUpdates_CoalesceInPlaceAndResetSingleTimer()
+        {
+            long nowMs = 1000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            int coalescedEvents = 0;
+            coordinator.ActiveCueChanged += (_, e) =>
+            {
+                if (e.WasCoalescedInPlace) coalescedEvents++;
+            };
+
+            var r1 = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud, "osd:Volume", 2100, Payload: 40, IsPassive: false, RequeueOnPreempt: false));
+            nowMs += 200;
+            var r2 = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud, "osd:Volume", 2100, Payload: 45, IsPassive: false, RequeueOnPreempt: false));
+            nowMs += 200;
+            var r3 = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud, "osd:Volume", 2100, Payload: 50, IsPassive: false, RequeueOnPreempt: false));
+
+            Assert.Equal(EphemeralCueSubmissionResult.Presented, r1);
+            Assert.Equal(EphemeralCueSubmissionResult.CoalescedActive, r2);
+            Assert.Equal(EphemeralCueSubmissionResult.CoalescedActive, r3);
+            Assert.Equal(0, coordinator.PendingCount);
+            Assert.Equal(50, coordinator.ActiveCue.Payload);
+            Assert.Equal(2, coalescedEvents);
+            Assert.Equal(3, timer.StartCount);
+            Assert.Equal(TimeSpan.FromMilliseconds(2100), timer.LastInterval);
+        }
+
+        [Fact]
+        public void Submit_RepeatedQueuedCue_CoalescesInQueueWithoutDuplication()
+        {
+            long nowMs = 1000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner, EphemeralCuePriority.NotificationBanner, "notif:1", 4200, Payload: "First"));
+
+            var q1 = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, "clipboard", 1500, Payload: "Text", MaxQueueAgeMs: 10000));
+            nowMs += 500;
+            var q2 = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, "clipboard", 1500, Payload: "Image", MaxQueueAgeMs: 10000));
+
+            Assert.Equal(EphemeralCueSubmissionResult.Queued, q1);
+            Assert.Equal(EphemeralCueSubmissionResult.CoalescedQueued, q2);
+            Assert.Equal(1, coordinator.PendingCount);
+
+            nowMs += 4200;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.ClipboardChip, coordinator.ActiveCueKind);
+            Assert.Equal("Image", coordinator.ActiveCue.Payload);
+        }
+
+        // =====================================================================
+        // Bounded queue & stale expiration
+        // =====================================================================
+
+        [Fact]
+        public void Submit_StaleQueuedEntries_ExpireAndAreNeverReplayed()
+        {
+            long nowMs = 1000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner, EphemeralCuePriority.NotificationBanner, "notif:active", 4200, Payload: "Active"));
+
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, "clipboard", 1500, Payload: "StaleCopy", MaxQueueAgeMs: 3000));
+            Assert.Equal(1, coordinator.PendingCount);
+
+            // Advance 10 seconds (well past 3000ms MaxQueueAgeMs)
+            nowMs += 10_000;
+            timer.FireTick();
+
+            Assert.Null(coordinator.ActiveCueKind);
+            Assert.Equal(0, coordinator.PendingCount);
+        }
+
+        [Fact]
+        public void Submit_BoundedQueueCapacity_RetainsHighestPriorityEntries()
+        {
+            long nowMs = 1000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications,
+                maxQueueSize: 2);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.OsdHud, EphemeralCuePriority.OsdHud, "osd:Volume", 2100, IsPassive: false, RequeueOnPreempt: false));
+
+            Assert.Equal(EphemeralCueSubmissionResult.Queued, coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, "clip:1", 1500)));
+            Assert.Equal(EphemeralCueSubmissionResult.Queued, coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.BatteryAlert, EphemeralCuePriority.BatteryAlert, "batt:1", 4000)));
+            Assert.Equal(2, coordinator.PendingCount);
+
+            // Higher-priority DeviceAlert evicts lowest-priority ClipboardChip
+            Assert.Equal(EphemeralCueSubmissionResult.Queued, coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.DeviceAlert, EphemeralCuePriority.DeviceAlert, "dev:1", 3600)));
+            Assert.Equal(2, coordinator.PendingCount);
+
+            // Another low-priority ClipboardChip is dropped when queue is full of higher-priority entries
+            Assert.Equal(EphemeralCueSubmissionResult.DroppedQueueFull, coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.ClipboardChip, EphemeralCuePriority.ClipboardChip, "clip:2", 1500)));
+
+            // Drain queue: should be DeviceAlert then BatteryAlert
+            nowMs += 2100;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.DeviceAlert, coordinator.ActiveCueKind);
+
+            nowMs += 3600;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.BatteryAlert, coordinator.ActiveCueKind);
+        }
+
+        // =====================================================================
+        // Hover-pause & focus-pause timing
+        // =====================================================================
+
+        [Fact]
+        public void SetPointerHovered_PausesActiveCueAndResumesRemainingDurationOnExit()
+        {
+            long nowMs = 10_000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.DeviceAlert, EphemeralCuePriority.DeviceAlert, "device:USB", 3600, Payload: "USB Drive"));
+            Assert.True(timer.IsRunning);
+            Assert.Equal(TimeSpan.FromMilliseconds(3600), timer.LastInterval);
+
+            // User hovers after 1200ms -> 2400ms remaining, timer stops
+            nowMs += 1200;
+            coordinator.SetPointerHovered(true);
+            Assert.True(coordinator.IsTimerPaused);
+            Assert.False(timer.IsRunning);
+            Assert.Equal(2400, coordinator.RemainingDurationMs);
+
+            // Stale tick while hovered must NOT dismiss cue
+            nowMs += 5000;
+            timer.FireTick();
+            Assert.Equal(EphemeralCueKind.DeviceAlert, coordinator.ActiveCueKind);
+
+            // User exits hover -> timer resumes for remaining 2400ms
+            coordinator.SetPointerHovered(false);
+            Assert.False(coordinator.IsTimerPaused);
+            Assert.True(timer.IsRunning);
+            Assert.Equal(TimeSpan.FromMilliseconds(2400), timer.LastInterval);
+
+            nowMs += 2400;
+            timer.FireTick();
+            Assert.Null(coordinator.ActiveCueKind);
+        }
+
+        [Fact]
+        public void SetFocusPaused_KeepsNotificationPausedUntilBothHoverAndFocusClear()
+        {
+            long nowMs = 20_000;
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => nowMs,
+                notificationStateProvider: () => UserNotificationState.AcceptsNotifications);
+
+            coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner, EphemeralCuePriority.NotificationBanner, "notif:1", 4200));
+
+            nowMs += 4000; // only 200ms left -> clamped to MinResumeDurationMs (500ms)
+            coordinator.SetPointerHovered(true);
+            coordinator.SetFocusPaused(true);
+            Assert.Equal(EphemeralCueCoordinator.MinResumeDurationMs, coordinator.RemainingDurationMs);
+
+            // Exiting hover while still focused keeps timer paused
+            coordinator.SetPointerHovered(false);
+            Assert.True(coordinator.IsTimerPaused);
+            Assert.False(timer.IsRunning);
+
+            // Clearing focus resumes timer with clamped 500ms floor
+            coordinator.SetFocusPaused(false);
+            Assert.False(coordinator.IsTimerPaused);
+            Assert.True(timer.IsRunning);
+            Assert.Equal(TimeSpan.FromMilliseconds(EphemeralCueCoordinator.MinResumeDurationMs), timer.LastInterval);
+        }
+
+        // =====================================================================
+        // SHQueryUserNotificationState suppression rules
+        // =====================================================================
+
+        [Theory]
+        [InlineData(UserNotificationState.Busy, true)]
+        [InlineData(UserNotificationState.RunningD3DFullScreen, true)]
+        [InlineData(UserNotificationState.PresentationMode, true)]
+        [InlineData(UserNotificationState.QuietTime, true)]
+        [InlineData(UserNotificationState.NotPresent, true)]
+        [InlineData(UserNotificationState.AcceptsNotifications, false)]
+        [InlineData(UserNotificationState.App, false)]
+        public void SuppressionRules_SuppressesPassiveNonCriticalCuesDuringFullscreenOrQuietTime(
+            UserNotificationState state,
+            bool expectedSuppressed)
+        {
+            Assert.Equal(expectedSuppressed, EphemeralCueCoordinator.IsPassiveCueSuppressed(state));
+
+            var timer = new FakeCueTimer();
+            var coordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => 1000,
+                notificationStateProvider: () => state);
+
+            var passiveResult = coordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.NotificationBanner,
+                EphemeralCuePriority.NotificationBanner,
+                "notif:passive",
+                4200,
+                IsPassive: true,
+                IsCritical: false));
+
+            if (expectedSuppressed)
+            {
+                Assert.Equal(EphemeralCueSubmissionResult.SuppressedByUserState, passiveResult);
+                Assert.Null(coordinator.ActiveCueKind);
+            }
+            else
+            {
+                Assert.Equal(EphemeralCueSubmissionResult.Presented, passiveResult);
+                Assert.Equal(EphemeralCueKind.NotificationBanner, coordinator.ActiveCueKind);
+            }
+        }
+
+        [Fact]
+        public void SuppressionRules_AllowsCriticalAndUserInitiatedCuesAndFailsOpenOnProviderError()
+        {
+            var timer = new FakeCueTimer();
+            var fullscreenCoordinator = new EphemeralCueCoordinator(
+                timer,
+                clockMs: () => 1000,
+                notificationStateProvider: () => UserNotificationState.RunningD3DFullScreen);
+
+            // Critical low battery bypasses fullscreen suppression
+            var criticalResult = fullscreenCoordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.BatteryAlert,
+                EphemeralCuePriority.CriticalBattery,
+                "battery",
+                4000,
+                IsPassive: true,
+                IsCritical: true));
+            Assert.Equal(EphemeralCueSubmissionResult.Presented, criticalResult);
+
+            // User-initiated OSD HUD (IsPassive = false) bypasses fullscreen suppression
+            fullscreenCoordinator.ClearAll();
+            var osdResult = fullscreenCoordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.OsdHud,
+                EphemeralCuePriority.OsdHud,
+                "osd:Volume",
+                2100,
+                IsPassive: false,
+                IsCritical: false));
+            Assert.Equal(EphemeralCueSubmissionResult.Presented, osdResult);
+
+            // Failing Win32 provider defaults safely to allow presentation
+            var failingProviderCoordinator = new EphemeralCueCoordinator(
+                new FakeCueTimer(),
+                clockMs: () => 1000,
+                notificationStateProvider: () => throw new InvalidOperationException("Simulated Shell failure"));
+            var failOpenResult = failingProviderCoordinator.Submit(new EphemeralCueRequest(
+                EphemeralCueKind.DeviceAlert,
+                EphemeralCuePriority.DeviceAlert,
+                "device:WiFi",
+                3600,
+                IsPassive: true,
+                IsCritical: false));
+            Assert.Equal(EphemeralCueSubmissionResult.Presented, failOpenResult);
+        }
+
+        // =====================================================================
+        // Shared CollapsedLayerResolver & Hover-to-Expand guards
+        // =====================================================================
+
+        [Fact]
+        public void CollapsedLayerResolver_PreservesHardModalPrecedenceAndBadgeRailCoherence()
+        {
+            // Recording beats everything (including NotificationBanner and VoiceListening)
+            var recording = CollapsedLayerResolver.Resolve(
+                isRecordingActive: true,
+                isVoiceListeningActive: true,
+                activeCueKind: EphemeralCueKind.NotificationBanner,
+                isCollapsedTopLineActive: true,
+                isMediaActive: true,
+                hasAnyVisibleStatusBadges: true);
+            Assert.Equal(CollapsedLayerKind.Recording, recording.Layer);
+            Assert.False(recording.ShowStatusBadgeRail);
+
+            // VoiceListening beats all transient cues
+            var voice = CollapsedLayerResolver.Resolve(
+                isRecordingActive: false,
+                isVoiceListeningActive: true,
+                activeCueKind: EphemeralCueKind.OsdHud,
+                isCollapsedTopLineActive: false,
+                isMediaActive: true,
+                hasAnyVisibleStatusBadges: true);
+            Assert.Equal(CollapsedLayerKind.VoiceListening, voice.Layer);
+            Assert.False(voice.ShowStatusBadgeRail);
+
+            // Transient cue hides CollapsedStatusBadgeRail cleanly
+            var transient = CollapsedLayerResolver.Resolve(
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                activeCueKind: EphemeralCueKind.DeviceAlert,
+                isCollapsedTopLineActive: false,
+                isMediaActive: true,
+                hasAnyVisibleStatusBadges: true);
+            Assert.Equal(CollapsedLayerKind.DeviceAlert, transient.Layer);
+            Assert.True(transient.IsTransientCue);
+            Assert.False(transient.ShowStatusBadgeRail);
+
+            // Returning to Media or Default restores CollapsedStatusBadgeRail cleanly
+            var media = CollapsedLayerResolver.Resolve(
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                activeCueKind: null,
+                isCollapsedTopLineActive: false,
+                isMediaActive: true,
+                hasAnyVisibleStatusBadges: true);
+            Assert.Equal(CollapsedLayerKind.Media, media.Layer);
+            Assert.True(media.ShowStatusBadgeRail);
+
+            var idle = CollapsedLayerResolver.Resolve(
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                activeCueKind: null,
+                isCollapsedTopLineActive: false,
+                isMediaActive: false,
+                hasAnyVisibleStatusBadges: true);
+            Assert.Equal(CollapsedLayerKind.Default, idle.Layer);
+            Assert.True(idle.ShowStatusBadgeRail);
+        }
+
+        [Fact]
+        public void RecordingInteractionPolicy_CanExpandOnHover_BlocksNotificationBannerAndInteractiveCues()
+        {
+            Assert.True(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isOsdHudActive: false,
+                isRecordingActive: false,
+                isNotificationShowing: false,
+                isInteractiveCueActive: false));
+
+            Assert.False(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isOsdHudActive: false,
+                isRecordingActive: false,
+                isNotificationShowing: true,
+                isInteractiveCueActive: false));
+
+            Assert.False(RecordingInteractionPolicy.CanExpandOnHover(
+                expandOnClick: false,
+                isExpanded: false,
+                isDraggingWindow: false,
+                isOsdHudActive: false,
+                isRecordingActive: false,
+                isNotificationShowing: false,
+                isInteractiveCueActive: true));
+        }
+
+        // =====================================================================
+        // MainWindow.xaml.cs integration & hot-path allocation guardrails
+        // =====================================================================
+
+        [Fact]
+        public void MainWindowCodeBehind_RoutesAllFiveCuesThroughCoordinatorAndEliminatesHotPathAllocations()
+        {
+            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
+            string source = File.ReadAllText(csPath);
+
+            // All five entry points submit to _cueCoordinator
+            string showNotif = ExtractMethodBody(source, "public void ShowNotificationBanner(");
+            string showOsd = ExtractMethodBody(source, "private void ShowOsdHud(");
+            string showDevice = ExtractMethodBody(source, "private void ShowDeviceAlert(");
+            string showBattery = ExtractMethodBody(source, "private void TriggerBatteryPillAlert()");
+            string showClipboard = ExtractMethodBody(source, "private void TryShowClipboardConfirmationChip(");
+
+            Assert.Contains("_cueCoordinator.Submit(", showNotif);
+            Assert.Contains("_cueCoordinator.Submit(", showOsd);
+            Assert.Contains("_cueCoordinator.Submit(", showDevice);
+            Assert.Contains("_cueCoordinator.Submit(", showBattery);
+            Assert.Contains("_cueCoordinator.Submit(", showClipboard);
+
+            // Zero Task.Delay(...).ContinueWith calls in OSD, DeviceAlert, and BatteryAlert
+            Assert.DoesNotContain("Task.Delay", showOsd);
+            Assert.DoesNotContain("ContinueWith", showOsd);
+            Assert.DoesNotContain("Task.Delay", showDevice);
+            Assert.DoesNotContain("ContinueWith", showDevice);
+            Assert.DoesNotContain("Task.Delay", showBattery);
+            Assert.DoesNotContain("ContinueWith", showBattery);
+
+            // UpdateCollapsedState & RecalculateTargetSize share ResolveCollapsedLayerDescriptor
+            string updateCollapsed = ExtractMethodBody(source, "private void UpdateCollapsedState(");
+            string recalcSize = ExtractMethodBody(source, "private void RecalculateTargetSize(");
+
+            Assert.Contains("ResolveCollapsedLayerDescriptor(", updateCollapsed);
+            Assert.Contains("ResolveCollapsedLayerDescriptor(", recalcSize);
+            Assert.DoesNotContain("new FrameworkElement[]", updateCollapsed);
+
+            // AnimateLayer reuses cached Storyboard / DoubleAnimation instances
+            string animateLayer = ExtractMethodBody(source, "private void AnimateLayer(");
+            Assert.Contains("_layerAnimations", animateLayer);
+            Assert.DoesNotContain("new Storyboard()", animateLayer);
+            Assert.DoesNotContain("new DoubleAnimation", animateLayer);
+
+            // Island_PointerEntered guards against _isNotificationShowing and pauses active cue timer
+            string pointerEntered = ExtractMethodBody(source, "private void Island_PointerEntered(");
+            Assert.Contains("_cueCoordinator.SetPointerHovered(true)", pointerEntered);
+            Assert.Contains("isNotificationShowing: _isNotificationShowing", pointerEntered);
+            Assert.Contains("isInteractiveCueActive:", pointerEntered);
+        }
+    }
+}
