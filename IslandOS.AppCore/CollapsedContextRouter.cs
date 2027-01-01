@@ -12,9 +12,9 @@ namespace IslandOS.UI
             bool isDeviceAlertActive,
             string deviceAlertTargetTab,
             bool isBatteryAlertActive,
-            bool isClipboardChipActive = false,
-            bool isMediaActive = false,
-            bool isTimerRunning = false)
+            bool isMediaActive,
+            bool isTimerRunning,
+            bool isClipboardChipActive = false)
         {
             if (isNotificationShowing && !string.IsNullOrWhiteSpace(notificationTargetTab))
             {

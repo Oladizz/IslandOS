@@ -368,7 +368,7 @@ namespace IslandOS.UI
             string StateLabel,
             string BatteryText);
 
-        private sealed record ClipboardChipCuePayload(bool IsImage);
+        private sealed record ClipboardChipCuePayload(bool IsImage, int BatchCount = 1);
 
         // System Metrics, Volume, Brightness, Bluetooth & Caps Lock HUD State
         private readonly SystemMetricsCollector _metricsCollector = new SystemMetricsCollector();
@@ -637,6 +637,7 @@ namespace IslandOS.UI
         private string _notificationTargetTab = null;
         private NotificationBannerAction _notificationAction = null;
         private bool _isClipboardChipActive = false;
+        private int _clipboardChipBatchCount = 0;
         private HashSet<uint> _seenSystemNotificationIds = new HashSet<uint>();
         private bool _systemNotificationsInitialized = false;
         private bool _systemNotificationAccessGranted = false;
@@ -1987,6 +1988,15 @@ namespace IslandOS.UI
             _isDeviceAlertActive = current?.Kind == EphemeralCueKind.DeviceAlert;
             _isBatteryAlertActive = current?.Kind == EphemeralCueKind.BatteryAlert;
             _isClipboardChipActive = current?.Kind == EphemeralCueKind.ClipboardChip;
+            if (!_isClipboardChipActive)
+            {
+                _clipboardChipBatchCount = 0;
+                if (ClipboardChipCountText != null)
+                {
+                    ClipboardChipCountText.Text = string.Empty;
+                    ClipboardChipCountText.Visibility = Visibility.Collapsed;
+                }
+            }
 
             bool leavingNotification = previous?.Kind == EphemeralCueKind.NotificationBanner && !_isNotificationShowing;
             if (leavingNotification)
@@ -2269,6 +2279,8 @@ namespace IslandOS.UI
 
         private void ApplyClipboardChipCue(ClipboardChipCuePayload payload)
         {
+            _clipboardChipBatchCount = Math.Max(1, payload.BatchCount);
+
             if (ClipboardChipIcon != null)
             {
                 ClipboardChipIcon.Glyph = payload.IsImage ? SemanticCuePolicy.ImageCopyGlyph : SemanticCuePolicy.CopyGlyph;
@@ -2279,12 +2291,26 @@ namespace IslandOS.UI
             {
                 KineticIconAnimator.PlayScaleSpringPop(ClipboardChipCheckIcon);
             }
+            if (ClipboardChipCountText != null)
+            {
+                if (_clipboardChipBatchCount > 1)
+                {
+                    ClipboardChipCountText.Text = $"Copied ({_clipboardChipBatchCount})";
+                    ClipboardChipCountText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    ClipboardChipCountText.Text = string.Empty;
+                    ClipboardChipCountText.Visibility = Visibility.Collapsed;
+                }
+            }
 
             UpdateCollapsedState();
 
-            _accessibilityAnnouncer?.AnnounceStatus(
-                payload.IsImage ? "Image copied to clipboard" : "Copied to clipboard",
-                actionCompleted: true);
+            string announcement = _clipboardChipBatchCount > 1
+                ? $"Copied ({_clipboardChipBatchCount}) items to clipboard"
+                : (payload.IsImage ? "Image copied to clipboard" : "Copied to clipboard");
+            _accessibilityAnnouncer?.AnnounceStatus(announcement, actionCompleted: true);
         }
 
         private void HideNotificationBanner(bool restorePreviousFocus = false)
@@ -3520,7 +3546,7 @@ namespace IslandOS.UI
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.ClipboardChip:
-                        _targetWidth = 96;
+                        _targetWidth = _clipboardChipBatchCount > 1 ? 142 : 96;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.TopLine:
@@ -5036,9 +5062,9 @@ namespace IslandOS.UI
                 isDeviceAlertActive: _isDeviceAlertActive,
                 deviceAlertTargetTab: _deviceAlertTargetTab,
                 isBatteryAlertActive: _isBatteryAlertActive,
-                isClipboardChipActive: _isClipboardChipActive,
                 isMediaActive: _isMediaActive,
-                isTimerRunning: _isTimerRunning);
+                isTimerRunning: _isTimerRunning,
+                isClipboardChipActive: _isClipboardChipActive);
         }
 
         private void Island_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -9331,12 +9357,14 @@ namespace IslandOS.UI
                 return;
             }
 
+            int batchCount = _isClipboardChipActive ? _clipboardChipBatchCount + 1 : 1;
+
             _cueCoordinator.Submit(new EphemeralCueRequest(
                 Kind: EphemeralCueKind.ClipboardChip,
                 Priority: EphemeralCuePriority.ClipboardChip,
                 CoalesceKey: "clipboard",
                 DurationMs: 1500,
-                Payload: new ClipboardChipCuePayload(isImage),
+                Payload: new ClipboardChipCuePayload(isImage, batchCount),
                 IsPassive: true,
                 IsCritical: false,
                 RequeueOnPreempt: false,
@@ -11729,7 +11757,7 @@ namespace IslandOS.UI
                     ImagePath = c.ImagePath,
                     ImageDimensions = c.ImageDimensions
                 }).ToList();
-                ClipboardSecurityHelper.SaveEncryptedJson(
+                _jsonStore.ScheduleSaveEncrypted(
                     _clipboardDataPath,
                     list,
                     IslandOSJsonContext.Default.ListPersistedClipboardItem);
@@ -11992,7 +12020,6 @@ namespace IslandOS.UI
                 ClipboardItem existing = incoming.IsImage
                     ? _allClipboardItems.FirstOrDefault(c => c.IsImage && string.Equals(c.ImagePath, incoming.ImagePath, StringComparison.OrdinalIgnoreCase))
                     : _allClipboardItems.FirstOrDefault(c => !c.IsImage && c.Text == incoming.Text);
-                bool isNewItem = existing == null;
 
                 if (existing != null)
                 {
@@ -12020,10 +12047,7 @@ namespace IslandOS.UI
                 _clipboardSearchDebounceTimer?.Stop();
                 RefreshClipboardFilter();
                 if (_isExpanded && _activeTab == "Clipboard") RecalculateTargetSize();
-                if (isNewItem)
-                {
-                    TryShowClipboardConfirmationChip(incoming.IsImage);
-                }
+                TryShowClipboardConfirmationChip(incoming.IsImage);
             });
         }
 
@@ -12261,6 +12285,7 @@ namespace IslandOS.UI
                     string text = (await dataPackageView.GetTextAsync())?.Trim();
                     if (!string.IsNullOrWhiteSpace(text))
                     {
+                        text = ClipboardCapturePolicy.TruncateCapturedText(text);
                         string sourceApp = await sourceAppTask;
                         var textItem = CreateClipboardItem(text, sourceApp, DateTime.Now.ToString("HH:mm"));
                         UpsertClipboardItemOnUI(textItem, sourceApp);
@@ -17761,7 +17786,8 @@ namespace IslandOS.UI
                 isHighRamWarningActive: _ramAlertEnabled && _isRamHigh,
                 isDataGuardActive: _dataGuardController?.CurrentStatus.IsEnabled == true,
                 isUpdateReadyToInstall: _updateReadyToInstall,
-                isMediaPlaying: _isMediaPlaying);
+                isMediaPlaying: _isMediaPlaying,
+                isClipboardChipActive: _isClipboardChipActive);
         }
 
         private LinearGradientBrush GetObsidianShellFillBrush()

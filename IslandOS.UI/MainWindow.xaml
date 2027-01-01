@@ -621,6 +621,13 @@
                             <FontIcon x:Name="ClipboardChipIcon" Glyph="&#xE8C8;" FontSize="11" Foreground="#38BDF8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         </Grid>
                         <FontIcon x:Name="ClipboardChipCheckIcon" Glyph="&#xE73E;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        <TextBlock x:Name="ClipboardChipCountText"
+                                   Text=""
+                                   Foreground="#E2E8F0"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Visibility="Collapsed"/>
                     </StackPanel>
 
                     <!-- Active Screen Recording Controls Pill (Stays compact; never expands dashboard during recording) -->

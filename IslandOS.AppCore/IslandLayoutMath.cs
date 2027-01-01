@@ -806,7 +806,8 @@ namespace IslandOS.UI
             bool isHighRamWarningActive,
             bool isDataGuardActive,
             bool isUpdateReadyToInstall,
-            bool isMediaPlaying)
+            bool isMediaPlaying,
+            bool isClipboardChipActive = false)
         {
             return isTopEdgeLineStyle
                 && !isExpanded
@@ -820,7 +821,8 @@ namespace IslandOS.UI
                 && !isHighRamWarningActive
                 && !isDataGuardActive
                 && !isUpdateReadyToInstall
-                && !isMediaPlaying;
+                && !isMediaPlaying
+                && !isClipboardChipActive;
         }
 
         public static double ComputeBadgeRailWidth(CollapsedStatusBadgesState badges)
