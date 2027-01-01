@@ -18,7 +18,8 @@
           PointerExited="Island_PointerExited"
           PreviewKeyDown="RootLayout_PreviewKeyDown"
           AllowDrop="True"
-          DragEnter="Island_DragEnter">
+          DragEnter="Island_DragEnter"
+          DragLeave="Island_DragLeave">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Escape" Invoked="RootLayout_EscapeAcceleratorInvoked"/>
         </Grid.KeyboardAccelerators>
