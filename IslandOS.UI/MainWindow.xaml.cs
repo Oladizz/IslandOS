@@ -15270,7 +15270,7 @@ namespace IslandOS.UI
 
                 if (_dataGuardController.CurrentStatus.IsEnabled)
                 {
-                    await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                    await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                     UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                 }
             }
@@ -15278,6 +15278,11 @@ namespace IslandOS.UI
             {
                 ShowDataGuardError($"Could not allow app: {ex.Message}");
             }
+        }
+
+        private List<DataGuardAppEntry> SnapshotDataGuardApps()
+        {
+            return DataGuardController.SnapshotAppEntries(_dataGuardAllApps);
         }
 
         private static List<DataGuardSavedApp> CloneSavedApps(List<DataGuardSavedApp> source)
@@ -15746,7 +15751,7 @@ namespace IslandOS.UI
                             await RefreshDataGuardAppsAsync();
                         }
 
-                        bool enabled = await _dataGuardController.EnableAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool enabled = await _dataGuardController.EnableAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                         if (!enabled)
                         {
                             _isUpdatingDataGuardToggle = true;
@@ -15843,7 +15848,7 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                         if (!synced)
                         {
                             RestoreDataGuardState(prevSaved, prevAllowed);
@@ -15913,7 +15918,7 @@ namespace IslandOS.UI
 
             if (_dataGuardController.CurrentStatus.IsEnabled)
             {
-                bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                 if (!synced)
                 {
                     RestoreDataGuardState(prevSaved, prevAllowed);
@@ -15989,7 +15994,7 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                         if (!synced)
                         {
                             RestoreDataGuardState(prevSaved, prevAllowed);
@@ -16092,7 +16097,7 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                         if (!synced)
                         {
                             RestoreDataGuardState(prevSaved, prevAllowed);
@@ -16251,7 +16256,7 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                         if (!synced)
                         {
                             RestoreDataGuardState(prevSaved, prevAllowed);
@@ -16317,7 +16322,7 @@ namespace IslandOS.UI
                         await RefreshDataGuardAppsAsync();
                     }
 
-                    await _dataGuardController.EnableAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                    await _dataGuardController.EnableAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                     UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                     UpdateCollapsedState();
                 }
@@ -16687,7 +16692,7 @@ namespace IslandOS.UI
 
                     if (_dataGuardController.CurrentStatus.IsEnabled)
                     {
-                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                        bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                         if (!synced)
                         {
                             RestoreDataGuardState(prevSaved, prevAllowed);
@@ -18788,7 +18793,7 @@ namespace IslandOS.UI
                                 UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                                 if (_dataGuardController.CurrentStatus.IsEnabled)
                                 {
-                                    bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                                    bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                                     if (!synced)
                                     {
                                         RestoreDataGuardState(prevSaved, prevAllowed);
@@ -19079,7 +19084,7 @@ namespace IslandOS.UI
                             if (enable)
                             {
                                 if (_dataGuardAllApps.Count == 0) await RefreshDataGuardAppsAsync();
-                                bool ok = await _dataGuardController.EnableAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                                bool ok = await _dataGuardController.EnableAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                                 reply = ok ? "Data Guard ON." : "Data Guard requires approval / failed to enable.";
                             }
                             else
@@ -19147,7 +19152,7 @@ namespace IslandOS.UI
                         UpdateDataGuardStatusUI(_dataGuardController.CurrentStatus);
                         if (_dataGuardController.CurrentStatus.IsEnabled)
                         {
-                            bool synced = await _dataGuardController.SyncAllowedAppsAsync(_dataGuardAllApps, _dataGuardSettings.AutoAllowEssentials);
+                            bool synced = await _dataGuardController.SyncAllowedAppsAsync(SnapshotDataGuardApps(), _dataGuardSettings.AutoAllowEssentials);
                             if (!synced)
                             {
                                 RestoreDataGuardState(prevSaved, prevAllowed);

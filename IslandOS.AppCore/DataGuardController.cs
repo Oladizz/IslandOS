@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -68,6 +69,8 @@ namespace IslandOS.UI
         public event Action<DataGuardStatus> StatusChanged;
         public event Action<DataGuardBlockedEvent> BlockedAppDetected;
         public event Action<DataGuardBlockedEvent> BlockedEventReceived;
+
+        internal Action<string> WarningLogger { get; set; }
 
         public DataGuardStatus CurrentStatus
         {
@@ -257,6 +260,40 @@ namespace IslandOS.UI
             return DataGuardAppResolver.BuildAppList(savedApps, runningProcesses);
         }
 
+        public static List<DataGuardAppEntry> SnapshotAppEntries(IEnumerable<DataGuardAppEntry> apps)
+        {
+            List<DataGuardAppEntry> snapshot = new List<DataGuardAppEntry>();
+            if (apps == null)
+            {
+                return snapshot;
+            }
+
+            foreach (DataGuardAppEntry entry in apps)
+            {
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                snapshot.Add(new DataGuardAppEntry
+                {
+                    Id = entry.Id,
+                    DisplayName = entry.DisplayName,
+                    ExecutablePath = entry.ExecutablePath,
+                    ProcessName = entry.ProcessName,
+                    IsAllowed = entry.IsAllowed,
+                    IsRunning = entry.IsRunning,
+                    IsUserAdded = entry.IsUserAdded,
+                    HelperCount = entry.HelperCount,
+                    ResolvedExecutablePaths = entry.ResolvedExecutablePaths != null
+                        ? new List<string>(entry.ResolvedExecutablePaths)
+                        : new List<string>()
+                });
+            }
+
+            return snapshot;
+        }
+
         public async Task<bool> EnableAsync(IEnumerable<DataGuardAppEntry> apps, bool allowEssentials = true)
         {
             if (Volatile.Read(ref _disposed) != 0)
@@ -269,6 +306,8 @@ namespace IslandOS.UI
                 SetStatus(false, false, false, 0, 0, "Data Guard is only supported on Windows.", "Unsupported platform.");
                 return false;
             }
+
+            DataGuardSyncSnapshot snapshot = CreateSyncSnapshot(apps, allowEssentials);
 
             bool gateAcquired = false;
             try
@@ -290,10 +329,10 @@ namespace IslandOS.UI
 
                 if (IsHelperConnectedLocked())
                 {
-                    return await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
+                    return await SendSyncLockedAsync(snapshot).ConfigureAwait(false);
                 }
 
-                CleanupConnectionLocked(killHelper: true);
+                CleanupConnectionLocked(waitForExit: true);
 
                 string exePath = Environment.ProcessPath;
                 if (string.IsNullOrWhiteSpace(exePath))
@@ -330,7 +369,7 @@ namespace IslandOS.UI
                         WindowStyle = ProcessWindowStyle.Hidden
                     };
 
-                    helperProcess = Process.Start(startInfo);
+                    helperProcess = await Task.Run(() => Process.Start(startInfo)).ConfigureAwait(false);
                 }
                 catch (Win32Exception ex) when (ex.NativeErrorCode == ERROR_CANCELLED)
                 {
@@ -365,7 +404,7 @@ namespace IslandOS.UI
 
                 if (disposedDuringStart)
                 {
-                    TerminateHelperInBackground(helperProcess);
+                    WaitForHelperExitInBackground(helperProcess);
                     return false;
                 }
 
@@ -397,7 +436,7 @@ namespace IslandOS.UI
 
                     if (helperProcess.HasExited)
                     {
-                        CleanupConnectionLocked(killHelper: false);
+                        CleanupConnectionLocked(waitForExit: false);
                         SetStatus(false, false, false, 0, 0, "Off \u2014 Data Guard helper exited before connecting.", "Helper exited early.");
                         return false;
                     }
@@ -425,7 +464,7 @@ namespace IslandOS.UI
                         return false;
                     }
 
-                    CleanupConnectionLocked(killHelper: true);
+                    CleanupConnectionLocked(waitForExit: true);
                     string error = ex is OperationCanceledException
                         ? "Timed out waiting for Data Guard helper to connect."
                         : ex.Message;
@@ -481,7 +520,7 @@ namespace IslandOS.UI
 
                 if (exitedAfterConnect)
                 {
-                    CleanupConnectionLocked(killHelper: false);
+                    CleanupConnectionLocked(waitForExit: false);
                     SetStatus(
                         false,
                         false,
@@ -494,7 +533,7 @@ namespace IslandOS.UI
                 }
 
                 SetStatus(false, true, true, 0, 0, "Applying Data Guard rules...", "");
-                bool synced = await SendSyncLockedAsync(apps, allowEssentials).ConfigureAwait(false);
+                bool synced = await SendSyncLockedAsync(snapshot).ConfigureAwait(false);
                 if (!synced)
                 {
                     if (Volatile.Read(ref _disposed) != 0)
@@ -503,7 +542,7 @@ namespace IslandOS.UI
                         return false;
                     }
 
-                    CleanupConnectionLocked(killHelper: true);
+                    CleanupConnectionLocked(waitForExit: true);
                     DataGuardStatus failedStatus = CurrentStatus;
                     if (failedStatus.IsEnabled || failedStatus.IsHelperRunning || failedStatus.IsBusy)
                     {
@@ -602,7 +641,8 @@ namespace IslandOS.UI
                 ex is EndOfStreamException ||
                 ex is OperationCanceledException ||
                 ex is ObjectDisposedException ||
-                ex is InvalidDataException)
+                ex is InvalidDataException ||
+                ex is JsonException)
             {
                 if (Volatile.Read(ref _disposed) != 0)
                 {
@@ -616,7 +656,7 @@ namespace IslandOS.UI
                     wasEnabled = _status.IsEnabled || _status.IsHelperRunning;
                 }
 
-                CleanupConnectionLocked(killHelper: true);
+                CleanupConnectionLocked(waitForExit: true);
                 if (wasEnabled)
                 {
                     SetStatus(
@@ -655,7 +695,7 @@ namespace IslandOS.UI
                     wasEnabled = _status.IsEnabled || _status.IsHelperRunning;
                 }
 
-                CleanupConnectionLocked(killHelper: true);
+                CleanupConnectionLocked(waitForExit: true);
                 if (wasEnabled)
                 {
                     SetStatus(
@@ -855,7 +895,26 @@ namespace IslandOS.UI
 
             if (pipe == null || !pipe.IsConnected)
             {
-                CleanupConnectionLocked(killHelper: true);
+                CleanupConnectionLocked(waitForExit: true);
+                SetStatus(
+                    false,
+                    false,
+                    false,
+                    0,
+                    0,
+                    "Off \u2014 Data Guard helper disconnected. All apps can use data.",
+                    "Pipe disconnected.");
+                return false;
+            }
+
+            return await SendSyncOverStreamLockedAsync(pipe, snapshot).ConfigureAwait(false);
+        }
+
+        internal async Task<bool> SendSyncOverStreamLockedAsync(Stream pipe, DataGuardSyncSnapshot snapshot)
+        {
+            if (pipe == null)
+            {
+                CleanupConnectionLocked(waitForExit: true);
                 SetStatus(
                     false,
                     false,
@@ -927,7 +986,8 @@ namespace IslandOS.UI
                 ex is EndOfStreamException ||
                 ex is OperationCanceledException ||
                 ex is ObjectDisposedException ||
-                ex is InvalidDataException)
+                ex is InvalidDataException ||
+                ex is JsonException)
             {
                 if (Volatile.Read(ref _disposed) != 0)
                 {
@@ -935,7 +995,7 @@ namespace IslandOS.UI
                     return false;
                 }
 
-                CleanupConnectionLocked(killHelper: true);
+                CleanupConnectionLocked(waitForExit: true);
                 SetStatus(
                     false,
                     false,
@@ -1007,19 +1067,11 @@ namespace IslandOS.UI
                             {
                                 Process backgroundHelper = helper;
                                 helper = null;
-                                TerminateHelperInBackground(backgroundHelper);
+                                WaitForHelperExitInBackground(backgroundHelper);
                             }
                             else
                             {
-                                try
-                                {
-                                    helper.Kill(entireProcessTree: false);
-                                    using CancellationTokenSource killWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                                    await helper.WaitForExitAsync(killWaitCts.Token).ConfigureAwait(false);
-                                }
-                                catch
-                                {
-                                }
+                                LogHelperExitTimeoutWarning(helper, "StopLockedAsync", _stopTimeout);
                             }
                         }
                     }
@@ -1170,47 +1222,38 @@ namespace IslandOS.UI
 
             if (helper != null)
             {
-                TerminateHelperInBackground(helper);
+                WaitForHelperExitInBackground(helper);
             }
         }
 
-        private static void TerminateHelperInBackground(Process helper)
+        private void WaitForHelperExitInBackground(Process helper)
         {
             if (helper == null)
             {
                 return;
             }
 
+            TimeSpan waitTimeout = _stopTimeout;
             _ = Task.Run(async () =>
             {
                 try
                 {
                     if (!helper.HasExited)
                     {
-                        using CancellationTokenSource waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                        using CancellationTokenSource waitCts = new CancellationTokenSource(waitTimeout);
                         try
                         {
                             await helper.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException)
                         {
-                            if (!helper.HasExited)
-                            {
-                                helper.Kill(entireProcessTree: false);
-                                using CancellationTokenSource killCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                                try
-                                {
-                                    await helper.WaitForExitAsync(killCts.Token).ConfigureAwait(false);
-                                }
-                                catch (OperationCanceledException)
-                                {
-                                }
-                            }
+                            LogHelperExitTimeoutWarning(helper, "WaitForHelperExitInBackground", waitTimeout);
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    LogWarning($"Data Guard helper background exit wait failed: {ex.Message}");
                 }
                 finally
                 {
@@ -1223,6 +1266,45 @@ namespace IslandOS.UI
                     }
                 }
             });
+        }
+
+        private void LogHelperExitTimeoutWarning(Process helper, string context, TimeSpan timeout)
+        {
+            int? pid = null;
+            try
+            {
+                pid = helper?.Id;
+            }
+            catch
+            {
+            }
+
+            string pidSuffix = pid.HasValue ? $" (PID {pid.Value})" : "";
+            LogWarning($"Data Guard helper{pidSuffix} did not exit within {timeout.TotalMilliseconds:F0}ms during {context}; dynamic WFP session will clean up when the helper exits.");
+        }
+
+        private void LogWarning(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            try
+            {
+                Action<string> logger = WarningLogger;
+                if (logger != null)
+                {
+                    logger(message);
+                }
+                else
+                {
+                    Trace.TraceWarning(message);
+                }
+            }
+            catch
+            {
+            }
         }
 
         private bool IsHelperConnectedLocked()
@@ -1261,7 +1343,7 @@ namespace IslandOS.UI
             pipe?.Dispose();
         }
 
-        private void CleanupConnectionLocked(bool killHelper)
+        private void CleanupConnectionLocked(bool waitForExit)
         {
             StopBlockedEventPushReader();
             DisposePipeOnly();
@@ -1281,14 +1363,18 @@ namespace IslandOS.UI
 
             try
             {
-                if (killHelper && !helper.HasExited)
+                if (waitForExit && !helper.HasExited)
                 {
-                    helper.Kill(entireProcessTree: false);
-                    helper.WaitForExit(1000);
+                    int boundedWaitMs = (int)Math.Clamp(_stopTimeout.TotalMilliseconds, 50, 1000);
+                    if (!helper.WaitForExit(boundedWaitMs))
+                    {
+                        LogHelperExitTimeoutWarning(helper, "CleanupConnectionLocked", TimeSpan.FromMilliseconds(boundedWaitMs));
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                LogWarning($"Data Guard helper cleanup wait failed: {ex.Message}");
             }
             finally
             {
@@ -1404,7 +1490,8 @@ namespace IslandOS.UI
                 ex is EndOfStreamException ||
                 ex is OperationCanceledException ||
                 ex is ObjectDisposedException ||
-                ex is InvalidDataException)
+                ex is InvalidDataException ||
+                ex is JsonException)
             {
                 // Normal on disconnect, helper stop, or disposal.
             }
@@ -1454,6 +1541,16 @@ namespace IslandOS.UI
                     }
                 }
             }
+        }
+
+        internal void SetStatusForTest(
+            bool isEnabled,
+            bool isHelperRunning,
+            bool isBusy,
+            string message = "",
+            string lastError = "")
+        {
+            SetStatus(isEnabled, isHelperRunning, isBusy, 0, 0, message, lastError);
         }
 
         private void SetStatus(

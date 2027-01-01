@@ -64,8 +64,8 @@ namespace IslandOS.UI
 
         private const ushort SubLayerWeight = 0x7FFF;
 
-        private static readonly Guid ProviderKey = new Guid("0192a889-c435-4763-9bfb-d06caa9f17fd");
-        private static readonly Guid SubLayerKey = new Guid("8853a763-d01e-4154-972d-b8dcb03816fc");
+        internal Guid ProviderKey { get; } = Guid.NewGuid();
+        internal Guid SubLayerKey { get; } = Guid.NewGuid();
 
         // Verified against microsoft/windows-rs v0.48.0 WindowsFilteringPlatform/mod.rs.
         private static readonly Guid FWPM_LAYER_ALE_AUTH_CONNECT_V4 = new Guid("c38d57d1-05a7-4c33-904f-7fbceee60e82");
@@ -110,7 +110,17 @@ namespace IslandOS.UI
         public event Action<DataGuardBlockedEvent> BlockedEventRecorded;
 
         public DataGuardWfpEngine()
+            : this(openNativeSession: true)
         {
+        }
+
+        internal DataGuardWfpEngine(bool openNativeSession)
+        {
+            if (!openNativeSession)
+            {
+                return;
+            }
+
             if (!OperatingSystem.IsWindows())
             {
                 throw new PlatformNotSupportedException("Data Guard WFP engine requires Windows.");
@@ -521,7 +531,7 @@ namespace IslandOS.UI
             {
                 if (_providerKeyPtr == IntPtr.Zero)
                 {
-                    _providerKeyPtr = AllocGuid(ProviderKey);
+                    _providerKeyPtr = AllocGuid(_engine.ProviderKey);
                 }
 
                 return _providerKeyPtr;
