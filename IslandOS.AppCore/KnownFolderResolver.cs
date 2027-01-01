@@ -13,6 +13,9 @@ namespace IslandOS.UI
         // FOLDERID_Downloads: {374DE290-123F-4565-9164-39C4925E467B}
         public static readonly Guid FOLDERID_Downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
 
+        // FOLDERID_Screenshots: {B7BEDE81-DF94-4682-A7D8-57A52620B86F}
+        public static readonly Guid FOLDERID_Screenshots = new Guid("B7BEDE81-DF94-4682-A7D8-57A52620B86F");
+
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int SHGetKnownFolderPath(
@@ -28,12 +31,27 @@ namespace IslandOS.UI
         /// </summary>
         public static string TryGetDownloadsFolderPath()
         {
+            return TryGetKnownFolderPath(FOLDERID_Downloads, "Downloads");
+        }
+
+        /// <summary>
+        /// Resolves the current user's Screenshots folder dynamically using
+        /// <c>SHGetKnownFolderPath(FOLDERID_Screenshots)</c> on Windows.
+        /// Returns null if the folder cannot be resolved, does not exist, or is inaccessible.
+        /// </summary>
+        public static string TryGetScreenshotsFolderPath()
+        {
+            return TryGetKnownFolderPath(FOLDERID_Screenshots, Path.Combine("Pictures", "Screenshots"));
+        }
+
+        private static string TryGetKnownFolderPath(Guid folderId, string nonWindowsRelativeFallback)
+        {
             if (OperatingSystem.IsWindows())
             {
                 IntPtr pathPtr = IntPtr.Zero;
                 try
                 {
-                    int hr = SHGetKnownFolderPath(FOLDERID_Downloads, 0, IntPtr.Zero, out pathPtr);
+                    int hr = SHGetKnownFolderPath(folderId, 0, IntPtr.Zero, out pathPtr);
                     if (hr == 0 && pathPtr != IntPtr.Zero)
                     {
                         string path = Marshal.PtrToStringUni(pathPtr);
@@ -45,7 +63,7 @@ namespace IslandOS.UI
                 }
                 catch
                 {
-                    // Fall through to safe null return.
+                    // Fall through to safe null return (e.g. disconnected/inaccessible redirected drive).
                 }
                 finally
                 {
@@ -59,14 +77,21 @@ namespace IslandOS.UI
             }
 
             // Non-Windows fallback (used only when running cross-platform unit tests if no override is injected).
-            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(userProfile))
+            try
             {
-                string candidate = Path.Combine(userProfile, "Downloads");
-                if (Directory.Exists(candidate))
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrWhiteSpace(userProfile))
                 {
-                    return candidate;
+                    string candidate = Path.Combine(userProfile, nonWindowsRelativeFallback);
+                    if (Directory.Exists(candidate))
+                    {
+                        return candidate;
+                    }
                 }
+            }
+            catch
+            {
+                // Ignore inaccessible paths.
             }
 
             return null;

@@ -378,8 +378,43 @@ namespace IslandOS.Tests
         [Fact]
         public void ScreenshotPathHelper_BuildsTimestampedPngPath()
         {
-            string path = ScreenshotPathHelper.BuildScreenshotFilePath("/tmp/shots", new DateTime(2026, 12, 31, 9, 5, 42));
-            Assert.EndsWith("Screenshot_2026-12-31_09-05-42.png", path);
+            string path = ScreenshotPathHelper.BuildScreenshotFilePath("/tmp/shots", new DateTime(2026, 12, 31, 9, 5, 42, 123));
+            Assert.EndsWith("Screenshot_2026-12-31_09-05-42-123.png", path);
+
+            string collisionPath = ScreenshotPathHelper.BuildScreenshotFilePath("/tmp/shots", new DateTime(2026, 12, 31, 9, 5, 42, 123), collisionIndex: 2);
+            Assert.EndsWith("Screenshot_2026-12-31_09-05-42-123_2.png", collisionPath);
+        }
+
+        [Fact]
+        public void ScreenshotPathHelper_CreateUniqueScreenshotFile_NeverOverwritesSameTimestamp()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"islandos_shots_{Guid.NewGuid():N}");
+            try
+            {
+                var timestamp = new DateTime(2026, 12, 31, 9, 5, 42, 500);
+                string path1;
+                string path2;
+
+                using (var fs1 = ScreenshotPathHelper.CreateUniqueScreenshotFile(tempDir, timestamp, out path1))
+                {
+                    fs1.WriteByte(0x11);
+                }
+
+                using (var fs2 = ScreenshotPathHelper.CreateUniqueScreenshotFile(tempDir, timestamp, out path2))
+                {
+                    fs2.WriteByte(0x22);
+                }
+
+                Assert.NotEqual(path1, path2);
+                Assert.EndsWith("Screenshot_2026-12-31_09-05-42-500.png", path1);
+                Assert.EndsWith("Screenshot_2026-12-31_09-05-42-500_1.png", path2);
+                Assert.Equal(new byte[] { 0x11 }, File.ReadAllBytes(path1));
+                Assert.Equal(new byte[] { 0x22 }, File.ReadAllBytes(path2));
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
 
         [Fact]
