@@ -42,6 +42,10 @@ namespace IslandOS.UI
         private readonly Func<IntPtr, int, int> _getWindowLong;
         private readonly Func<IntPtr, int, int, int> _setWindowLong;
         private readonly Func<IntPtr, bool> _applyFrameChange;
+        private readonly Func<IntPtr, uint> _getWindowThreadId;
+        private readonly Func<uint> _getCurrentThreadId;
+        private readonly Func<uint, uint, bool, bool> _attachThreadInput;
+        private readonly Func<IntPtr, bool> _bringWindowToTop;
         private readonly Action<string, Exception> _errorLogger;
         private readonly Func<long> _getTickCount;
         private bool _isSelfDemoting;
@@ -61,7 +65,11 @@ namespace IslandOS.UI
                 NativeSetForegroundWindow,
                 NativeGetWindowLong,
                 NativeSetWindowLong,
-                NativeApplyFrameChange)
+                NativeApplyFrameChange,
+                NativeGetWindowThreadId,
+                NativeGetCurrentThreadId,
+                NativeAttachThreadInput,
+                NativeBringWindowToTop)
         {
         }
 
@@ -75,7 +83,11 @@ namespace IslandOS.UI
                 setForegroundWindow,
                 (_, _) => 0,
                 (_, _, style) => style,
-                _ => true)
+                _ => true,
+                null,
+                null,
+                null,
+                null)
         {
         }
 
@@ -88,6 +100,35 @@ namespace IslandOS.UI
             Func<IntPtr, bool> applyFrameChange = null,
             Action<string, Exception> errorLogger = null,
             Func<long> getTickCount = null)
+            : this(
+                getForegroundWindow,
+                isWindow,
+                setForegroundWindow,
+                getWindowLong,
+                setWindowLong,
+                applyFrameChange,
+                null,
+                null,
+                null,
+                null,
+                errorLogger,
+                getTickCount)
+        {
+        }
+
+        internal IslandFocusCoordinator(
+            Func<IntPtr> getForegroundWindow,
+            Func<IntPtr, bool> isWindow,
+            Func<IntPtr, bool> setForegroundWindow,
+            Func<IntPtr, int, int> getWindowLong,
+            Func<IntPtr, int, int, int> setWindowLong,
+            Func<IntPtr, bool> applyFrameChange,
+            Func<IntPtr, uint> getWindowThreadId,
+            Func<uint> getCurrentThreadId,
+            Func<uint, uint, bool, bool> attachThreadInput,
+            Func<IntPtr, bool> bringWindowToTop,
+            Action<string, Exception> errorLogger = null,
+            Func<long> getTickCount = null)
         {
             _getForegroundWindow = getForegroundWindow ?? throw new ArgumentNullException(nameof(getForegroundWindow));
             _isWindow = isWindow ?? throw new ArgumentNullException(nameof(isWindow));
@@ -95,6 +136,10 @@ namespace IslandOS.UI
             _getWindowLong = getWindowLong ?? throw new ArgumentNullException(nameof(getWindowLong));
             _setWindowLong = setWindowLong ?? throw new ArgumentNullException(nameof(setWindowLong));
             _applyFrameChange = applyFrameChange ?? (_ => true);
+            _getWindowThreadId = getWindowThreadId;
+            _getCurrentThreadId = getCurrentThreadId;
+            _attachThreadInput = attachThreadInput;
+            _bringWindowToTop = bringWindowToTop;
             _errorLogger = errorLogger;
             _getTickCount = getTickCount ?? (() => Environment.TickCount64);
         }
@@ -321,7 +366,9 @@ namespace IslandOS.UI
         }
 
         /// <summary>
-        /// Brings the island window to the foreground.
+        /// Brings the island window to the foreground, falling back to a temporary
+        /// AttachThreadInput + BringWindowToTop retry when Windows' foreground lock
+        /// blocks a direct SetForegroundWindow call.
         /// </summary>
         public bool TryActivateIslandWindow(IntPtr islandHwnd)
         {
@@ -332,7 +379,54 @@ namespace IslandOS.UI
 
             try
             {
-                return _setForegroundWindow(islandHwnd);
+                if (_setForegroundWindow(islandHwnd))
+                {
+                    return true;
+                }
+
+                if (_getForegroundWindow() == islandHwnd)
+                {
+                    return true;
+                }
+
+                if (_getWindowThreadId == null || _getCurrentThreadId == null || _attachThreadInput == null)
+                {
+                    return false;
+                }
+
+                IntPtr fgHwnd = _getForegroundWindow();
+                if (fgHwnd == IntPtr.Zero || fgHwnd == islandHwnd)
+                {
+                    return fgHwnd == islandHwnd;
+                }
+
+                uint fgThread = _getWindowThreadId(fgHwnd);
+                uint currentThread = _getCurrentThreadId();
+                if (fgThread == 0 || currentThread == 0 || fgThread == currentThread)
+                {
+                    return false;
+                }
+
+                bool attached = false;
+                try
+                {
+                    attached = _attachThreadInput(fgThread, currentThread, true);
+                    _bringWindowToTop?.Invoke(islandHwnd);
+                    if (_setForegroundWindow(islandHwnd))
+                    {
+                        return true;
+                    }
+
+                    return _getForegroundWindow() == islandHwnd;
+                }
+                finally
+                {
+                    if (attached)
+                    {
+                        try { _attachThreadInput(fgThread, currentThread, false); }
+                        catch (Exception ex) { UiExceptionGuard.LogException("IslandFocusCoordinator.TryActivateIslandWindow detach failed", ex, _errorLogger); }
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -534,6 +628,26 @@ namespace IslandOS.UI
             int cx,
             int cy,
             uint uFlags);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint NativeGetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint NativeGetCurrentThreadId();
+
+        [DllImport("user32.dll", EntryPoint = "AttachThreadInput")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool NativeAttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+        [DllImport("user32.dll", EntryPoint = "BringWindowToTop")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool NativeBringWindowToTop(IntPtr hWnd);
+
+        private static uint NativeGetWindowThreadId(IntPtr hWnd) => NativeGetWindowThreadProcessId(hWnd, out _);
 
         private static bool NativeApplyFrameChange(IntPtr hWnd)
         {
