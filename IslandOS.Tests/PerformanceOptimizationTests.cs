@@ -236,9 +236,42 @@ namespace IslandOS.Tests
 
             var trimmerRoots = RepoTestHelper.FindMsBuildItems(csproj, "TrimmerRootAssembly");
             Assert.Contains(trimmerRoots, item =>
+                string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "IslandOS", StringComparison.Ordinal));
+            Assert.Contains(trimmerRoots, item =>
                 string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "H.NotifyIcon.WinUI", StringComparison.Ordinal));
             Assert.Contains(trimmerRoots, item =>
                 string.Equals(RepoTestHelper.GetAttributeValue(item, "Include"), "H.NotifyIcon", StringComparison.Ordinal));
+            Assert.Equal("2", RepoTestHelper.RequireMsBuildProperty(csproj, "CsWinRTAotWarningLevel"));
+        }
+
+        [Fact]
+        public void WinUiCustomControlsAndWinRtExposedTypes_AreDeclaredPartialForCsWinRtTrimming()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            var expectedDeclarations = new (string RelativePath, string ExpectedSignature)[]
+            {
+                (Path.Combine("IslandOS.UI", "Controls", "AccessibleIconToggleButton.cs"), "public sealed partial class AccessibleIconToggleButton : ToggleButton"),
+                (Path.Combine("IslandOS.UI", "Controls", "AccessibleIconButton.cs"), "public sealed partial class AccessibleIconButton : Button"),
+                (Path.Combine("IslandOS.UI", "Controls", "SettingsToggleCard.xaml.cs"), "public sealed partial class SettingsToggleCard : UserControl"),
+                (Path.Combine("IslandOS.UI", "App.xaml.cs"), "public partial class App : Application"),
+                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public sealed partial class MainWindow : Window"),
+                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "internal sealed partial class TransparentDirectCompositionBackdrop : SystemBackdrop"),
+                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public sealed partial class ShelfItemTemplateSelector : DataTemplateSelector"),
+                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public partial class ShelfCardItem : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public partial class RelayCommand : System.Windows.Input.ICommand"),
+                (Path.Combine("IslandOS.UI", "ClipboardItem.cs"), "public partial class ClipboardItem : INotifyPropertyChanged, IClipboardFilterable"),
+                (Path.Combine("IslandOS.UI", "TaskItem.cs"), "public partial class TaskItem : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.UI", "WifiSessionModels.cs"), "public sealed partial class WifiSessionAppUsage : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.UI", "DataGuardModels.cs"), "public partial class DataGuardAppEntry : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.UI", "DataGuardModels.cs"), "public partial class DataGuardStatus : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.UI", "ClipboardPerformanceHelpers.cs"), "public partial class BatchObservableCollection<T> : ObservableCollection<T>"),
+            };
+
+            foreach (var (relativePath, expectedSignature) in expectedDeclarations)
+            {
+                string content = File.ReadAllText(Path.Combine(root, relativePath));
+                Assert.Contains(expectedSignature, content);
+            }
         }
 
         [Fact]

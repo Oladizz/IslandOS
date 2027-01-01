@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 
 namespace IslandOS.UI
 {
-    public class TaskItem : INotifyPropertyChanged
+    public partial class TaskItem : INotifyPropertyChanged
     {
         private static readonly PropertyChangedEventArgs DisplayTimeChangedArgs = new PropertyChangedEventArgs(nameof(DisplayTime));
 
