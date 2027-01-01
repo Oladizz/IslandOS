@@ -310,5 +310,96 @@ namespace IslandOS.Tests
             Assert.Contains("ClipboardCapturePolicy.ShouldInjectPaste", clickSnippet);
             Assert.Contains("TrySendCtrlVPaste()", clickSnippet);
         }
+
+        // ====================================================================
+        // 6. Captured Text Length Cap & Deterministic FNV-1a Image Path Tests
+        // ====================================================================
+
+        [Fact]
+        public void TruncateCapturedText_EnforcesCapAndPreservesValidUnicodeSurrogatePairs()
+        {
+            Assert.Null(ClipboardCapturePolicy.TruncateCapturedText(null));
+            Assert.Equal(string.Empty, ClipboardCapturePolicy.TruncateCapturedText(string.Empty));
+            Assert.Equal(string.Empty, ClipboardCapturePolicy.TruncateCapturedText("abc", maxLength: 0));
+
+            string shortText = "Hello IslandOS";
+            Assert.Equal(shortText, ClipboardCapturePolicy.TruncateCapturedText(shortText));
+
+            string oversized = new string('x', ClipboardCapturePolicy.MaxCapturedTextLength + 500);
+            string capped = ClipboardCapturePolicy.TruncateCapturedText(oversized);
+            Assert.Equal(ClipboardCapturePolicy.MaxCapturedTextLength, capped.Length);
+
+            // Place a surrogate pair ("😀" = 2 UTF-16 code units) straddling the cut boundary at index 4..5 with maxLength = 5.
+            string withEmojiAtBoundary = "abcd\U0001F600efg";
+            string safeSplit = ClipboardCapturePolicy.TruncateCapturedText(withEmojiAtBoundary, maxLength: 5);
+            Assert.Equal("abcd", safeSplit);
+            Assert.False(char.IsHighSurrogate(safeSplit[^1]));
+
+            // When maxLength = 6, the entire surrogate pair fits and is preserved intact.
+            string intactPair = ClipboardCapturePolicy.TruncateCapturedText(withEmojiAtBoundary, maxLength: 6);
+            Assert.Equal("abcd\U0001F600", intactPair);
+
+            // Edge case: single-char limit on leading surrogate pair returns empty instead of lone high surrogate.
+            Assert.Equal(string.Empty, ClipboardCapturePolicy.TruncateCapturedText("\U0001F600", maxLength: 1));
+        }
+
+        [Fact]
+        public void ComputeExplorerImageDestPath_UsesDeterministicFnv1aHash()
+        {
+            string imagesDir = Path.Combine(Path.GetTempPath(), "IslandOS_Fnv1a_Test");
+            string sourcePath = Path.Combine(Path.GetTempPath(), "Pictures", "shot.png");
+
+            string dest1 = ClipboardCapturePolicy.ComputeExplorerImageDestPath(sourcePath, imagesDir);
+            string dest2 = ClipboardCapturePolicy.ComputeExplorerImageDestPath(sourcePath, imagesDir);
+            Assert.NotNull(dest1);
+            Assert.Equal(dest1, dest2);
+
+            string normalized = Path.GetFullPath(sourcePath)
+                .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            if (OperatingSystem.IsWindows())
+            {
+                normalized = normalized.ToUpperInvariant();
+            }
+
+            uint expectedHash = ClipboardCapturePolicy.ComputeFnv1a32(normalized);
+            Assert.Equal(Path.Combine(imagesDir, $"file_{expectedHash:X8}_shot.png"), dest1);
+
+            // Known stable FNV-1a vector independent of per-process string.GetHashCode().
+            Assert.Equal(2166136261u, ClipboardCapturePolicy.ComputeFnv1a32(string.Empty));
+            Assert.Equal(ClipboardCapturePolicy.ComputeFnv1a32("abc"), ClipboardCapturePolicy.ComputeFnv1a32("abc"));
+            Assert.NotEqual(ClipboardCapturePolicy.ComputeFnv1a32("abc"), ClipboardCapturePolicy.ComputeFnv1a32("abd"));
+        }
+
+        [Fact]
+        public void MainWindow_WiresClipboardChipRecopyRoutingTopLineAndAsyncEncryptedSave()
+        {
+            string root = GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            // UpsertClipboardItemOnUI triggers chip unconditionally (both new and recopied items).
+            int upsertIdx = mainWindowCs.IndexOf("private void UpsertClipboardItemOnUI(", StringComparison.Ordinal);
+            int captureIdx = mainWindowCs.IndexOf("private async Task CaptureCurrentClipboardAsync()", StringComparison.Ordinal);
+            Assert.True(upsertIdx > 0 && captureIdx > upsertIdx);
+            string upsertBody = mainWindowCs.Substring(upsertIdx, captureIdx - upsertIdx);
+            Assert.Contains("TryShowClipboardConfirmationChip(incoming.IsImage);", upsertBody);
+            Assert.DoesNotContain("if (isNewItem)", upsertBody);
+
+            // SaveClipboardHistory schedules async encrypted writes via _jsonStore.
+            int saveIdx = mainWindowCs.IndexOf("private void SaveClipboardHistory()", StringComparison.Ordinal);
+            int deleteImgIdx = mainWindowCs.IndexOf("private void DeleteOrphanedClipboardImage(", StringComparison.Ordinal);
+            Assert.True(saveIdx > 0 && deleteImgIdx > saveIdx);
+            string saveBody = mainWindowCs.Substring(saveIdx, deleteImgIdx - saveIdx);
+            Assert.Contains("_jsonStore.ScheduleSaveEncrypted(", saveBody);
+            Assert.DoesNotContain("ClipboardSecurityHelper.SaveEncryptedJson(", saveBody);
+
+            // CaptureCurrentClipboardAsync truncates captured text via ClipboardCapturePolicy.
+            int nextMethodIdx = mainWindowCs.IndexOf("private void ClipboardListView_ItemClick(", captureIdx, StringComparison.Ordinal);
+            Assert.True(nextMethodIdx > captureIdx);
+            string captureBody = mainWindowCs.Substring(captureIdx, nextMethodIdx - captureIdx);
+            Assert.Contains("ClipboardCapturePolicy.TruncateCapturedText(", captureBody);
+
+            // CopyShelfItem_Click suppresses via _clipboardSequenceTracker and has no undeclared _lastClipboardSequenceNumber.
+            Assert.DoesNotContain("_lastClipboardSequenceNumber", mainWindowCs);
+        }
     }
 }
