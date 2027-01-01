@@ -387,9 +387,10 @@ namespace IslandOS.Tests
         {
             XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
-            // Collapsed capsule pill (21px radius), separated shadow host + clip container, obsidian gradient + 1px rim
+            // Collapsed square-cornered shell (8px radius, 138x42 original aspect ratio — NOT a 21px capsule pill)
             XElement rootLayout = RepoTestHelper.RequireByXName(doc, "RootLayout", "Grid");
             RepoTestHelper.AssertAttributeEquals(rootLayout, "Background", "Transparent");
+            RepoTestHelper.AssertAttributeEquals(rootLayout, "UseLayoutRounding", "True");
 
             RepoTestHelper.RequireByXName(doc, "ShellShadowHost", "Grid");
             XElement shellClipContainer = RepoTestHelper.RequireByXName(doc, "ShellClipContainer", "Grid");
@@ -400,24 +401,28 @@ namespace IslandOS.Tests
             RepoTestHelper.AssertAttributeEquals(rootBorder, "Height", "42");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "0");
             RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderBrush", "Transparent");
-            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "21");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "CornerRadius", "8");
             Assert.Contains(rootBorder.Elements(), e => e.Name.LocalName == "Border.Background");
             Assert.DoesNotContain(rootBorder.Elements(), e => e.Name.LocalName == "Border.BorderBrush");
 
             XElement rootGrid = RepoTestHelper.RequireByXName(doc, "RootGrid", "Grid");
-            RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "21");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "Width", "138");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "Height", "42");
+            RepoTestHelper.AssertAttributeEquals(rootGrid, "CornerRadius", "8");
             RepoTestHelper.AssertAttributeEquals(rootGrid, "HorizontalAlignment", "Center");
             RepoTestHelper.AssertAttributeEquals(rootGrid, "VerticalAlignment", "Top");
 
-            // GPU pill clip math matches the 21px full capsule collapsed pill geometry
-            Assert.Equal(21, IslandLayoutMath.CollapsedPillCornerRadiusDip);
+            // GPU clip math matches the crisp 8px collapsed square-cornered geometry (strictly < half-height, not a pill)
+            Assert.Equal(8, IslandLayoutMath.CollapsedPillCornerRadiusDip);
+            Assert.True(IslandLayoutMath.CollapsedPillCornerRadiusDip < IslandLayoutMath.CollapsedDefaultHeightDip / 2.0);
             Assert.Equal(14, IslandLayoutMath.NotificationCornerRadiusDip);
             Assert.Equal(16, IslandLayoutMath.ExpandedCardCornerRadiusDip);
             Assert.Equal(4, IslandLayoutMath.TopEdgeLineCornerRadiusDip);
             var clip = IslandLayoutMath.ComputePillClipBounds(138, 42, IslandLayoutMath.CollapsedPillCornerRadiusDip);
             Assert.Equal(138f, clip.WidthDip);
             Assert.Equal(42f, clip.HeightDip);
-            Assert.Equal(21f, clip.CornerRadiusDip);
+            Assert.Equal(8f, clip.CornerRadiusDip);
+            Assert.Equal(138f / 42f, clip.WidthDip / clip.HeightDip, precision: 5);
 
             // More modules opens on hover
             XElement moreTabsBtn = RepoTestHelper.RequireByXName(doc, "MoreTabsButton");
@@ -1118,6 +1123,60 @@ namespace IslandOS.Tests
             Assert.DoesNotContain("StopVoiceListeningAndFinalize();", codeBehind);
             Assert.Contains("RunUiAction(nameof(VoicePillStop_Click), StopVoiceListeningAndFinalizeAsync);", codeBehind);
             Assert.Contains("RunUiAction(nameof(VoicePollTimer_Tick), async () =>", codeBehind);
+        }
+
+        [Fact]
+        public void CollapsedShellAndIcons_HaveZeroOutlineStrokesAndIntegerPixelAlignedGeometry()
+        {
+            XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
+            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string semanticCueSource = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "Controls", "SemanticCueView.cs"));
+
+            // Zero 1px rim stroke on collapsed shell and no dead rim brush helper in code-behind
+            XElement rootBorder = RepoTestHelper.RequireByXName(doc, "RootBorder", "Border");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderThickness", "0");
+            RepoTestHelper.AssertAttributeEquals(rootBorder, "BorderBrush", "Transparent");
+            Assert.DoesNotContain("_obsidianShellRimBrush", codeBehind, StringComparison.Ordinal);
+            Assert.DoesNotContain("GetObsidianShellRimBrush", codeBehind, StringComparison.Ordinal);
+
+            // CollapsedExpandButton skips depth styling so ApplyDepthAndNoiseToTree cannot re-add a 1px stroke
+            XElement collapsedExpandBtn = RepoTestHelper.RequireByXName(doc, "CollapsedExpandButton", "Button");
+            Assert.True(
+                collapsedExpandBtn.Attributes().Any(a => a.Name.LocalName == "IslandStyling.SkipDepthStyling" && a.Value == "True"),
+                "CollapsedExpandButton must set IslandStyling.SkipDepthStyling=\"True\" to prevent 1px outline strokes.");
+
+            // Explicit layout rounding on RootLayout
+            XElement rootLayout = RepoTestHelper.RequireByXName(doc, "RootLayout", "Grid");
+            RepoTestHelper.AssertAttributeEquals(rootLayout, "UseLayoutRounding", "True");
+
+            // CollapsedContent and TopNav must not contain fractional DIP geometry/icon/font attributes
+            string[] integerGeometryAttrs =
+            {
+                "Width", "Height", "FontSize", "GlyphSize", "RadiusX", "RadiusY", "CenterX", "CenterY", "Spacing", "CornerRadius"
+            };
+
+            foreach (string sectionName in new[] { "CollapsedContent", "TopNav" })
+            {
+                XElement section = RepoTestHelper.RequireByXName(doc, sectionName);
+                foreach (XElement element in section.DescendantsAndSelf())
+                {
+                    foreach (string attrName in integerGeometryAttrs)
+                    {
+                        string val = RepoTestHelper.GetAttributeValue(element, attrName);
+                        if (string.IsNullOrWhiteSpace(val)) continue;
+                        if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double numeric))
+                        {
+                            Assert.True(
+                                numeric == Math.Truncate(numeric),
+                                $"Fractional DIP value {attrName}=\"{val}\" found on <{element.Name.LocalName}> inside {sectionName}.");
+                        }
+                    }
+                }
+            }
+
+            // SemanticCueView uses integer DIP meter/font defaults
+            Assert.DoesNotContain("new PropertyMetadata(11.5,", semanticCueSource, StringComparison.Ordinal);
+            Assert.DoesNotContain("CornerRadius(1.5)", semanticCueSource, StringComparison.Ordinal);
         }
     }
 }

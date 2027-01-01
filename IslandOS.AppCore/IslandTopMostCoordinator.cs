@@ -12,11 +12,14 @@ namespace IslandOS.UI
         public static readonly IntPtr HwndTopMost = new(-1);
         public const int GwlExStyle = -20;
         public const int WsExTopMost = 0x00000008;
+        public const int WsExToolWindow = 0x00000080;
+        public const int WsExAppWindow = 0x00040000;
         public const uint WmWindowPosChanged = 0x0047;
 
         public const uint SwpNoSize = 0x0001;
         public const uint SwpNoMove = 0x0002;
         public const uint SwpNoActivate = 0x0010;
+        public const uint SwpFrameChanged = 0x0020;
         public const uint SwpNoOwnerZOrder = 0x0200;
 
         /// <summary>
@@ -24,6 +27,12 @@ namespace IslandOS.UI
         /// preserves position/size, never activates or steals focus, and preserves owner z-order.
         /// </summary>
         public const uint TopMostNoActivateFlags = SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder;
+
+        /// <summary>
+        /// Flags passed to SetWindowPos when flushing GWL_STYLE / GWL_EXSTYLE frame changes atomically
+        /// while asserting HWND_TOPMOST without activating or stealing focus.
+        /// </summary>
+        public const uint TopMostFrameChangedFlags = TopMostNoActivateFlags | SwpFrameChanged;
 
         private readonly Func<IntPtr, int, int> _getWindowLong;
         private readonly Func<IntPtr, IntPtr, int, int, int, int, uint, bool> _setWindowPos;
@@ -81,10 +90,27 @@ namespace IslandOS.UI
         }
 
         /// <summary>
+        /// Applies WS_EX_TOOLWINDOW (when hidden from task switchers) or WS_EX_APPWINDOW (when shown),
+        /// while preserving WS_EX_TOPMOST and all unrelated extended style bits.
+        /// </summary>
+        public static int ApplyOverlayExStyle(int exStyle, bool showInSwitchers)
+        {
+            int updated = showInSwitchers
+                ? (exStyle & ~WsExToolWindow) | WsExAppWindow
+                : (exStyle | WsExToolWindow) & ~WsExAppWindow;
+            return updated | WsExTopMost;
+        }
+
+        /// <summary>
         /// Re-asserts HWND_TOPMOST z-order using SWP_NOACTIVATE so the island stays visible above
         /// other windows without stealing foreground focus.
         /// </summary>
-        public bool EnsureTopMost(IntPtr hwnd, bool isHidden, bool isDisposed, bool hasOpenPopups)
+        public bool EnsureTopMost(
+            IntPtr hwnd,
+            bool isHidden,
+            bool isDisposed,
+            bool hasOpenPopups,
+            bool frameChanged = false)
         {
             if (hwnd == IntPtr.Zero || !ShouldAssertTopMost(isHidden, isDisposed, hasOpenPopups))
             {
@@ -93,6 +119,7 @@ namespace IslandOS.UI
 
             try
             {
+                uint flags = frameChanged ? TopMostFrameChangedFlags : TopMostNoActivateFlags;
                 return _setWindowPos(
                     hwnd,
                     HwndTopMost,
@@ -100,7 +127,7 @@ namespace IslandOS.UI
                     0,
                     0,
                     0,
-                    TopMostNoActivateFlags);
+                    flags);
             }
             catch
             {

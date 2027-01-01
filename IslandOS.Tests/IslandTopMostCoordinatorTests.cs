@@ -104,12 +104,56 @@ namespace IslandOS.Tests
         }
 
         [Fact]
+        public void EnsureTopMost_IncludesSwpFrameChangedWhenRequested()
+        {
+            uint capturedFlags = 0;
+            var coordinator = new IslandTopMostCoordinator(
+                getWindowLong: (_, _) => 0,
+                setWindowPos: (_, _, _, _, _, _, flags) =>
+                {
+                    capturedFlags = flags;
+                    return true;
+                });
+
+            bool applied = coordinator.EnsureTopMost(
+                new IntPtr(0x1234),
+                isHidden: false,
+                isDisposed: false,
+                hasOpenPopups: false,
+                frameChanged: true);
+
+            Assert.True(applied);
+            Assert.Equal(IslandTopMostCoordinator.TopMostFrameChangedFlags, capturedFlags);
+            Assert.NotEqual(0u, capturedFlags & IslandTopMostCoordinator.SwpFrameChanged);
+            Assert.NotEqual(0u, capturedFlags & IslandTopMostCoordinator.SwpNoActivate);
+        }
+
+        [Fact]
+        public void ApplyOverlayExStyle_SetsToolWindowWhenHiddenFromSwitchersAndPreservesTopMost()
+        {
+            int initialExStyle = IslandTopMostCoordinator.WsExAppWindow | 0x08000000;
+
+            int hiddenExStyle = IslandTopMostCoordinator.ApplyOverlayExStyle(initialExStyle, showInSwitchers: false);
+            Assert.NotEqual(0, hiddenExStyle & IslandTopMostCoordinator.WsExToolWindow);
+            Assert.NotEqual(0, hiddenExStyle & IslandTopMostCoordinator.WsExTopMost);
+            Assert.Equal(0, hiddenExStyle & IslandTopMostCoordinator.WsExAppWindow);
+            Assert.NotEqual(0, hiddenExStyle & 0x08000000);
+
+            int shownExStyle = IslandTopMostCoordinator.ApplyOverlayExStyle(hiddenExStyle, showInSwitchers: true);
+            Assert.NotEqual(0, shownExStyle & IslandTopMostCoordinator.WsExAppWindow);
+            Assert.NotEqual(0, shownExStyle & IslandTopMostCoordinator.WsExTopMost);
+            Assert.Equal(0, shownExStyle & IslandTopMostCoordinator.WsExToolWindow);
+        }
+
+        [Fact]
         public void MainWindowCodeBehind_WiresAlwaysOnTopEnforcementAndRecovery()
         {
             string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
 
             Assert.Contains("private readonly IslandTopMostCoordinator _topMostCoordinator = new IslandTopMostCoordinator();", codeBehind);
-            Assert.Contains("_topMostCoordinator.EnsureTopMost(_hwnd, _isHidden, _hardwareMonitorsDisposed, HasOpenPopups());", codeBehind);
+            Assert.Contains("_topMostCoordinator.EnsureTopMost(_hwnd, _isHidden, _hardwareMonitorsDisposed, HasOpenPopups(), frameChanged);", codeBehind);
+            Assert.Contains("IslandTopMostCoordinator.ApplyOverlayExStyle(exStyle, showInSwitchers);", codeBehind);
+            Assert.Contains("EnsureAlwaysOnTop(frameChanged: true);", codeBehind);
             Assert.Contains("RegisterTopMostForegroundHook();", codeBehind);
             Assert.Contains("UnregisterTopMostForegroundHook();", codeBehind);
             Assert.Contains("IslandTopMostCoordinator.WmWindowPosChanged", codeBehind);
