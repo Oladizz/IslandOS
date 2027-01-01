@@ -204,8 +204,8 @@ namespace IslandOS.UI
         public const double CollapsedMediaChromeWidthDip = 74; // 28 art + 2*10 spacing + 21 waveform + 5 safety buffer
         public const double DefaultMediaTrackTitleMaxWidthDip = 110;
         public const double MinMediaTrackTitleMaxWidthDip = 48;
-        public const double MinCollapsedMediaNoTitleWidthDip = 165;
-        public const double MinCollapsedMediaWithTitleWidthDip = 225;
+        public const double MinCollapsedMediaNoTitleWidthDip = 166;
+        public const double MinCollapsedMediaWithTitleWidthDip = 226;
 
         public const double RamBadgeWidthDip = 54;
         public const double DataGuardBadgeWidthDip = 22;
@@ -240,7 +240,9 @@ namespace IslandOS.UI
         public const int TabCrossfadeDurationMs = 140;
         public const float TabCrossfadeSlideDistanceDip = 4.0f;
 
-        public const double CollapsedPillCornerRadiusDip = 21;
+        public const double CollapsedInitialWidthDip = 138;
+        public const double CollapsedDefaultHeightDip = 42;
+        public const double CollapsedPillCornerRadiusDip = 8;
         public const double NotificationCornerRadiusDip = 14;
         public const double ExpandedCardCornerRadiusDip = 16;
         public const double TopEdgeLineCornerRadiusDip = 4;
@@ -412,8 +414,8 @@ namespace IslandOS.UI
                 return TopEdgeLineCornerRadiusDip;
             }
 
-            double capsuleRadius = targetHeightDip / 2.0;
-            return Math.Clamp(capsuleRadius, MinPillRadiusDip, CollapsedPillCornerRadiusDip);
+            double maxRadius = Math.Max(MinPillRadiusDip, targetHeightDip / 2.0);
+            return Math.Clamp(CollapsedPillCornerRadiusDip, MinPillRadiusDip, maxRadius);
         }
 
         public static double ComputeEffectiveShellOffsetY(CollapsedShellStyle style, double customOffsetY)

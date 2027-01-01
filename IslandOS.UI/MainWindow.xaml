@@ -11,6 +11,7 @@
     <!-- The window is a fixed-size GPU-composited transparent canvas clipped by a CompositionGeometricClip.
          Only the GPU rounded-rectangle clip updates per frame during spring transitions (no per-frame XAML layout, GDI region rebuild, or window resize). -->
     <Grid x:Name="RootLayout"
+          UseLayoutRounding="True"
           Background="Transparent"
           PointerEntered="Island_PointerEntered"
           PointerMoved="Island_PointerMoved"
@@ -53,7 +54,7 @@
                     Height="42"
                     BorderBrush="Transparent"
                     BorderThickness="0"
-                    CornerRadius="21"
+                    CornerRadius="8"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Top"
                     IsHitTestVisible="False">
@@ -69,7 +70,7 @@
                 </Border.RenderTransform>
             </Border>
 
-            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="21" HorizontalAlignment="Center" VerticalAlignment="Top">
+            <Grid x:Name="RootGrid" Width="138" Height="42" CornerRadius="8" HorizontalAlignment="Center" VerticalAlignment="Top">
 
                 <!-- 1. COLLAPSED COMPACT PILL STATE (Interactive: click, keyboard, scroll, drag when unlocked) -->
                 <Grid x:Name="CollapsedContent"
@@ -143,7 +144,7 @@
                                     <StackPanel x:Name="MetricsSlide" Orientation="Horizontal" Spacing="5" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
                                         <FontIcon x:Name="MetricsSlideIcon" Glyph="&#xE9D9;" FontSize="13" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="MetricsSlideText" Text="RAM 0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="MetricsSlideText" Text="RAM 0%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
                                     </StackPanel>
 
                                     <!-- Slide 4: Battery % -->
@@ -186,10 +187,10 @@
                                            MaxLines="1"/>
 
                                 <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-                                    <Rectangle Width="3" Height="15" Fill="#1DB954" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.35" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
-                                    <Rectangle Width="3" Height="15" Fill="#34D399" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.7" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
-                                    <Rectangle Width="3" Height="15" Fill="#38BDF8" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.95" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
-                                    <Rectangle Width="3" Height="15" Fill="#A855F7" RadiusX="1.5" RadiusY="1.5" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.55" CenterY="7.5"/></Rectangle.RenderTransform></Rectangle>
+                                    <Rectangle Width="3" Height="14" Fill="#1DB954" RadiusX="1" RadiusY="1" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave1" ScaleY="0.35" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                                    <Rectangle Width="3" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave2" ScaleY="0.7" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                                    <Rectangle Width="3" Height="14" Fill="#38BDF8" RadiusX="1" RadiusY="1" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave3" ScaleY="0.95" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                                    <Rectangle Width="3" Height="14" Fill="#A855F7" RadiusX="1" RadiusY="1" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="Wave4" ScaleY="0.55" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
@@ -248,7 +249,7 @@
                                     Click="CollapsedMicMuteIndicator_Click"
                                     ToolTipService.ToolTip="Microphone muted — click to open System"
                                     AutomationProperties.Name="Microphone muted. Open System module">
-                                <FontIcon Glyph="&#xF781;" FontSize="10.5" Foreground="#F87171" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <FontIcon Glyph="&#xF781;" FontSize="12" Foreground="#F87171" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             </Button>
 
                             <!-- Persistent High RAM Warning Pill Badge -->
@@ -350,7 +351,7 @@
                                     Click="CollapsedVoicePrompt_Click"
                                     ToolTipService.ToolTip="Speak to type (Lola)"
                                     AutomationProperties.Name="Start voice typing">
-                                <FontIcon Glyph="&#xE720;" FontSize="10.5" Foreground="#22D3EE" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <FontIcon Glyph="&#xE720;" FontSize="12" Foreground="#22D3EE" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             </Button>
 
                             <!-- Keep Awake Active Pill Badge -->
@@ -466,7 +467,7 @@
                                     AutomationProperties.Name="Update ready. Open Settings to install">
                                 <controls:SemanticCueView x:Name="CollapsedUpdateCue"
                                                           Glyph="&#xE896;"
-                                                          GlyphSize="10.5"
+                                                          GlyphSize="12"
                                                           GlyphForeground="#34D399"
                                                           StateIndicator="Active"/>
                             </Button>
@@ -563,7 +564,7 @@
                                 VerticalAlignment="Center"
                                 AutomationProperties.Name="Volume"
                                 ValueChanged="OsdHudSlider_ValueChanged"/>
-                        <TextBlock x:Name="OsdHudValueText" Text="50%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" Width="34" TextAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                        <TextBlock x:Name="OsdHudValueText" Text="50%" Foreground="White" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="Bold" Width="34" TextAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"/>
                     </StackPanel>
 
                     <!-- Unified System Alert Pill: Wi-Fi / Ethernet / Bluetooth / High RAM / Caps Lock -->
@@ -580,7 +581,7 @@
                             <FontIcon x:Name="DeviceAlertIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             <Border x:Name="DeviceAlertStateIndicator" Width="10" Height="2" CornerRadius="1" Background="#34D399" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                         </Grid>
-                        <TextBlock x:Name="DeviceAlertSubtitle" Text="" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" MaxWidth="135" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        <TextBlock x:Name="DeviceAlertSubtitle" Text="" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="Bold" MaxWidth="135" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" Visibility="Collapsed"/>
                     </StackPanel>
 
                     <!-- Battery State (Strictly Exclusive, Centered) -->
@@ -630,12 +631,12 @@
                                 AutomationProperties.LandmarkType="Custom"
                                 AutomationProperties.LocalizedLandmarkType="Recording controls"
                                 AutomationProperties.Name="Screen recording controls">
-                        <FontIcon x:Name="RecPillStatusIcon" Glyph="&#xE7C8;" FontSize="11.5" Foreground="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        <FontIcon x:Name="RecPillStatusIcon" Glyph="&#xE7C8;" FontSize="12" Foreground="#EF4444" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         <TextBlock x:Name="RecPillTimerText"
                                    Text="00:00"
                                    Foreground="White"
                                    FontFamily="Segoe UI Variable Display, Segoe UI"
-                                   FontSize="12.5"
+                                   FontSize="12"
                                    FontWeight="Bold"
                                    MinWidth="40"
                                    VerticalAlignment="Center"
@@ -643,9 +644,9 @@
                         <controls:AccessibleIconToggleButton x:Name="RecPillPauseBtn" Click="RecPillPause_Click" IsChecked="False" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="Pause recording (Ctrl+Shift+P)" UncheckedGlyph="&#xE769;" CheckedGlyph="&#xE768;" GlyphSize="11" GlyphForeground="#F4F4F6"/>
                         <controls:AccessibleIconToggleButton x:Name="RecPillMicBtn" Click="RecPillMic_Click" IsChecked="True" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="Microphone on (Ctrl+Shift+M)" CheckedGlyph="&#xE720;" UncheckedGlyph="&#xEC54;" GlyphSize="11" GlyphForeground="#34D399"/>
                         <StackPanel x:Name="RecPillMicMeter" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Height="16">
-                            <Rectangle Width="2.5" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar1" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="2.5" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar2" ScaleY="0.25" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="2.5" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar3" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar1" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar2" ScaleY="0.25" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="3" Height="14" Fill="#34D399" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="RecPillMicBar3" ScaleY="0.2" CenterY="7"/></Rectangle.RenderTransform></Rectangle>
                         </StackPanel>
                         <controls:AccessibleIconToggleButton x:Name="RecPillNcBtn" Click="RecPillNc_Click" IsChecked="True" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="Noise cancellation on (Ctrl+Shift+N)" CheckedGlyph="&#xE9D2;" UncheckedGlyph="&#xE9D2;" GlyphSize="11" GlyphForeground="#22D3EE"/>
                         <controls:AccessibleIconToggleButton x:Name="RecPillCcBtn" Click="RecPillCc_Click" IsChecked="False" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="Video captions off (.srt)" CheckedGlyph="&#xED1E;" UncheckedGlyph="&#xED1E;" GlyphSize="11" GlyphForeground="#8E95A2"/>
@@ -665,12 +666,12 @@
                                 Opacity="0"
                                 Visibility="Collapsed">
                         <FontIcon x:Name="VoicePillModeIcon" Glyph="&#xE720;" FontSize="12" Foreground="#22D3EE" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                        <StackPanel Orientation="Horizontal" Spacing="2.5" VerticalAlignment="Center" Height="16">
-                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar1" ScaleY="0.22" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar2" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="2.5" Height="16" Fill="#38BDF8" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar3" ScaleY="0.50" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar4" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
-                            <Rectangle Width="2.5" Height="16" Fill="#22D3EE" RadiusX="1.2" RadiusY="1.2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar5" ScaleY="0.22" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                        <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" Height="16">
+                            <Rectangle Width="2" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar1" ScaleY="0.22" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar2" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2" Height="16" Fill="#38BDF8" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar3" ScaleY="0.50" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar4" ScaleY="0.35" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
+                            <Rectangle Width="2" Height="16" Fill="#22D3EE" RadiusX="1" RadiusY="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"><Rectangle.RenderTransform><ScaleTransform x:Name="VoicePillBar5" ScaleY="0.22" CenterY="8"/></Rectangle.RenderTransform></Rectangle>
                         </StackPanel>
                         <TextBlock x:Name="VoicePillLiveText"
                                    Text=""
@@ -691,8 +692,8 @@
                     <!-- Minimal Top Edge Line (White on dark backgrounds, Black on light backgrounds) -->
                     <Border x:Name="CollapsedTopLine"
                             Width="112"
-                            Height="5"
-                            CornerRadius="2.5"
+                            Height="4"
+                            CornerRadius="2"
                             Background="#EBFFFFFF"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Top"
@@ -979,10 +980,10 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="TopCommandResultBadge" Grid.Column="0" Background="#2238BDF8" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
-                                    <TextBlock x:Name="TopCommandResultBadgeText" Text="CALC" Foreground="#38BDF8" FontSize="9.5" FontWeight="Bold"/>
+                                    <TextBlock x:Name="TopCommandResultBadgeText" Text="CALC" Foreground="#38BDF8" FontSize="10" FontWeight="Bold"/>
                                 </Border>
                                 <TextBlock x:Name="TopCommandResultText" Grid.Column="1" Foreground="#F8FAFC" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                                <TextBlock x:Name="TopCommandResultHint" Grid.Column="2" Text="Enter to copy" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="TopCommandResultHint" Grid.Column="2" Text="Enter to copy" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>
                     </StackPanel>

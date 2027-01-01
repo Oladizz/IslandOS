@@ -70,7 +70,7 @@ namespace IslandOS.UI.Controls
                 nameof(ValueFontSize),
                 typeof(double),
                 typeof(SemanticCueView),
-                new PropertyMetadata(11.5, OnValueFontSizeChanged));
+                new PropertyMetadata(11.0, OnValueFontSizeChanged));
 
         public static readonly DependencyProperty ValueFontWeightProperty =
             DependencyProperty.Register(
@@ -148,7 +148,7 @@ namespace IslandOS.UI.Controls
             _valueTextBlock = new TextBlock
             {
                 FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
-                FontSize = 11.5,
+                FontSize = 11.0,
                 FontWeight = FontWeights.Bold,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -159,8 +159,8 @@ namespace IslandOS.UI.Controls
             _meterFill = new Border
             {
                 Width = 0,
-                Height = 3,
-                CornerRadius = new CornerRadius(1.5),
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false
@@ -170,8 +170,8 @@ namespace IslandOS.UI.Controls
             _meterTrack = new Border
             {
                 Width = MeterTrackWidthDip,
-                Height = 3,
-                CornerRadius = new CornerRadius(1.5),
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
                 Background = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
                 VerticalAlignment = VerticalAlignment.Center,
                 Visibility = Visibility.Collapsed,
