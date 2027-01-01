@@ -276,6 +276,216 @@ namespace IslandOS.UI
         }
     }
 
+    /// <summary>
+    /// Event-driven low-memory pressure monitor backed by Win32
+    /// <c>CreateMemoryResourceNotification(LowMemoryResourceNotification)</c>.
+    /// Blocks on a kernel notification handle with zero periodic polling while memory is healthy.
+    /// </summary>
+    public sealed class MemoryPressureMonitor : IDisposable
+    {
+        private const int LowMemoryResourceNotification = 0;
+        private const uint WAIT_OBJECT_0 = 0x00000000;
+        private const uint WAIT_TIMEOUT = 0x00000102;
+        private const uint INFINITE = 0xFFFFFFFF;
+        private const uint DefaultSignalCooldownMs = 45_000;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr CreateMemoryResourceNotification(int notificationType);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr CreateEventW(
+            IntPtr lpEventAttributes,
+            [MarshalAs(UnmanagedType.Bool)] bool bManualReset,
+            [MarshalAs(UnmanagedType.Bool)] bool bInitialState,
+            string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetEvent(IntPtr hEvent);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint WaitForMultipleObjects(
+            uint nCount,
+            IntPtr[] lpHandles,
+            [MarshalAs(UnmanagedType.Bool)] bool bWaitAll,
+            uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private readonly object _sync = new object();
+        private readonly MonitorLifecycleState _lifecycle = new MonitorLifecycleState();
+        private readonly uint _cooldownMs;
+
+        private IntPtr _memoryHandle;
+        private IntPtr _stopEvent;
+        private Thread _waitThread;
+        private int _disposed;
+
+        public MemoryPressureMonitor(uint cooldownMs = DefaultSignalCooldownMs)
+        {
+            _cooldownMs = cooldownMs > 0 ? cooldownMs : DefaultSignalCooldownMs;
+        }
+
+        /// <summary>
+        /// Raised on a background thread when Windows signals low physical memory pressure.
+        /// </summary>
+        public event Action LowMemoryDetected;
+
+        public bool IsRunning => _lifecycle.IsRunning;
+
+        public void Start()
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            lock (_sync)
+            {
+                if (!_lifecycle.TryStart())
+                {
+                    return;
+                }
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    return;
+                }
+
+                IntPtr memHandle = CreateMemoryResourceNotification(LowMemoryResourceNotification);
+                if (memHandle == IntPtr.Zero)
+                {
+                    _lifecycle.ResetForFailure();
+                    return;
+                }
+
+                IntPtr stopEvent = CreateEventW(IntPtr.Zero, bManualReset: true, bInitialState: false, lpName: null);
+                if (stopEvent == IntPtr.Zero)
+                {
+                    CloseHandle(memHandle);
+                    _lifecycle.ResetForFailure();
+                    return;
+                }
+
+                _memoryHandle = memHandle;
+                _stopEvent = stopEvent;
+                _waitThread = new Thread(() => WaitLoop(memHandle, stopEvent))
+                {
+                    IsBackground = true,
+                    Name = "IslandOS.LowMemoryNotificationWorker"
+                };
+                _waitThread.Start();
+            }
+        }
+
+        public void Stop()
+        {
+            IntPtr memHandle;
+            IntPtr stopEvent;
+            Thread waitThread;
+
+            lock (_sync)
+            {
+                if (!_lifecycle.TryStop())
+                {
+                    return;
+                }
+
+                memHandle = _memoryHandle;
+                stopEvent = _stopEvent;
+                waitThread = _waitThread;
+                _memoryHandle = IntPtr.Zero;
+                _stopEvent = IntPtr.Zero;
+                _waitThread = null;
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                if (stopEvent != IntPtr.Zero)
+                {
+                    try { SetEvent(stopEvent); } catch { }
+                }
+
+                if (waitThread != null && waitThread != Thread.CurrentThread)
+                {
+                    try { waitThread.Join(500); } catch { }
+                }
+
+                if (memHandle != IntPtr.Zero)
+                {
+                    try { CloseHandle(memHandle); } catch { }
+                }
+                if (stopEvent != IntPtr.Zero)
+                {
+                    try { CloseHandle(stopEvent); } catch { }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            Stop();
+        }
+
+        private void WaitLoop(IntPtr memHandle, IntPtr stopEvent)
+        {
+            var handles = new[] { stopEvent, memHandle };
+            try
+            {
+                while (_lifecycle.IsRunning && Volatile.Read(ref _disposed) == 0)
+                {
+                    // Index 0 = stopEvent (checked first), Index 1 = low-memory notification handle.
+                    uint waitResult = WaitForMultipleObjects(2, handles, bWaitAll: false, dwMilliseconds: INFINITE);
+                    if (waitResult == WAIT_OBJECT_0)
+                    {
+                        // Stop signaled.
+                        break;
+                    }
+
+                    if (waitResult == WAIT_OBJECT_0 + 1)
+                    {
+                        if (!_lifecycle.IsRunning || Volatile.Read(ref _disposed) != 0)
+                        {
+                            break;
+                        }
+
+                        UiExceptionGuard.RaiseSafely("MemoryPressureMonitor.LowMemoryDetected", LowMemoryDetected);
+
+                        // LowMemoryResourceNotification stays signaled while pressure persists;
+                        // wait interruptibly on stopEvent for the cooldown window before re-arming.
+                        uint cooldownWait = WaitForSingleObject(stopEvent, _cooldownMs);
+                        if (cooldownWait != WAIT_TIMEOUT)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        // WAIT_FAILED or unexpected handle state — exit cleanly instead of spinning.
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MemoryPressureMonitor.WaitLoop failed", ex);
+            }
+        }
+    }
+
     public static class AudioVolumeController
     {
         private static readonly Guid CLSID_MMDeviceEnumerator = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");

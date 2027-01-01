@@ -93,6 +93,32 @@ namespace IslandOS.UI
                     || voiceTriggerMode == VoiceTriggerMode.AutoListenOnFocus);
         }
 
+        public static bool ShouldMonitorLowMemory(
+            bool isHidden,
+            bool isExpanded,
+            string activeTab,
+            bool ramAlertEnabled)
+        {
+            if (isHidden || !ramAlertEnabled) return false;
+            if (IsSystemPanelVisible(isHidden, isExpanded, activeTab)) return false;
+            return true;
+        }
+
+        public static bool ShouldMonitorTextFocus(
+            bool isHidden,
+            bool isExpanded,
+            bool isRecordingActive,
+            bool isVoiceListeningActive,
+            VoiceTriggerMode voiceTriggerMode)
+        {
+            return ShouldRunTextFocusTimer(
+                isHidden,
+                isExpanded,
+                isRecordingActive,
+                isVoiceListeningActive,
+                voiceTriggerMode);
+        }
+
         public static bool ShouldMonitorCapsLock(bool showSystemHuds, bool isHidden, bool isExpanded)
         {
             return showSystemHuds && !isHidden && !isExpanded;

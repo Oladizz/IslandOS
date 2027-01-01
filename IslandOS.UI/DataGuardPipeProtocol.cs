@@ -29,11 +29,22 @@ namespace IslandOS.UI
         public const int MaxBlockedEventsPerResponse = 32;
         public const int MaxBlockedEvents = DataGuardBlockedEventBuffer.DefaultCapacity;
         public const string HelperFlag = "--data-guard-helper";
+        public const string EventPipeSuffix = ".events";
 
         public static string GeneratePipeName()
         {
             byte[] entropy = RandomNumberGenerator.GetBytes(16);
             return "IslandOS.DataGuard." + Convert.ToHexString(entropy);
+        }
+
+        public static string GetEventPipeName(string commandPipeName)
+        {
+            if (string.IsNullOrWhiteSpace(commandPipeName))
+            {
+                throw new ArgumentException("Command pipe name must not be null or empty.", nameof(commandPipeName));
+            }
+
+            return commandPipeName + EventPipeSuffix;
         }
 
         public static Task WriteMessageAsync<T>(Stream stream, T message, CancellationToken ct = default)
