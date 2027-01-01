@@ -11,6 +11,9 @@
 /IslandOS.Tests/obj/
 /IslandOS.UI.Tests/bin/
 /IslandOS.UI.Tests/obj/
+/IslandOS.UI.E2ETests/bin/
+/IslandOS.UI.E2ETests/obj/
+/e2e-artifacts/
 .vs/
 *.user
 *.suo

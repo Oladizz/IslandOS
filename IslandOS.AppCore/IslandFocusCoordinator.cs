@@ -34,6 +34,7 @@ namespace IslandOS.UI
         private const uint SwpNoZOrder = 0x0004;
         private const uint SwpNoActivate = 0x0010;
         private const uint SwpFrameChanged = 0x0020;
+        private const long SelfDemoteCollapseSuppressionMs = 350;
 
         private readonly Func<IntPtr> _getForegroundWindow;
         private readonly Func<IntPtr, bool> _isWindow;
@@ -46,6 +47,10 @@ namespace IslandOS.UI
         private readonly Func<uint, uint, bool, bool> _attachThreadInput;
         private readonly Func<IntPtr, bool> _bringWindowToTop;
         private readonly Action<string, Exception> _errorLogger;
+        private readonly Func<long> _getTickCount;
+        private bool _isSelfDemoting;
+        private IntPtr _lastSelfDemotedTargetHwnd = IntPtr.Zero;
+        private long _lastSelfDemoteTick = -SelfDemoteCollapseSuppressionMs - 1;
 
         public IslandActivationSource ActivationSource { get; private set; } = IslandActivationSource.None;
         public IntPtr PreviousForegroundHwnd { get; private set; } = IntPtr.Zero;
@@ -93,7 +98,8 @@ namespace IslandOS.UI
             Func<IntPtr, int, int> getWindowLong,
             Func<IntPtr, int, int, int> setWindowLong,
             Func<IntPtr, bool> applyFrameChange = null,
-            Action<string, Exception> errorLogger = null)
+            Action<string, Exception> errorLogger = null,
+            Func<long> getTickCount = null)
             : this(
                 getForegroundWindow,
                 isWindow,
@@ -105,7 +111,8 @@ namespace IslandOS.UI
                 null,
                 null,
                 null,
-                errorLogger)
+                errorLogger,
+                getTickCount)
         {
         }
 
@@ -120,7 +127,8 @@ namespace IslandOS.UI
             Func<uint> getCurrentThreadId,
             Func<uint, uint, bool, bool> attachThreadInput,
             Func<IntPtr, bool> bringWindowToTop,
-            Action<string, Exception> errorLogger = null)
+            Action<string, Exception> errorLogger = null,
+            Func<long> getTickCount = null)
         {
             _getForegroundWindow = getForegroundWindow ?? throw new ArgumentNullException(nameof(getForegroundWindow));
             _isWindow = isWindow ?? throw new ArgumentNullException(nameof(isWindow));
@@ -133,6 +141,7 @@ namespace IslandOS.UI
             _attachThreadInput = attachThreadInput;
             _bringWindowToTop = bringWindowToTop;
             _errorLogger = errorLogger;
+            _getTickCount = getTickCount ?? (() => Environment.TickCount64);
         }
 
         /// <summary>
@@ -159,6 +168,7 @@ namespace IslandOS.UI
         /// </summary>
         public void BeginExpansion(IslandActivationSource source, IntPtr islandHwnd)
         {
+            _lastSelfDemotedTargetHwnd = IntPtr.Zero;
             CapturePreviousForegroundWindow(islandHwnd);
             ActivationSource = source;
             IsKeyboardInitiated = source == IslandActivationSource.KeyboardHotkey;
@@ -254,6 +264,7 @@ namespace IslandOS.UI
                 return false;
             }
 
+            _lastSelfDemotedTargetHwnd = IntPtr.Zero;
             CapturePreviousForegroundWindow(islandHwnd);
 
             // Preserve KeyboardHotkey when user tabs into a TextBox during keyboard navigation
@@ -446,12 +457,22 @@ namespace IslandOS.UI
             {
                 if (_isWindow(target))
                 {
-                    if (_setForegroundWindow(target))
+                    _isSelfDemoting = true;
+                    _lastSelfDemotedTargetHwnd = target;
+                    _lastSelfDemoteTick = _getTickCount();
+                    try
                     {
-                        return true;
-                    }
+                        if (_setForegroundWindow(target))
+                        {
+                            return true;
+                        }
 
-                    return _getForegroundWindow() == target;
+                        return _getForegroundWindow() == target;
+                    }
+                    finally
+                    {
+                        _isSelfDemoting = false;
+                    }
                 }
             }
             catch (Exception ex)
@@ -460,6 +481,47 @@ namespace IslandOS.UI
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Determines whether a window deactivation or external foreground-change event should collapse
+        /// the expanded island. Suppresses collapse when popups are open, during the post-expand grace
+        /// window, when focus moves to a same-process popup HWND, or when the foreground transition was
+        /// triggered by IslandOS's own <see cref="DemoteInputFocus"/> restoring the prior external window.
+        /// </summary>
+        public bool ShouldCollapseOnForegroundLoss(
+            bool isExpanded,
+            bool isDragging,
+            bool hasOpenPopups,
+            long lastExpandTick,
+            long nowTick,
+            IntPtr newForegroundHwnd = default,
+            bool isNewForegroundSameProcess = false,
+            long expandGraceMs = 280)
+        {
+            if (!isExpanded || isDragging || hasOpenPopups || isNewForegroundSameProcess)
+            {
+                return false;
+            }
+
+            if (nowTick - lastExpandTick <= expandGraceMs)
+            {
+                return false;
+            }
+
+            if (_isSelfDemoting)
+            {
+                return false;
+            }
+
+            if (_lastSelfDemotedTargetHwnd != IntPtr.Zero &&
+                nowTick - _lastSelfDemoteTick <= SelfDemoteCollapseSuppressionMs &&
+                (newForegroundHwnd == IntPtr.Zero || newForegroundHwnd == _lastSelfDemotedTargetHwnd))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private void SetNoActivateStyle(IntPtr islandHwnd, bool enableNoActivate)

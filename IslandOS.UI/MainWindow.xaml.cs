@@ -2645,16 +2645,23 @@ namespace IslandOS.UI
 
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
-                if (_focusCoordinator.IsInputFocusPromoted && !HasOpenPopups())
+                bool hasOpenPopups = _isPopupInputOverrideActive || HasOpenPopups();
+                IntPtr currentForeground = GetForegroundWindow();
+                bool isSameProcessForeground = IsWindowInCurrentProcess(currentForeground);
+
+                if (_focusCoordinator.IsInputFocusPromoted && !hasOpenPopups && !isSameProcessForeground)
                 {
                     _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: false);
                 }
 
-                if (_isExpanded &&
-                    !_isDraggingFromShelf &&
-                    !_isDraggingWindow &&
-                    !HasOpenPopups() &&
-                    (Environment.TickCount64 - _lastExpandTick > 280))
+                if (_focusCoordinator.ShouldCollapseOnForegroundLoss(
+                        isExpanded: _isExpanded,
+                        isDragging: _isDraggingFromShelf || _isDraggingWindow,
+                        hasOpenPopups: hasOpenPopups,
+                        lastExpandTick: _lastExpandTick,
+                        nowTick: Environment.TickCount64,
+                        newForegroundHwnd: currentForeground,
+                        isNewForegroundSameProcess: isSameProcessForeground))
                 {
                     CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
                 }
@@ -4508,7 +4515,7 @@ namespace IslandOS.UI
 
                 if (!_focusCoordinator.ShouldDemoteFocusOnTextInputLostFocus(
                         IsEditableTextInputFocused(),
-                        HasOpenPopups(),
+                        _isPopupInputOverrideActive || HasOpenPopups(),
                         suppress))
                 {
                     return;
@@ -4714,6 +4721,21 @@ namespace IslandOS.UI
             }
         }
 
+        private bool IsWindowInCurrentProcess(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            if (hwnd == _hwnd) return true;
+            try
+            {
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                return pid != 0 && pid == (uint)Environment.ProcessId;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void OnExpandedForegroundWinEvent(
             IntPtr hWinEventHook,
             uint eventType,
@@ -4723,11 +4745,22 @@ namespace IslandOS.UI
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (_hardwareMonitorsDisposed || !_isExpanded || _isDraggingFromShelf || _isDraggingWindow) return;
-            if (eventType != EVENT_SYSTEM_FOREGROUND) return;
+            if (_hardwareMonitorsDisposed || eventType != EVENT_SYSTEM_FOREGROUND) return;
             if (hwnd == IntPtr.Zero || hwnd == _hwnd) return;
-            if (HasOpenPopups()) return;
-            if (Environment.TickCount64 - _lastExpandTick <= 280) return;
+
+            bool hasOpenPopups = _isPopupInputOverrideActive || HasOpenPopups();
+            bool isSameProcessForeground = IsWindowInCurrentProcess(hwnd);
+            if (!_focusCoordinator.ShouldCollapseOnForegroundLoss(
+                    isExpanded: _isExpanded,
+                    isDragging: _isDraggingFromShelf || _isDraggingWindow,
+                    hasOpenPopups: hasOpenPopups,
+                    lastExpandTick: _lastExpandTick,
+                    nowTick: Environment.TickCount64,
+                    newForegroundHwnd: hwnd,
+                    isNewForegroundSameProcess: isSameProcessForeground))
+            {
+                return;
+            }
 
             CollapseIsland(restorePreviousFocus: false, collapsedByOutsideClick: true);
         }
