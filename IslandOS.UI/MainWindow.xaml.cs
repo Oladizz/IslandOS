@@ -3506,6 +3506,7 @@ namespace IslandOS.UI
 
         private bool HasOpenPopups()
         {
+            if (_hardwareMonitorsDisposed) return false;
             try
             {
                 var root = this.Content?.XamlRoot;
@@ -3513,6 +3514,7 @@ namespace IslandOS.UI
             }
             catch (Exception ex)
             {
+                if (_hardwareMonitorsDisposed) return false;
                 UiExceptionGuard.LogException("MainWindow.HasOpenPopups failed", ex);
                 return false;
             }
