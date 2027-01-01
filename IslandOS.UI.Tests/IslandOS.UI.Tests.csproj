@@ -25,6 +25,7 @@
     <Compile Include="..\IslandOS.UI\DataGuardModels.cs" Link="DataGuardModels.cs" />
     <Compile Include="..\IslandOS.UI\DataGuardPipeProtocol.cs" Link="DataGuardPipeProtocol.cs" />
     <Compile Include="..\IslandOS.UI\DeferredTabPanelCoordinator.cs" Link="DeferredTabPanelCoordinator.cs" />
+    <Compile Include="..\IslandOS.UI\EphemeralCueCoordinator.cs" Link="EphemeralCueCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\ExecutablePathResolver.cs" Link="ExecutablePathResolver.cs" />
     <Compile Include="..\IslandOS.UI\HoverIntentCoordinator.cs" Link="HoverIntentCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\InternalAlertPolicy.cs" Link="InternalAlertPolicy.cs" />
@@ -34,6 +35,7 @@
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MoreTabsStateHelper.cs" Link="MoreTabsStateHelper.cs" />
     <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
+    <Compile Include="..\IslandOS.UI\RecordingInteractionPolicy.cs" Link="RecordingInteractionPolicy.cs" />
     <Compile Include="..\IslandOS.UI\ShelfFileActions.cs" Link="ShelfFileActions.cs" />
     <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
