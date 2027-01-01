@@ -142,14 +142,56 @@ namespace IslandOS.UI
 
         public static CommandBarEvaluation Evaluate(string rawInput, DateTimeOffset? nowOverride = null)
         {
+            return Evaluate(rawInput, profile: null, nowOverride: nowOverride);
+        }
+
+        public static CommandBarEvaluation Evaluate(string rawInput, VoiceProfile profile, DateTimeOffset? nowOverride = null)
+        {
             string trimmed = (rawInput ?? string.Empty).Trim();
             if (trimmed.Length == 0)
             {
                 return CommandBarEvaluation.Empty;
             }
 
+            string effective = profile != null
+                ? VoicePersonalizer.ApplyCorrections(trimmed, profile)
+                : trimmed;
+
+            // 0. Resolve built-in or user-defined voice macros and custom aliases when a profile is available.
+            if (profile != null)
+            {
+                if (VoicePersonalizer.TryResolveMacro(effective, profile, out var macro) && macro?.Commands?.Count > 0)
+                {
+                    string summary = string.IsNullOrWhiteSpace(macro.Name)
+                        ? $"Run macro ({macro.Commands.Count} steps)"
+                        : $"Macro: {macro.Name} ({macro.Commands.Count} steps)";
+                    return new CommandBarEvaluation(
+                        CommandBarResultKind.Command,
+                        summary,
+                        string.Empty,
+                        "CMD",
+                        "Enter to run");
+                }
+
+                if (VoicePersonalizer.TryResolveAlias(effective, profile, out string aliasTarget) &&
+                    !string.IsNullOrWhiteSpace(aliasTarget))
+                {
+                    var aliasIntent = VoiceIntentParser.Parse(aliasTarget);
+                    string preview = aliasIntent.IsMatched
+                        ? FormatIntentPreview(aliasIntent)
+                        : $"Run alias → {aliasTarget}";
+                    return new CommandBarEvaluation(
+                        CommandBarResultKind.Command,
+                        preview,
+                        string.Empty,
+                        "CMD",
+                        "Enter to run",
+                        aliasIntent.IsMatched ? aliasIntent : null);
+                }
+            }
+
             // 1. Route imperative commands through VoiceIntentParser so all existing commands work.
-            var intent = VoiceIntentParser.Parse(trimmed);
+            var intent = VoiceIntentParser.Parse(effective);
             if (intent.IsMatched)
             {
                 string preview = FormatIntentPreview(intent);
@@ -163,25 +205,25 @@ namespace IslandOS.UI
             }
 
             // 2. Explicit offline currency check (no network calls allowed).
-            if (TryEvaluateCurrencyUnsupported(trimmed, out var currencyResult))
+            if (TryEvaluateCurrencyUnsupported(effective, out var currencyResult))
             {
                 return currencyResult;
             }
 
             // 3. Timezone conversion using .NET TimeZoneInfo.
-            if (TryEvaluateTimezone(trimmed, nowOverride ?? DateTimeOffset.UtcNow, out var tzResult))
+            if (TryEvaluateTimezone(effective, nowOverride ?? DateTimeOffset.UtcNow, out var tzResult))
             {
                 return tzResult;
             }
 
             // 4. Unit conversion (length, weight, temperature, data size, duration).
-            if (TryEvaluateUnitConversion(trimmed, out var unitResult))
+            if (TryEvaluateUnitConversion(effective, out var unitResult))
             {
                 return unitResult;
             }
 
             // 5. Arithmetic expression evaluator (parentheses, percentages, functions).
-            if (TryEvaluateMath(trimmed, out var mathResult))
+            if (TryEvaluateMath(effective, out var mathResult))
             {
                 return mathResult;
             }

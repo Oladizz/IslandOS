@@ -863,7 +863,7 @@ namespace IslandOS.UI
             }
         }
 
-        public Task<string> StopListeningAsync()
+        public Task<string> StopListeningAsync(string completionStatusOverride = null)
         {
             lock (_stopSync)
             {
@@ -874,6 +874,10 @@ namespace IslandOS.UI
 
                 if (!_isListening)
                 {
+                    if (!string.IsNullOrWhiteSpace(completionStatusOverride) && !IsDisposed)
+                    {
+                        UpdateStatus(completionStatusOverride);
+                    }
                     return Task.FromResult("");
                 }
 
@@ -881,13 +885,13 @@ namespace IslandOS.UI
                 _isListening = false;
                 _livePartial = "";
 
-                Task<string> stopTask = StopListeningCoreAsync();
+                Task<string> stopTask = StopListeningCoreAsync(completionStatusOverride);
                 _inFlightStopTask = stopTask;
                 return stopTask;
             }
         }
 
-        private async Task<string> StopListeningCoreAsync()
+        private async Task<string> StopListeningCoreAsync(string completionStatusOverride)
         {
             try
             {
@@ -908,7 +912,9 @@ namespace IslandOS.UI
                 if (!IsDisposed)
                 {
                     TouchActivity();
-                    UpdateStatus("Offline · Ready");
+                    UpdateStatus(string.IsNullOrWhiteSpace(completionStatusOverride)
+                        ? "Offline · Ready"
+                        : completionStatusOverride);
                 }
                 return finalText;
             }

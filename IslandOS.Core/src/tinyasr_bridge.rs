@@ -254,11 +254,17 @@ fn run_dictation_loop(
         let mut denoised_48k = Vec::with_capacity(4096);
         let mut denoiser = crate::recorder_dsp::AudioDenoiser::new();
         let mut heard_any_words = false;
-        let mut last_activity = Instant::now();
+        let session_started = Instant::now();
+        let mut last_activity = session_started;
         const SILENCE_AUTO_STOP: Duration = Duration::from_millis(1800);
+        const NO_SPEECH_AUTO_STOP: Duration = Duration::from_secs(10);
 
         while !shared.stop_requested.load(Ordering::Acquire) {
-            let mut packet_len = unsafe { mic.capture_client.GetNextPacketSize().unwrap_or(0) };
+            let mut packet_len = unsafe {
+                mic.capture_client
+                    .GetNextPacketSize()
+                    .map_err(|e| format!("Microphone capture error: {e}"))?
+            };
             if packet_len == 0 {
                 let wait_ms = if auto_stop_on_silence && heard_any_words {
                     let elapsed = last_activity.elapsed();
@@ -268,6 +274,14 @@ fn run_dictation_loop(
                     }
                     let remaining = SILENCE_AUTO_STOP.saturating_sub(elapsed);
                     u32::try_from(remaining.as_millis()).unwrap_or(1800).max(1)
+                } else if auto_stop_on_silence {
+                    let elapsed = session_started.elapsed();
+                    if elapsed >= NO_SPEECH_AUTO_STOP {
+                        shared.eou_triggered.store(true, Ordering::Release);
+                        break;
+                    }
+                    let remaining = NO_SPEECH_AUTO_STOP.saturating_sub(elapsed);
+                    u32::try_from(remaining.as_millis()).unwrap_or(10_000).max(1)
                 } else {
                     INFINITE
                 };
@@ -283,13 +297,16 @@ fn run_dictation_loop(
                     // Stop event was signaled; exit immediately without sleeping.
                     break;
                 }
-                if wait_res == WAIT_TIMEOUT
-                    && auto_stop_on_silence
-                    && heard_any_words
-                    && last_activity.elapsed() >= SILENCE_AUTO_STOP
-                {
-                    shared.eou_triggered.store(true, Ordering::Release);
-                    break;
+                if wait_res == WAIT_TIMEOUT && auto_stop_on_silence {
+                    let timed_out = if heard_any_words {
+                        last_activity.elapsed() >= SILENCE_AUTO_STOP
+                    } else {
+                        session_started.elapsed() >= NO_SPEECH_AUTO_STOP
+                    };
+                    if timed_out {
+                        shared.eou_triggered.store(true, Ordering::Release);
+                        break;
+                    }
                 }
                 continue;
             }
