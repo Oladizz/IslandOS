@@ -224,14 +224,14 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void GlobalHotkeyManager_ExposesPickColorWithDefaultWinShiftC()
+        public void GlobalHotkeyManager_ExposesPickColorWithDefaultCtrlAltShiftC()
         {
             var meta = GlobalHotkeyManager.GetMetadata(HotkeyAction.PickColor);
             Assert.Equal(HotkeyAction.PickColor, meta.Action);
             Assert.Equal(HotkeyScope.Always, meta.Scope);
-            Assert.Equal(HotkeyModifiers.Win | HotkeyModifiers.Shift, meta.DefaultModifiers);
+            Assert.Equal(HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift, meta.DefaultModifiers);
             Assert.Equal(0x43u, meta.DefaultVirtualKey);
-            Assert.Equal("Win+Shift+C", GlobalHotkeyManager.FormatShortcut(meta.DefaultModifiers, meta.DefaultVirtualKey));
+            Assert.Equal("Ctrl+Alt+Shift+C", GlobalHotkeyManager.FormatShortcut(meta.DefaultModifiers, meta.DefaultVirtualKey));
         }
     }
 }

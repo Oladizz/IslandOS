@@ -179,8 +179,11 @@ namespace IslandOS.Tests
             manager.ApplySettings(PersistedHotkeySettings.CreateDefault());
             int callsBefore = backend.RegisterCalls.Count;
 
-            // VoiceDictate already uses Ctrl+Shift+Space (0x0006, 0x20).
-            var result = manager.TryUpdateBinding(HotkeyAction.ToggleIsland, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x20);
+            // VoiceDictate already uses Ctrl+Alt+Shift+Space (0x0007, 0x20).
+            var result = manager.TryUpdateBinding(
+                HotkeyAction.ToggleIsland,
+                HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift,
+                0x20);
 
             Assert.False(result.Success);
             Assert.Contains("already assigned", result.ValidationError, StringComparison.OrdinalIgnoreCase);
@@ -258,7 +261,7 @@ namespace IslandOS.Tests
 
             manager.SetActionEnabled(HotkeyAction.VoiceDictate, false);
             Assert.Null(manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
-            Assert.Equal("Ctrl+Shift+Space", manager.GetConfiguredShortcutDisplay(HotkeyAction.VoiceDictate));
+            Assert.Equal("Ctrl+Alt+Shift+Space", manager.GetConfiguredShortcutDisplay(HotkeyAction.VoiceDictate));
             Assert.False(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.VoiceDictate));
 
             manager.SetMasterEnabled(false);
@@ -331,11 +334,87 @@ namespace IslandOS.Tests
 
             Assert.True(manager.MasterEnabled);
             Assert.Equal("Win+Shift+I", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleIsland));
-            Assert.Equal("Ctrl+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
-            Assert.Equal("Win+Shift+C", manager.GetActiveShortcutDisplay(HotkeyAction.PickColor));
+            Assert.Equal("Ctrl+Alt+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
+            Assert.Equal("Ctrl+Alt+Shift+C", manager.GetActiveShortcutDisplay(HotkeyAction.PickColor));
             Assert.Equal("Win+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.QuickCommand));
             Assert.Equal(8, backend.ActiveRegistrations.Count);
             Assert.Empty(manager.Conflicts);
+        }
+
+        [Fact]
+        public void DefaultAlwaysScopeHotkeys_UseLowCollisionChordsAndAvoidDesktopCollisions()
+        {
+            var backend = new FakeHotkeyBackend();
+            var manager = new GlobalHotkeyManager(backend);
+            manager.AttachWindow(new IntPtr(0x1234));
+
+            manager.ApplySettings(PersistedHotkeySettings.CreateDefault());
+
+            Assert.Equal("Win+Shift+I", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleIsland));
+            Assert.Equal("Win+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.QuickCommand));
+            Assert.Equal("Ctrl+Alt+Shift+R", manager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop));
+            Assert.Equal("Ctrl+Alt+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
+            Assert.Equal("Ctrl+Alt+Shift+V", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceAssistant));
+            Assert.Equal("Ctrl+Alt+Shift+T", manager.GetActiveShortcutDisplay(HotkeyAction.PinActiveWindow));
+            Assert.Equal("Ctrl+Alt+Shift+K", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleKeepAwake));
+            Assert.Equal("Ctrl+Alt+Shift+C", manager.GetActiveShortcutDisplay(HotkeyAction.PickColor));
+
+            var collidingSet = new HashSet<(uint Modifiers, uint VirtualKey)>
+            {
+                (HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x54), // Ctrl+Shift+T
+                (HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x56), // Ctrl+Shift+V
+                (HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x52), // Ctrl+Shift+R
+                (HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x4B), // Ctrl+Shift+K
+                (HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x20), // Ctrl+Shift+Space
+                (HotkeyModifiers.Win | HotkeyModifiers.Shift, 0x43),     // Win+Shift+C
+            };
+
+            Assert.Equal(8, backend.ActiveRegistrations.Count);
+            foreach (var reg in backend.ActiveRegistrations.Values)
+            {
+                Assert.True((reg.Modifiers & HotkeyModifiers.NoRepeat) == HotkeyModifiers.NoRepeat);
+                uint baseMods = reg.Modifiers & HotkeyModifiers.ValidModifierMask;
+                Assert.DoesNotContain((baseMods, reg.VirtualKey), collidingSet);
+            }
+        }
+
+        [Fact]
+        public void ApplySettings_PreservesCustomPersistedBindingsWhileFillingMissingWithNewDefaults()
+        {
+            var customSettings = new PersistedHotkeySettings
+            {
+                Enabled = true,
+                Bindings = new Dictionary<string, HotkeyBinding>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [HotkeyAction.RecordStartStop.ToString()] = new HotkeyBinding(true, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x52),
+                    [HotkeyAction.PickColor.ToString()] = new HotkeyBinding(true, HotkeyModifiers.Alt | HotkeyModifiers.Shift, 0x43),
+                    [HotkeyAction.VoiceDictate.ToString()] = new HotkeyBinding(false, HotkeyModifiers.Control | HotkeyModifiers.Alt, 0x44),
+                }
+            };
+
+            var backend = new FakeHotkeyBackend();
+            var manager = new GlobalHotkeyManager(backend);
+            manager.AttachWindow(new IntPtr(0x1234));
+            manager.ApplySettings(customSettings);
+
+            // Existing user-customized bindings are preserved.
+            Assert.Equal("Ctrl+Shift+R", manager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop));
+            Assert.Equal("Alt+Shift+C", manager.GetActiveShortcutDisplay(HotkeyAction.PickColor));
+            Assert.Equal("Ctrl+Alt+D", manager.GetConfiguredShortcutDisplay(HotkeyAction.VoiceDictate));
+            Assert.Null(manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
+
+            // Missing bindings fall back to the new low-collision defaults.
+            Assert.Equal("Ctrl+Alt+Shift+V", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceAssistant));
+            Assert.Equal("Ctrl+Alt+Shift+T", manager.GetActiveShortcutDisplay(HotkeyAction.PinActiveWindow));
+            Assert.Equal("Ctrl+Alt+Shift+K", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleKeepAwake));
+            Assert.Equal("Win+Shift+I", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleIsland));
+            Assert.Equal("Win+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.QuickCommand));
+
+            // ResetToDefaults restores the new low-collision defaults.
+            manager.ResetToDefaults();
+            Assert.Equal("Ctrl+Alt+Shift+R", manager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop));
+            Assert.Equal("Ctrl+Alt+Shift+C", manager.GetActiveShortcutDisplay(HotkeyAction.PickColor));
+            Assert.Equal("Ctrl+Alt+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
         }
     }
 }
