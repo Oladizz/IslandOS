@@ -2065,7 +2065,11 @@ namespace IslandOS.UI
                     gate.Release();
                 }
 
-                if (failure != null)
+                if (failure is OperationCanceledException oce)
+                {
+                    completion.TrySetCanceled(oce.CancellationToken);
+                }
+                else if (failure != null)
                 {
                     completion.TrySetException(failure);
                 }

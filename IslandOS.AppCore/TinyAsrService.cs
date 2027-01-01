@@ -1239,6 +1239,7 @@ namespace IslandOS.UI
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             try { _disposeCts.Cancel(); } catch { }
 
+            Stopwatch disposeSw = Stopwatch.StartNew();
             try
             {
                 Task<string> pendingStop;
@@ -1263,7 +1264,8 @@ namespace IslandOS.UI
                 bool dictationLocked = false;
                 try
                 {
-                    dictationLocked = Monitor.TryEnter(_dictationLock, 0);
+                    int remainingMs = Math.Max(0, _disposeStopTimeoutMs - (int)disposeSw.ElapsedMilliseconds);
+                    dictationLocked = Monitor.TryEnter(_dictationLock, remainingMs);
                     if (_modelsLoaded)
                     {
                         try { _native.UnloadModels(); } catch { }
