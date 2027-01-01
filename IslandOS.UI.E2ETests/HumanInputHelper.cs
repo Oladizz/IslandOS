@@ -22,24 +22,31 @@ namespace IslandOS.UI.E2ETests
         public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
         public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
 
-        public static void SmoothMoveTo(Point target, int steps = 14, int totalDurationMs = 170)
+        public static void SmoothMoveTo(Point target, int totalDurationMs = 135)
         {
             Point start = Mouse.Position;
-            int stepDelay = Math.Max(5, totalDurationMs / Math.Max(1, steps));
+            int durationMs = Math.Max(20, totalDurationMs);
+            var sw = Stopwatch.StartNew();
 
-            for (int i = 1; i <= steps; i++)
+            while (true)
             {
-                double t = (double)i / steps;
+                double t = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / durationMs);
                 // Smoothstep easing for natural cursor acceleration/deceleration
                 double eased = t * t * (3.0 - 2.0 * t);
                 int x = (int)Math.Round(start.X + (target.X - start.X) * eased);
                 int y = (int)Math.Round(start.Y + (target.Y - start.Y) * eased);
                 Mouse.Position = new Point(x, y);
-                Thread.Sleep(stepDelay);
+
+                if (t >= 1.0)
+                {
+                    break;
+                }
+
+                Thread.Sleep(10);
             }
 
             Mouse.Position = target;
-            Thread.Sleep(35);
+            Thread.Sleep(20);
         }
 
         public static Point GetClickableCenter(AutomationElement element)
@@ -64,11 +71,11 @@ namespace IslandOS.UI.E2ETests
             return new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
         }
 
-        public static void HumanClick(AutomationElement element, int settleAfterMs = 260)
+        public static void HumanClick(AutomationElement element, int settleAfterMs = 260, int moveDurationMs = 135)
         {
             EnsureElementInView(element);
             Point target = GetClickableCenter(element);
-            SmoothMoveTo(target);
+            SmoothMoveTo(target, moveDurationMs);
             Mouse.LeftClick(target);
             if (settleAfterMs > 0)
             {
@@ -198,8 +205,13 @@ namespace IslandOS.UI.E2ETests
                 Thread.Sleep(PollInterval);
             }
 
+            AutomationElement hiddenMatch = requireVisible
+                ? FindByAutomationId(automation, mainWindow, processId, automationId, requireVisible: false)
+                : null;
+            string diagnostics = BuildTimeoutDiagnostics(automation, mainWindow, processId, hiddenMatch);
+
             throw new TimeoutException(
-                $"Timed out after {limit.TotalSeconds:F1}s waiting for element with AutomationId '{automationId}' (requireVisible={requireVisible}).");
+                $"Timed out after {limit.TotalSeconds:F1}s waiting for element with AutomationId '{automationId}' (requireVisible={requireVisible}). {diagnostics}");
         }
 
         public static AutomationElement WaitForName(
@@ -224,8 +236,13 @@ namespace IslandOS.UI.E2ETests
                 Thread.Sleep(PollInterval);
             }
 
+            AutomationElement hiddenMatch = requireVisible
+                ? FindByName(automation, mainWindow, processId, name, controlType, requireVisible: false)
+                : null;
+            string diagnostics = BuildTimeoutDiagnostics(automation, mainWindow, processId, hiddenMatch);
+
             throw new TimeoutException(
-                $"Timed out after {limit.TotalSeconds:F1}s waiting for element with Name '{name}' (controlType={controlType}, requireVisible={requireVisible}).");
+                $"Timed out after {limit.TotalSeconds:F1}s waiting for element with Name '{name}' (controlType={controlType}, requireVisible={requireVisible}). {diagnostics}");
         }
 
         public static bool WaitUntil(Func<bool> predicate, TimeSpan? timeout = null)
@@ -359,6 +376,116 @@ namespace IslandOS.UI.E2ETests
             }
 
             return null;
+        }
+
+        public static string DescribeUiState(UIA3Automation automation, Window mainWindow, int processId)
+        {
+            return BuildTimeoutDiagnostics(automation, mainWindow, processId, hiddenMatch: null);
+        }
+
+        private static string BuildTimeoutDiagnostics(
+            UIA3Automation automation,
+            Window mainWindow,
+            int processId,
+            AutomationElement hiddenMatch)
+        {
+            var parts = new System.Collections.Generic.List<string>();
+
+            try
+            {
+                parts.Add($"Cursor={Mouse.Position}");
+            }
+            catch { }
+
+            try
+            {
+                parts.Add($"MainWindowRect={mainWindow.BoundingRectangle}");
+            }
+            catch { }
+
+            if (hiddenMatch != null)
+            {
+                try
+                {
+                    bool hasOffscreen = hiddenMatch.Properties.IsOffscreen.TryGetValue(out bool isOffscreen);
+                    bool hasEnabled = hiddenMatch.Properties.IsEnabled.TryGetValue(out bool isEnabled);
+                    Rectangle rect = hiddenMatch.BoundingRectangle;
+                    parts.Add(
+                        $"HiddenMatch=Found({Describe(hiddenMatch)}, Rect={rect}, IsOffscreen={(hasOffscreen ? isOffscreen.ToString() : "unknown")}, IsEnabled={(hasEnabled ? isEnabled.ToString() : "unknown")})");
+                }
+                catch
+                {
+                    parts.Add("HiddenMatch=Found(<properties unavailable>)");
+                }
+            }
+            else
+            {
+                parts.Add("HiddenMatch=None");
+            }
+
+            try
+            {
+                string[] tabLabelIds =
+                {
+                    "SpotifyTabText", "SystemTabText", "DataGuardTabText",
+                    "RecordTabText", "VoiceTabText", "MoreTabsActiveLabel"
+                };
+                var activeLabels = new System.Collections.Generic.List<string>();
+                foreach (string labelId in tabLabelIds)
+                {
+                    AutomationElement el = FindByAutomationId(automation, mainWindow, processId, labelId, requireVisible: true);
+                    if (el != null)
+                    {
+                        activeLabels.Add($"{labelId}='{GetElementText(el).Trim()}'");
+                    }
+                }
+                parts.Add($"VisibleTabLabels=[{string.Join(", ", activeLabels)}]");
+            }
+            catch { }
+
+            try
+            {
+                string[] probeIds =
+                {
+                    "MediaTitleText", "SysCpuText", "DataGuardMasterToggle", "RecordStartBtn",
+                    "VoiceDictateBtn", "CalendarDateText", "TaskInputBox", "ClipboardHeaderTitle",
+                    "ShelfStatusText", "TimerText", "ShellStylePillBtn", "CollapsedExpandButton"
+                };
+                var visibleProbes = new System.Collections.Generic.List<string>();
+                foreach (string probeId in probeIds)
+                {
+                    if (FindByAutomationId(automation, mainWindow, processId, probeId, requireVisible: true) != null)
+                    {
+                        visibleProbes.Add(probeId);
+                    }
+                }
+                parts.Add($"VisibleProbes=[{string.Join(", ", visibleProbes)}]");
+            }
+            catch { }
+
+            try
+            {
+                string[] flyoutItemIds =
+                {
+                    "MoreTabCalendarItem", "MoreTabTasksItem", "MoreTabClipboardItem",
+                    "MoreTabShelfItem", "MoreTabPomodoroItem"
+                };
+                var visibleFlyoutItems = new System.Collections.Generic.List<string>();
+                foreach (string itemId in flyoutItemIds)
+                {
+                    if (FindByAutomationId(automation, mainWindow, processId, itemId, requireVisible: true) != null)
+                    {
+                        visibleFlyoutItems.Add(itemId);
+                    }
+                }
+                if (visibleFlyoutItems.Count > 0)
+                {
+                    parts.Add($"VisibleFlyoutItems=[{string.Join(", ", visibleFlyoutItems)}]");
+                }
+            }
+            catch { }
+
+            return "Diagnostics: " + string.Join("; ", parts);
         }
 
         private static string Describe(AutomationElement element)

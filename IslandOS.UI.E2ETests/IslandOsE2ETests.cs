@@ -148,7 +148,8 @@ namespace IslandOS.UI.E2ETests
                     _output.WriteLine($"Selecting overflow tab: {tab.ExpectedLabel} ({tab.OverflowMenuItemId})");
                     SelectOverflowOrDirectTab(
                         automation, mainWindow, app.ProcessId,
-                        tab.DirectTabId, tab.OverflowMenuItemId);
+                        tab.DirectTabId, tab.OverflowMenuItemId,
+                        tab.ExpectedLabel, tab.ProbeControlId, tab.DirectLabelId);
                     HumanInputHelper.AssertProcessResponsive(process, $"overflow tab {tab.ExpectedLabel}");
 
                     VerifyPanelAndActiveLabel(
@@ -196,7 +197,10 @@ namespace IslandOS.UI.E2ETests
                 // 4. Test interactive controls in Tasks, Calendar, and Settings
                 // -----------------------------------------------------------------
                 _output.WriteLine("Step 4a: Testing interactive controls in Tasks...");
-                SelectOverflowOrDirectTab(automation, mainWindow, app.ProcessId, "TasksTab", "MoreTabTasksItem");
+                SelectOverflowOrDirectTab(
+                    automation, mainWindow, app.ProcessId,
+                    "TasksTab", "MoreTabTasksItem",
+                    "Tasks", "TaskInputBox", "TasksTabText");
                 AutomationElement taskInputBox = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "TaskInputBox");
                 const string sampleTaskTitle = "UIA E2E Verify Task";
@@ -225,7 +229,10 @@ namespace IslandOS.UI.E2ETests
                 HumanInputHelper.AssertProcessResponsive(process, "Tasks interactive controls");
 
                 _output.WriteLine("Step 4b: Testing interactive controls in Calendar...");
-                SelectOverflowOrDirectTab(automation, mainWindow, app.ProcessId, "CalendarTab", "MoreTabCalendarItem");
+                SelectOverflowOrDirectTab(
+                    automation, mainWindow, app.ProcessId,
+                    "CalendarTab", "MoreTabCalendarItem",
+                    "Calendar", "CalendarDateText", "CalendarTabText");
 
                 // Switch to Month Grid view and back to Agenda List view
                 AutomationElement gridViewBtn = HumanInputHelper.WaitForAutomationId(
@@ -296,11 +303,9 @@ namespace IslandOS.UI.E2ETests
                 Assert.True(pillBtn.Patterns.SelectionItem.IsSupported && pillBtn.Patterns.SelectionItem.Pattern.IsSelected.Value,
                     "ShellStylePillBtn should become selected when restored.");
 
-                // Toggle Global Shortcuts (or Compact Tabs if visible) off and back on
+                // Toggle Global Shortcuts off and back on (match ToggleSwitch button specifically, not its TextBlock label)
                 AutomationElement shortcutsToggle = HumanInputHelper.FindByName(
-                    automation, mainWindow, app.ProcessId, "Global Shortcuts", ControlType.Button, requireVisible: true)
-                    ?? HumanInputHelper.FindByName(
-                        automation, mainWindow, app.ProcessId, "Global Shortcuts", requireVisible: true);
+                    automation, mainWindow, app.ProcessId, "Global Shortcuts", ControlType.Button, requireVisible: true);
                 if (shortcutsToggle != null && shortcutsToggle.Patterns.Toggle.IsSupported)
                 {
                     HumanInputHelper.HumanClick(shortcutsToggle, settleAfterMs: 350);
@@ -377,7 +382,10 @@ namespace IslandOS.UI.E2ETests
             Window mainWindow,
             int processId,
             string directTabId,
-            string overflowMenuItemId)
+            string overflowMenuItemId,
+            string expectedLabel,
+            string probeControlId,
+            string directLabelId)
         {
             AutomationElement directTab = HumanInputHelper.FindByAutomationId(
                 automation, mainWindow, processId, directTabId, requireVisible: true);
@@ -387,34 +395,108 @@ namespace IslandOS.UI.E2ETests
                 return;
             }
 
-            AutomationElement moreButton = HumanInputHelper.WaitForAutomationId(
-                automation, mainWindow, processId, "MoreTabsButton");
+            bool IsTargetTabActive()
+            {
+                if (HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, probeControlId, requireVisible: true) != null)
+                {
+                    return true;
+                }
 
-            // Try up to 2 attempts in case hover-to-open and click overlap on the flyout toggle.
-            for (int attempt = 1; attempt <= 2; attempt++)
+                AutomationElement overflowLabel = HumanInputHelper.FindByAutomationId(
+                    automation, mainWindow, processId, "MoreTabsActiveLabel", requireVisible: true);
+                if (overflowLabel != null &&
+                    string.Equals(HumanInputHelper.GetElementText(overflowLabel).Trim(), expectedLabel, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                AutomationElement directLabel = HumanInputHelper.FindByAutomationId(
+                    automation, mainWindow, processId, directLabelId, requireVisible: true);
+                return directLabel != null &&
+                       string.Equals(HumanInputHelper.GetElementText(directLabel).Trim(), expectedLabel, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Try up to 3 attempts so hover-to-open (260ms), hover-to-close (220ms), or MenuFlyout
+            // open-animation timing never leaves the previous overflow tab active.
+            for (int attempt = 1; attempt <= 3; attempt++)
             {
                 AutomationElement menuItem = HumanInputHelper.FindByAutomationId(
                     automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
 
                 if (menuItem == null)
                 {
-                    HumanInputHelper.HumanClick(moreButton, settleAfterMs: 380);
-                    menuItem = HumanInputHelper.WaitUntil(
-                        () => HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null,
-                        TimeSpan.FromSeconds(3))
-                        ? HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true)
-                        : null;
+                    AutomationElement moreButton = HumanInputHelper.WaitForAutomationId(
+                        automation, mainWindow, processId, "MoreTabsButton");
+                    HumanInputHelper.EnsureElementInView(moreButton);
+                    Point moreTarget = HumanInputHelper.GetClickableCenter(moreButton);
+
+                    // Move briskly (< 260ms hover-open dwell) so click opens the flyout with
+                    // _moreTabsOpenedByHover = false rather than racing with hover-to-open.
+                    HumanInputHelper.SmoothMoveTo(moreTarget, totalDurationMs: 90);
+
+                    // Re-check before clicking: if hover-open already opened the flyout, clicking
+                    // MoreTabsButton would light-dismiss it.
+                    menuItem = HumanInputHelper.FindByAutomationId(
+                        automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
+
+                    if (menuItem == null)
+                    {
+                        Mouse.LeftClick(moreTarget);
+                        Thread.Sleep(380);
+
+                        bool appeared = HumanInputHelper.WaitUntil(
+                            () => HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null,
+                            TimeSpan.FromSeconds(3));
+                        if (appeared)
+                        {
+                            // Allow WinUI 3 MenuFlyout entrance animation to settle before reading final bounds.
+                            Thread.Sleep(150);
+                            menuItem = HumanInputHelper.FindByAutomationId(
+                                automation, mainWindow, processId, overflowMenuItemId, requireVisible: true);
+                        }
+                    }
                 }
 
                 if (menuItem != null)
                 {
-                    HumanInputHelper.HumanClick(menuItem, settleAfterMs: 450);
-                    return;
+                    // Re-query settled coordinates and click briskly (< 220ms hover-close timer).
+                    HumanInputHelper.HumanClick(menuItem, settleAfterMs: 450, moveDurationMs: 95);
+
+                    if (HumanInputHelper.WaitUntil(IsTargetTabActive, TimeSpan.FromSeconds(2.5)))
+                    {
+                        return;
+                    }
+
+                    _output.WriteLine(
+                        $"Overflow tab '{expectedLabel}' ({overflowMenuItemId}) did not activate on attempt {attempt}. " +
+                        HumanInputHelper.DescribeUiState(automation, mainWindow, processId));
                 }
+                else
+                {
+                    _output.WriteLine(
+                        $"Could not find '{overflowMenuItemId}' after opening MoreTabsFlyout on attempt {attempt}. " +
+                        HumanInputHelper.DescribeUiState(automation, mainWindow, processId));
+                }
+
+                // Reset flyout & cursor away from MoreTabsButton before retrying so hover timers reset cleanly.
+                if (HumanInputHelper.FindByAutomationId(automation, mainWindow, processId, overflowMenuItemId, requireVisible: true) != null)
+                {
+                    HumanInputHelper.PressKey(VirtualKeyShort.ESCAPE, settleAfterMs: 180);
+                }
+
+                AutomationElement neutralTarget = HumanInputHelper.FindByAutomationId(
+                    automation, mainWindow, processId, "VoiceAssistantCommandBox", requireVisible: true);
+                if (neutralTarget != null)
+                {
+                    HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(neutralTarget), totalDurationMs: 80);
+                }
+
+                Thread.Sleep(300);
             }
 
             throw new TimeoutException(
-                $"Could not open MoreTabsFlyout and select '{overflowMenuItemId}'.");
+                $"Could not open MoreTabsFlyout and activate '{expectedLabel}' ({overflowMenuItemId}) after 3 attempts. " +
+                HumanInputHelper.DescribeUiState(automation, mainWindow, processId));
         }
 
         private void VerifyPanelAndActiveLabel(
