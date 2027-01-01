@@ -66,6 +66,7 @@ namespace IslandOS.UI
         private DispatcherTimer _minuteClockTimer;
         private DispatcherTimer _postCollapseHygieneTimer;
         private DispatcherTimer _voiceIdleUnloadTimer;
+        private DispatcherTimer _hoverExpandDwellTimer;
         private DispatcherTimer _hoverCollapseDelayTimer;
         private DispatcherTimer _moreTabsHoverCloseTimer;
         private DispatcherTimer _clipboardSearchDebounceTimer;
@@ -448,6 +449,8 @@ namespace IslandOS.UI
 
         // Expansion, Focus & Interaction State
         private readonly IslandFocusCoordinator _focusCoordinator = new IslandFocusCoordinator();
+        private readonly HoverIntentCoordinator _hoverIntentCoordinator = new HoverIntentCoordinator();
+        private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new Windows.UI.ViewManagement.UISettings();
         private readonly DesktopUtilityController _desktopUtilityController = new DesktopUtilityController();
         private string _lastDesktopUtilityStatusMessage = "";
         private readonly DeferredTabPanelCoordinator _tabPanelCoordinator = new DeferredTabPanelCoordinator();
@@ -900,6 +903,9 @@ namespace IslandOS.UI
                 _pomodoroTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 _pomodoroTimer.Tick += PomodoroTimer_Tick;
 
+                _hoverExpandDwellTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs) };
+                _hoverExpandDwellTimer.Tick += HoverExpandDwellTimer_Tick;
+
                 _hoverCollapseDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
                 _hoverCollapseDelayTimer.Tick += HoverCollapseDelayTimer_Tick;
 
@@ -949,6 +955,12 @@ namespace IslandOS.UI
                 _clipboardChipTimer.Tick += ClipboardChipTimer_Tick;
 
                 ApplyDepthAndNoiseToTree(CollapsedContent);
+                try
+                {
+                    ElementCompositionPreview.SetIsTranslationEnabled(CollapsedContent, true);
+                    ElementCompositionPreview.SetIsTranslationEnabled(ExpandedContent, true);
+                }
+                catch { }
                 CollapsedExpandButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CollapsedExpandButton_PointerPressed), true);
                 RootLayout.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootLayout_PointerPressed), true);
                 RootLayout.LostFocus += RootLayout_LostFocus;
@@ -1680,6 +1692,7 @@ namespace IslandOS.UI
                 if (_isExpanded) return;
 
                 _contentTransitionVersion++;
+                CancelPendingHoverExpand(recalculateSize: false);
                 _isNotificationShowing = true;
                 _notificationAction = resolvedAction;
                 _notificationTargetTab = !string.IsNullOrWhiteSpace(resolvedAction?.TargetTab)
@@ -1689,6 +1702,8 @@ namespace IslandOS.UI
                 _isNotificationBannerFocused = false;
                 _notificationRemainingDuration = TimeSpan.FromMilliseconds(4200);
 
+                ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
+                ResetContentVisualImmediate(ExpandedContent, 1.0f, 0.0f);
                 CollapsedContent.Visibility = Visibility.Collapsed;
                 ExpandedContent.Visibility = Visibility.Collapsed;
                 NotificationBanner.Visibility = Visibility.Visible;
@@ -1764,6 +1779,7 @@ namespace IslandOS.UI
 
             if (_isExpanded)
             {
+                ResetContentVisualImmediate(ExpandedContent, 1.0f, 0.0f);
                 ExpandedContent.Visibility = Visibility.Visible;
                 SelectTabUI(_activeTab);
             }
@@ -1771,8 +1787,8 @@ namespace IslandOS.UI
             {
                 _activeStiffness = CloseSpringStiffness;
                 _activeDamping = CloseSpringDamping;
+                ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
                 CollapsedContent.Visibility = Visibility.Visible;
-                CollapsedContent.Opacity = 1;
                 UpdateCollapsedState();
 
                 if (restorePreviousFocus || _focusCoordinator.IsInputFocusPromoted || _focusCoordinator.IsIslandForeground(_hwnd))
@@ -1846,8 +1862,8 @@ namespace IslandOS.UI
             {
                 _activeStiffness = CloseSpringStiffness;
                 _activeDamping = CloseSpringDamping;
+                ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
                 CollapsedContent.Visibility = Visibility.Visible;
-                CollapsedContent.Opacity = 1;
                 UpdateCollapsedState();
                 RecalculateTargetSize();
                 SyncAudioWaveformState();
@@ -2883,6 +2899,11 @@ namespace IslandOS.UI
                     _targetWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(badges, IslandLayoutMath.DefaultCanvasLogicalWidth);
                     _targetHeight = 42;
                 }
+
+                if (_hoverIntentCoordinator.IsHoverSwellActive)
+                {
+                    (_targetWidth, _targetHeight) = _hoverIntentCoordinator.GetTargetSizeWithSwell(_targetWidth, _targetHeight);
+                }
             }
 
             _targetRadius = IslandLayoutMath.ComputeAdaptiveCornerRadius(
@@ -2893,8 +2914,10 @@ namespace IslandOS.UI
 
             ApplyShellSurfaceForCurrentMode();
 
-            if (immediate)
+            bool effectiveImmediate = immediate || !IsSystemAnimationsEnabled();
+            if (effectiveImmediate)
             {
+                StopSpringAnimation();
                 _currentWidth = _targetWidth;
                 _currentHeight = _targetHeight;
                 _currentRadius = _targetRadius;
@@ -3845,45 +3868,202 @@ namespace IslandOS.UI
             }
         }
 
-        private void AnimateContentFade(FrameworkElement el, TranslateTransform transform, bool show, int durationMs, int delayMs = 0, Action onCompleted = null)
+        private bool IsSystemAnimationsEnabled()
+        {
+            try
+            {
+                return _uiSettings?.AnimationsEnabled ?? true;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private bool TryGetCursorDipPosition(PointerRoutedEventArgs e, out double xDip, out double yDip)
+        {
+            double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale);
+            if (GetCursorPos(out POINT pt))
+            {
+                xDip = pt.X / scale;
+                yDip = pt.Y / scale;
+                return true;
+            }
+
+            if (e != null && RootLayout != null)
+            {
+                try
+                {
+                    var pos = e.GetCurrentPoint(RootLayout).Position;
+                    xDip = pos.X;
+                    yDip = pos.Y;
+                    return true;
+                }
+                catch { }
+            }
+
+            xDip = 0;
+            yDip = 0;
+            return false;
+        }
+
+        private void ResetContentVisualImmediate(FrameworkElement el, float opacity = 1.0f, float translationY = 0.0f)
         {
             if (el == null) return;
-            var sb = new Storyboard();
-            var ease = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn };
-            var dur = new Duration(TimeSpan.FromMilliseconds(durationMs));
-
-            var fade = new DoubleAnimation
+            try
             {
-                From = show ? 0 : el.Opacity,
-                To = show ? 1 : 0,
-                BeginTime = TimeSpan.FromMilliseconds(delayMs),
-                Duration = dur,
-                EasingFunction = ease
-            };
-            Storyboard.SetTarget(fade, el);
-            Storyboard.SetTargetProperty(fade, "Opacity");
-            sb.Children.Add(fade);
-
-            if (transform != null)
-            {
-                var slide = new DoubleAnimation
+                if (el.Opacity != 1.0) el.Opacity = 1.0;
+                ElementCompositionPreview.SetIsTranslationEnabled(el, true);
+                Visual visual = ElementCompositionPreview.GetElementVisual(el);
+                if (visual != null)
                 {
-                    From = show ? -6 : transform.Y,
-                    To = show ? 0 : -5,
-                    BeginTime = TimeSpan.FromMilliseconds(delayMs),
-                    Duration = dur,
-                    EasingFunction = ease
-                };
-                Storyboard.SetTarget(slide, transform);
-                Storyboard.SetTargetProperty(slide, "Y");
-                sb.Children.Add(slide);
+                    visual.StopAnimation("Opacity");
+                    visual.StopAnimation("Translation.Y");
+                    visual.Opacity = opacity;
+                    visual.Properties.InsertVector3("Translation", new Vector3(0.0f, translationY, 0.0f));
+                }
+            }
+            catch
+            {
+                el.Opacity = opacity;
+            }
+        }
+
+        private void PrepareColdStartContentVisual(FrameworkElement el, float coldStartOffsetY, bool animationsEnabled)
+        {
+            if (el == null) return;
+            if (!animationsEnabled)
+            {
+                ResetContentVisualImmediate(el, 1.0f, 0.0f);
+                return;
+            }
+            ResetContentVisualImmediate(el, 0.0f, coldStartOffsetY);
+        }
+
+        private void AnimateContentFade(
+            FrameworkElement el,
+            bool show,
+            bool wasVisible,
+            int durationMs,
+            int delayMs,
+            float coldStartOffsetY,
+            int transitionVersion,
+            Action onCompleted = null)
+        {
+            if (el == null) return;
+
+            bool animationsEnabled = IsSystemAnimationsEnabled();
+            ContentFadeSpec spec = ContentFadePolicy.ResolveFadeSpec(
+                show: show,
+                wasVisible: wasVisible,
+                durationMs: durationMs,
+                delayMs: delayMs,
+                coldStartOffsetY: coldStartOffsetY,
+                animationsEnabled: animationsEnabled);
+
+            if (el.Opacity != 1.0) el.Opacity = 1.0;
+
+            Visual visual = null;
+            Compositor compositor = null;
+            try
+            {
+                ElementCompositionPreview.SetIsTranslationEnabled(el, true);
+                visual = ElementCompositionPreview.GetElementVisual(el);
+                compositor = visual?.Compositor;
+            }
+            catch
+            {
+                visual = null;
+                compositor = null;
             }
 
-            if (onCompleted != null)
+            if (visual == null || compositor == null || !spec.Animate)
             {
-                sb.Completed += (s, e) => onCompleted();
+                if (show && el.Visibility != Visibility.Visible)
+                {
+                    el.Visibility = Visibility.Visible;
+                }
+                ResetContentVisualImmediate(el, spec.TargetOpacity, spec.TargetOffsetY);
+                if (onCompleted != null && ContentFadePolicy.ShouldExecuteCompletion(_contentTransitionVersion, transitionVersion))
+                {
+                    onCompleted();
+                }
+                return;
             }
-            sb.Begin();
+
+            if (spec.ApplyInitialState)
+            {
+                visual.StopAnimation("Opacity");
+                visual.StopAnimation("Translation.Y");
+                visual.Opacity = spec.InitialOpacity;
+                visual.Properties.InsertVector3("Translation", new Vector3(0.0f, spec.InitialOffsetY, 0.0f));
+            }
+
+            if (show && el.Visibility != Visibility.Visible)
+            {
+                el.Visibility = Visibility.Visible;
+            }
+
+            CubicBezierEasingFunction easing = show
+                ? compositor.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                : compositor.CreateCubicBezierEasingFunction(new Vector2(0.32f, 0.0f), new Vector2(0.67f, 0.0f));
+
+            TimeSpan duration = TimeSpan.FromMilliseconds(spec.DurationMs);
+
+            ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+            opacityAnim.InsertKeyFrame(1.0f, spec.TargetOpacity, easing);
+            opacityAnim.Duration = duration;
+            if (spec.EffectiveDelayMs > 0)
+            {
+                opacityAnim.DelayTime = TimeSpan.FromMilliseconds(spec.EffectiveDelayMs);
+            }
+
+            ScalarKeyFrameAnimation translationAnim = compositor.CreateScalarKeyFrameAnimation();
+            translationAnim.InsertKeyFrame(1.0f, spec.TargetOffsetY, easing);
+            translationAnim.Duration = duration;
+            if (spec.EffectiveDelayMs > 0)
+            {
+                translationAnim.DelayTime = TimeSpan.FromMilliseconds(spec.EffectiveDelayMs);
+            }
+
+            CompositionScopedBatch batch = onCompleted != null
+                ? compositor.CreateScopedBatch(CompositionBatchTypes.Animation)
+                : null;
+
+            visual.StartAnimation("Opacity", opacityAnim);
+            visual.StartAnimation("Translation.Y", translationAnim);
+
+            if (batch != null)
+            {
+                int capturedVersion = transitionVersion;
+                batch.Completed += (s, args) =>
+                {
+                    try
+                    {
+                        batch.Dispose();
+                    }
+                    catch { }
+
+                    if (ContentFadePolicy.ShouldExecuteCompletion(_contentTransitionVersion, capturedVersion))
+                    {
+                        onCompleted();
+                    }
+                };
+                batch.End();
+            }
+        }
+
+        private bool CancelPendingHoverExpand(bool recalculateSize)
+        {
+            _hoverExpandDwellTimer?.Stop();
+            bool hadSwell = _hoverIntentCoordinator.Cancel();
+            if (hadSwell && recalculateSize && !_isExpanded && !_isNotificationShowing)
+            {
+                _activeStiffness = CloseSpringStiffness;
+                _activeDamping = CloseSpringDamping;
+                RecalculateTargetSize();
+            }
+            return hadSwell;
         }
 
         private void EnsureExpandedTreeStyled()
@@ -3894,6 +4074,8 @@ namespace IslandOS.UI
 
         private void ExpandIsland(string targetTab = null, IslandActivationSource activationSource = IslandActivationSource.PointerClick)
         {
+            CancelPendingHoverExpand(recalculateSize: false);
+
             if (!RecordingInteractionPolicy.CanExpandIsland(_isRecordingActive))
             {
                 HandleRecordingPillActivation(activationSource);
@@ -3948,11 +4130,18 @@ namespace IslandOS.UI
             _activeDamping = OpenSpringDamping;
 
             NotificationBanner.Visibility = Visibility.Collapsed;
+            ResetContentVisualImmediate(CollapsedContent, 1.0f, 0.0f);
             CollapsedContent.Visibility = Visibility.Collapsed;
 
-            ExpandedContent.Opacity = 0;
-            ExpandedContentTransform.Y = -6;
-            ExpandedContent.Visibility = Visibility.Visible;
+            bool expandedWasVisible = ExpandedContent.Visibility == Visibility.Visible;
+            if (!expandedWasVisible)
+            {
+                PrepareColdStartContentVisual(
+                    ExpandedContent,
+                    ContentFadePolicy.DefaultExpandedColdStartOffsetY,
+                    IsSystemAnimationsEnabled());
+                ExpandedContent.Visibility = Visibility.Visible;
+            }
 
             SelectTabUI(_activeTab);
             RecalculateTargetSize();
@@ -3980,9 +4169,15 @@ namespace IslandOS.UI
                 });
             }
 
-            AnimateContentFade(ExpandedContent, ExpandedContentTransform, show: true, durationMs: 210, delayMs: 35);
+            AnimateContentFade(
+                ExpandedContent,
+                show: true,
+                wasVisible: expandedWasVisible,
+                durationMs: 210,
+                delayMs: 35,
+                coldStartOffsetY: ContentFadePolicy.DefaultExpandedColdStartOffsetY,
+                transitionVersion: ver);
             SyncAudioWaveformState();
-            _ = ver;
         }
 
         private bool CollapseIsland(
@@ -3990,6 +4185,8 @@ namespace IslandOS.UI
             bool collapsedByOutsideClick = false,
             bool preserveFocusInRecordingPill = false)
         {
+            CancelPendingHoverExpand(recalculateSize: false);
+
             if (!_isExpanded) return false;
             if (_capturingHotkeyAction != null)
             {
@@ -4049,28 +4246,49 @@ namespace IslandOS.UI
             NotificationBanner.Visibility = Visibility.Collapsed;
 
             // Smoothly fade out expanded dashboard while pill springs shut
-            AnimateContentFade(ExpandedContent, ExpandedContentTransform, show: false, durationMs: 115, delayMs: 0, onCompleted: () =>
-            {
-                if (_contentTransitionVersion == ver && !_isExpanded)
+            AnimateContentFade(
+                ExpandedContent,
+                show: false,
+                wasVisible: ExpandedContent.Visibility == Visibility.Visible,
+                durationMs: 115,
+                delayMs: 0,
+                coldStartOffsetY: ContentFadePolicy.DefaultExpandedColdStartOffsetY,
+                transitionVersion: ver,
+                onCompleted: () =>
                 {
-                    ExpandedContent.Visibility = Visibility.Collapsed;
-                    ApplyTargetContainerLayout(forceCollapsedSync: true);
-                    if (!_hardwareMonitorsDisposed && !_isHidden && IsCollapsedTopLineActive())
+                    if (ContentFadePolicy.ShouldExecuteCompletion(_contentTransitionVersion, ver) && !_isExpanded)
                     {
-                        _topLineContrastTimer?.Stop();
-                        RequestTopLineBackdropContrastSample();
+                        ExpandedContent.Visibility = Visibility.Collapsed;
+                        ApplyTargetContainerLayout(forceCollapsedSync: true);
+                        if (!_hardwareMonitorsDisposed && !_isHidden && IsCollapsedTopLineActive())
+                        {
+                            _topLineContrastTimer?.Stop();
+                            RequestTopLineBackdropContrastSample();
+                        }
                     }
-                }
-            });
+                });
 
-            CollapsedContent.Opacity = 0;
-            CollapsedContentTransform.Y = -4;
-            CollapsedContent.Visibility = Visibility.Visible;
+            bool collapsedWasVisible = CollapsedContent.Visibility == Visibility.Visible;
+            if (!collapsedWasVisible)
+            {
+                PrepareColdStartContentVisual(
+                    CollapsedContent,
+                    ContentFadePolicy.DefaultCollapsedColdStartOffsetY,
+                    IsSystemAnimationsEnabled());
+                CollapsedContent.Visibility = Visibility.Visible;
+            }
             UpdateCollapsedState(recalculateSize: false);
             SyncAudioWaveformState();
             RecalculateTargetSize();
 
-            AnimateContentFade(CollapsedContent, CollapsedContentTransform, show: true, durationMs: 190, delayMs: 55);
+            AnimateContentFade(
+                CollapsedContent,
+                show: true,
+                wasVisible: collapsedWasVisible,
+                durationMs: 190,
+                delayMs: 55,
+                coldStartOffsetY: ContentFadePolicy.DefaultCollapsedColdStartOffsetY,
+                transitionVersion: ver);
             if (keepRecordingPillFocus || (shouldRestoreFocus && !restoredExternal && _focusCoordinator.IsIslandForeground(_hwnd)))
             {
                 FocusState collapsedFocusState = _focusCoordinator.ResolveFocusState(focusWithKeyboard);
@@ -4117,12 +4335,91 @@ namespace IslandOS.UI
                     _isOsdHudActive,
                     _isRecordingActive))
             {
+                TryGetCursorDipPosition(e, out double xDip, out double yDip);
+                bool swellChanged = _hoverIntentCoordinator.OnPointerEntered(
+                    xDip,
+                    yDip,
+                    Environment.TickCount64,
+                    IsSystemAnimationsEnabled());
+
+                if (_hoverExpandDwellTimer != null)
+                {
+                    _hoverExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
+                    _hoverExpandDwellTimer.Stop();
+                    _hoverExpandDwellTimer.Start();
+                }
+
+                if (swellChanged && !_isNotificationShowing)
+                {
+                    _activeStiffness = OpenSpringStiffness;
+                    _activeDamping = OpenSpringDamping;
+                    RecalculateTargetSize();
+                }
+            }
+        }
+
+        private void Island_PointerMoved(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_hoverIntentCoordinator.IsDwellActive) return;
+            if (TryGetCursorDipPosition(e, out double xDip, out double yDip))
+            {
+                _hoverIntentCoordinator.OnPointerMoved(xDip, yDip, Environment.TickCount64);
+            }
+        }
+
+        private void HoverExpandDwellTimer_Tick(object sender, object e)
+        {
+            _hoverExpandDwellTimer?.Stop();
+
+            if (!RecordingInteractionPolicy.CanExpandOnHover(
+                    _expandOnClick,
+                    _isExpanded,
+                    _isDraggingWindow,
+                    _isOsdHudActive,
+                    _isRecordingActive))
+            {
+                CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+                return;
+            }
+
+            double scale = IslandLayoutMath.NormalizeDpiScale(_dpiScale);
+            bool hasCursor = GetCursorPos(out POINT pt);
+            bool isInside = hasCursor &&
+                IslandLayoutMath.IsPointInsidePillBounds(pt.X, pt.Y, _windowX, _windowY, _windowW, _windowH);
+
+            double xDip = hasCursor ? pt.X / scale : 0.0;
+            double yDip = hasCursor ? pt.Y / scale : 0.0;
+
+            HoverDwellDecision decision = _hoverIntentCoordinator.EvaluateDwellElapsed(
+                xDip,
+                yDip,
+                Environment.TickCount64,
+                isPointerStillInside: isInside);
+
+            if (decision == HoverDwellDecision.Expand)
+            {
                 ExpandIsland(ResolveCollapsedTargetTab(), IslandActivationSource.PointerHover);
+            }
+            else if (decision == HoverDwellDecision.RetryDwell)
+            {
+                if (_hoverExpandDwellTimer != null)
+                {
+                    _hoverExpandDwellTimer.Interval = TimeSpan.FromMilliseconds(_hoverIntentCoordinator.DwellDelayMs);
+                    _hoverExpandDwellTimer.Start();
+                }
+            }
+            else if (!_isExpanded && !_isNotificationShowing)
+            {
+                _activeStiffness = CloseSpringStiffness;
+                _activeDamping = CloseSpringDamping;
+                RecalculateTargetSize();
             }
         }
 
         private void Island_PointerExited(object sender, PointerRoutedEventArgs e)
         {
+            CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+
             if (!_isExpanded || _isDraggingFromShelf || _isDraggingWindow || HasOpenPopups()) return;
             if (Environment.TickCount64 - _lastExpandTick <= 300) return;
 
@@ -4140,6 +4437,7 @@ namespace IslandOS.UI
         private void Island_DragEnter(object sender, DragEventArgs e)
         {
             if (_isDraggingFromShelf) return;
+            CancelPendingHoverExpand(recalculateSize: false);
             _activeTab = "Shelf";
             EnsureShelfHydrated();
             if (!_isExpanded) ExpandIsland("Shelf", IslandActivationSource.PointerHover);
@@ -4156,6 +4454,8 @@ namespace IslandOS.UI
             if (_isPositionLocked) return;
             var props = e.GetCurrentPoint(captureElement).Properties;
             if (!props.IsLeftButtonPressed) return;
+
+            CancelPendingHoverExpand(recalculateSize: !_isExpanded);
 
             if (GetCursorPos(out POINT pt))
             {
@@ -4185,6 +4485,8 @@ namespace IslandOS.UI
 
         private void CollapsedExpandButton_Click(object sender, RoutedEventArgs e)
         {
+            CancelPendingHoverExpand(recalculateSize: false);
+
             if (_isRecordingActive)
             {
                 return;
@@ -4418,6 +4720,7 @@ namespace IslandOS.UI
         private static void ToggleIslandVisibility(object parameter)
         {
             if (_instance == null) return;
+            _instance.CancelPendingHoverExpand(recalculateSize: false);
             var activationSource = parameter is IslandActivationSource src
                 ? src
                 : IslandActivationSource.PointerClick;
@@ -5325,6 +5628,10 @@ namespace IslandOS.UI
         {
             if (!_isUiInitialized || _isLoadingSettings) return;
             _expandOnClick = ExpandOnClickToggle.IsOn;
+            if (_expandOnClick)
+            {
+                CancelPendingHoverExpand(recalculateSize: !_isExpanded);
+            }
             SaveSettings();
         }
 
@@ -7517,6 +7824,7 @@ namespace IslandOS.UI
             try { _minuteClockTimer?.Stop(); } catch { }
             try { _postCollapseHygieneTimer?.Stop(); } catch { }
             try { _voiceIdleUnloadTimer?.Stop(); } catch { }
+            try { _hoverExpandDwellTimer?.Stop(); } catch { }
             try { _hoverCollapseDelayTimer?.Stop(); } catch { }
             try { _moreTabsHoverCloseTimer?.Stop(); } catch { }
             try { _pomodoroTimer?.Stop(); } catch { }
