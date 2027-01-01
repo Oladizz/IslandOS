@@ -474,7 +474,7 @@ namespace IslandOS.Tests
         public void CapturableWindowEnumeration_UsesAsyncPathAndCachedWin32ProcessLookup()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "ScreenRecorderController.cs"));
             string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
             // ScreenRecorderController uses lightweight Win32 process image lookup + PID cache + cancellation
@@ -819,7 +819,7 @@ namespace IslandOS.Tests
             string root = RepoTestHelper.GetRepoRoot();
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
             string appCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "App.xaml.cs"));
-            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "ScreenRecorderController.cs"));
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "ScreenRecorderController.cs"));
             string recorderRs = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "src", "recorder.rs"));
 
             // WindowProc handles WM_QUERYENDSESSION with a bounded recording stop

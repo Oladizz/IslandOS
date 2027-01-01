@@ -337,7 +337,7 @@ namespace IslandOS.Tests
         [Fact]
         public void DesktopUtilityController_UsesSystem32DllImportSearchPathsForAllWin32Imports()
         {
-            string source = System.IO.File.ReadAllText(RepoTestHelper.GetRepoPath("IslandOS.UI", "DesktopUtilityController.cs"));
+            string source = System.IO.File.ReadAllText(RepoTestHelper.GetRepoPath("IslandOS.AppCore", "DesktopUtilityController.cs"));
 
             int dllImportCount = Regex.Matches(source, @"\[DllImport\(").Count;
             int searchPathCount = Regex.Matches(source, @"DefaultDllImportSearchPaths\(DllImportSearchPath\.System32\)").Count;

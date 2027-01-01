@@ -261,10 +261,10 @@ namespace IslandOS.Tests
                 (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public partial class RelayCommand : System.Windows.Input.ICommand"),
                 (Path.Combine("IslandOS.UI", "ClipboardItem.cs"), "public partial class ClipboardItem : INotifyPropertyChanged, IClipboardFilterable"),
                 (Path.Combine("IslandOS.UI", "TaskItem.cs"), "public partial class TaskItem : INotifyPropertyChanged"),
-                (Path.Combine("IslandOS.UI", "WifiSessionModels.cs"), "public sealed partial class WifiSessionAppUsage : INotifyPropertyChanged"),
-                (Path.Combine("IslandOS.UI", "DataGuardModels.cs"), "public partial class DataGuardAppEntry : INotifyPropertyChanged"),
-                (Path.Combine("IslandOS.UI", "DataGuardModels.cs"), "public partial class DataGuardStatus : INotifyPropertyChanged"),
-                (Path.Combine("IslandOS.UI", "ClipboardPerformanceHelpers.cs"), "public partial class BatchObservableCollection<T> : ObservableCollection<T>"),
+                (Path.Combine("IslandOS.AppCore", "WifiSessionModels.cs"), "public sealed partial class WifiSessionAppUsage : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.AppCore", "DataGuardModels.cs"), "public partial class DataGuardAppEntry : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.AppCore", "DataGuardModels.cs"), "public partial class DataGuardStatus : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.AppCore", "ClipboardPerformanceHelpers.cs"), "public partial class BatchObservableCollection<T> : ObservableCollection<T>"),
             };
 
             foreach (var (relativePath, expectedSignature) in expectedDeclarations)
