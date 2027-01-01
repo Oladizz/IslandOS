@@ -179,7 +179,17 @@ pub unsafe fn write_ptr_checked<T>(ptr: *mut T, value: T) -> Result<(), PointerE
     Ok(())
 }
 
-/// Copies a UTF-8 string into a caller-allocated NUL-terminated buffer.
+/// Computes the largest byte length `<= max_bytes` that lands on a valid UTF-8 character boundary.
+pub fn utf8_floor_char_boundary(text: &str, max_bytes: usize) -> usize {
+    let mut len = text.len().min(max_bytes);
+    while len > 0 && !text.is_char_boundary(len) {
+        len -= 1;
+    }
+    len
+}
+
+/// Copies a UTF-8 string into a caller-allocated NUL-terminated buffer, backing up to a valid
+/// UTF-8 character boundary so multi-byte characters are never split.
 /// Returns the number of UTF-8 bytes copied (excluding the trailing NUL byte).
 ///
 /// # Safety
@@ -188,13 +198,27 @@ pub unsafe fn copy_c_utf8_to_buf(text: &str, buf: *mut u8, max_len: usize) -> us
     if buf.is_null() || max_len == 0 {
         return 0;
     }
-    let bytes = text.as_bytes();
-    let copy_len = bytes.len().min(max_len.saturating_sub(1));
+    let copy_len = utf8_floor_char_boundary(text, max_len.saturating_sub(1));
     if copy_len > 0 {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, copy_len);
+        std::ptr::copy_nonoverlapping(text.as_ptr(), buf, copy_len);
     }
     *buf.add(copy_len) = 0;
     copy_len
+}
+
+/// Copies the longest valid UTF-8 prefix of `queue` that fits in `buf` (leaving room for a
+/// trailing NUL byte), and drains only that copied prefix from `queue` so any unread remainder
+/// is preserved for subsequent reads.
+/// Returns the number of UTF-8 bytes copied (excluding the trailing NUL byte).
+///
+/// # Safety
+/// When `buf` is non-null and `max_len > 0`, `buf` must be writable for at least `max_len` bytes.
+pub unsafe fn drain_c_utf8_from_string(queue: &mut String, buf: *mut u8, max_len: usize) -> usize {
+    let copied = copy_c_utf8_to_buf(queue, buf, max_len);
+    if copied > 0 {
+        queue.drain(..copied);
+    }
+    copied
 }
 
 #[cfg(test)]
@@ -317,9 +341,83 @@ mod tests {
             assert_eq!(copy_c_utf8_to_buf("hello", std::ptr::null_mut(), 10), 0);
             let mut buf = [0xAAu8; 4];
             assert_eq!(copy_c_utf8_to_buf("hello", buf.as_mut_ptr(), 0), 0);
+            assert_eq!(buf, [0xAAu8; 4]);
+
+            // max_len == 1 can only hold the NUL terminator
+            let mut one = [0xFFu8; 1];
+            assert_eq!(copy_c_utf8_to_buf("hello", one.as_mut_ptr(), 1), 0);
+            assert_eq!(one, [0]);
+
             let written = copy_c_utf8_to_buf("hello", buf.as_mut_ptr(), buf.len());
             assert_eq!(written, 3);
             assert_eq!(&buf, b"hel\0");
+        }
+    }
+
+    #[test]
+    fn copy_c_utf8_to_buf_never_splits_multibyte_utf8_characters() {
+        unsafe {
+            // 2-byte UTF-8: "café!" = [c, a, f, 0xC3, 0xA9, !] (6 bytes)
+            let two_byte = "café!";
+            let mut buf5 = [0xFFu8; 5]; // room for 4 bytes + NUL -> byte 4 splits 'é'
+            let n = copy_c_utf8_to_buf(two_byte, buf5.as_mut_ptr(), buf5.len());
+            assert_eq!(n, 3);
+            assert_eq!(buf5[3], 0);
+            assert_eq!(std::str::from_utf8(&buf5[..n]).unwrap(), "caf");
+
+            // 3-byte UTF-8: "日本語" = 9 bytes (3 bytes each)
+            let three_byte = "日本語";
+            let mut buf6 = [0xFFu8; 6]; // room for 5 bytes + NUL -> backs up to 3 bytes ("日")
+            let n = copy_c_utf8_to_buf(three_byte, buf6.as_mut_ptr(), buf6.len());
+            assert_eq!(n, 3);
+            assert_eq!(buf6[3], 0);
+            assert_eq!(std::str::from_utf8(&buf6[..n]).unwrap(), "日");
+
+            // 4-byte UTF-8: "😀ok" = 4 + 2 = 6 bytes
+            let four_byte = "😀ok";
+            // Buffer too small for even the first 4-byte emoji (room for 3 bytes + NUL)
+            let mut buf4 = [0xFFu8; 4];
+            let n = copy_c_utf8_to_buf(four_byte, buf4.as_mut_ptr(), buf4.len());
+            assert_eq!(n, 0);
+            assert_eq!(buf4[0], 0);
+
+            // Buffer fits emoji exactly (room for 4 bytes + NUL)
+            let mut buf5_emoji = [0xFFu8; 5];
+            let n = copy_c_utf8_to_buf(four_byte, buf5_emoji.as_mut_ptr(), buf5_emoji.len());
+            assert_eq!(n, 4);
+            assert_eq!(buf5_emoji[4], 0);
+            assert_eq!(std::str::from_utf8(&buf5_emoji[..n]).unwrap(), "😀");
+        }
+    }
+
+    #[test]
+    fn drain_c_utf8_from_string_preserves_overflow_across_reads() {
+        unsafe {
+            let mut queue = String::from("café 日本語 😀!");
+
+            // Null / zero-length / too-small buffers must not drop queued text
+            assert_eq!(drain_c_utf8_from_string(&mut queue, std::ptr::null_mut(), 8), 0);
+            let mut tiny = [0xFFu8; 1];
+            assert_eq!(drain_c_utf8_from_string(&mut queue, tiny.as_mut_ptr(), 0), 0);
+            assert_eq!(drain_c_utf8_from_string(&mut queue, tiny.as_mut_ptr(), 1), 0);
+            assert_eq!(tiny[0], 0);
+            assert_eq!(queue, "café 日本語 😀!");
+
+            // Drain in 5-byte chunks (max 4 payload bytes + NUL; fits 4-byte emoji)
+            let mut reconstructed = String::new();
+            let mut buf = [0u8; 5];
+            let mut iterations = 0;
+            while !queue.is_empty() {
+                iterations += 1;
+                assert!(iterations < 32, "infinite loop draining UTF-8 queue");
+                let copied = drain_c_utf8_from_string(&mut queue, buf.as_mut_ptr(), buf.len());
+                assert!(copied > 0);
+                assert_eq!(buf[copied], 0);
+                let chunk = std::str::from_utf8(&buf[..copied]).unwrap();
+                reconstructed.push_str(chunk);
+            }
+            assert_eq!(reconstructed, "café 日本語 😀!");
+            assert!(queue.is_empty());
         }
     }
 }

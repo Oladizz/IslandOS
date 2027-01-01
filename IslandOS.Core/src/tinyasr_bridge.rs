@@ -12,7 +12,7 @@ use tinyasr::{Models, Transcription, Word};
 
 use crate::ffi::{catch_unwind_ffi, copy_c_utf8_to_buf, lock_or_recover};
 #[cfg(target_os = "windows")]
-use crate::ffi::{slice_from_raw_parts_checked, write_ptr_checked};
+use crate::ffi::{drain_c_utf8_from_string, slice_from_raw_parts_checked, write_ptr_checked};
 
 static VOICE_NOISE_CANCELLATION: AtomicBool = AtomicBool::new(true);
 
@@ -725,6 +725,8 @@ pub extern "C" fn islandos_asr_dictation_poll(
                 unsafe {
                     let _ = write_ptr_checked(out_is_active, 0);
                     let _ = write_ptr_checked(out_eou_triggered, 0);
+                    let _ = copy_c_utf8_to_buf("", committed_buf, committed_max);
+                    let _ = copy_c_utf8_to_buf("", partial_buf, partial_max);
                 }
                 return 0;
             };
@@ -739,9 +741,8 @@ pub extern "C" fn islandos_asr_dictation_poll(
             if !committed_buf.is_null() && committed_max > 0 {
                 let mut q = lock_or_recover(&active.shared.committed_queue);
                 unsafe {
-                    let _ = copy_c_utf8_to_buf(&q, committed_buf, committed_max);
+                    let _ = drain_c_utf8_from_string(&mut q, committed_buf, committed_max);
                 }
-                q.clear();
             }
 
             if !partial_buf.is_null() && partial_max > 0 {
@@ -778,12 +779,27 @@ pub extern "C" fn islandos_asr_dictation_stop(final_buf: *mut u8, final_max: usi
                 if let Some(h) = d.worker.take() {
                     let _ = h.join();
                 }
-                if !final_buf.is_null() && final_max > 0 {
+                d.shared.is_active.store(false, Ordering::Release);
+
+                let has_remaining = {
                     let mut q = lock_or_recover(&d.shared.committed_queue);
-                    unsafe {
-                        let _ = copy_c_utf8_to_buf(&q, final_buf, final_max);
+                    if !final_buf.is_null() && final_max > 0 {
+                        unsafe {
+                            let _ = drain_c_utf8_from_string(&mut q, final_buf, final_max);
+                        }
                     }
-                    q.clear();
+                    !q.is_empty()
+                };
+
+                if has_remaining {
+                    let mut guard = lock_or_recover(&ACTIVE_DICTATION);
+                    if guard.is_none() {
+                        *guard = Some(d);
+                    }
+                }
+            } else if !final_buf.is_null() && final_max > 0 {
+                unsafe {
+                    let _ = copy_c_utf8_to_buf("", final_buf, final_max);
                 }
             }
             0
@@ -962,5 +978,238 @@ mod tests {
 
         assert_eq!(islandos_asr_clear_recording_caption_audio(), 0);
         assert_eq!(recording_caption_audio_len_and_capacity(), (0, 0));
+    }
+
+    fn read_asr_last_error_str(buf_len: usize) -> String {
+        let mut buf = vec![0xFFu8; buf_len];
+        let written = islandos_asr_get_last_error(buf.as_mut_ptr(), buf.len());
+        if buf_len > 0 {
+            assert_eq!(buf[written], 0);
+        }
+        std::str::from_utf8(&buf[..written])
+            .expect("ASR last error must be valid UTF-8")
+            .to_string()
+    }
+
+    #[test]
+    fn asr_load_models_and_lifecycle_ffi_error_codes() {
+        let _guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
+        {
+            let mut models = lock_or_recover(&LOADED_MODELS);
+            *models = None;
+        }
+        assert_eq!(islandos_asr_is_loaded(), 0);
+        assert_eq!(islandos_asr_unload_models(), 1);
+        assert_eq!(islandos_asr_is_loaded(), 0);
+
+        let valid_asr = std::ffi::CString::new("missing_asr_model.bin").unwrap();
+        let valid_vad = std::ffi::CString::new("missing_vad_model.bin").unwrap();
+        let whitespace = std::ffi::CString::new("   ").unwrap();
+        let invalid_utf8: [u8; 3] = [0xFF, 0xFE, 0x00];
+
+        // Null pointers -> -1
+        assert_eq!(islandos_asr_load_models(std::ptr::null(), valid_vad.as_ptr(), 1), -1);
+        assert!(read_asr_last_error_str(128).contains("null"));
+        assert_eq!(islandos_asr_load_models(valid_asr.as_ptr(), std::ptr::null(), 1), -1);
+
+        // Invalid UTF-8 or empty ASR path -> -2
+        assert_eq!(
+            islandos_asr_load_models(invalid_utf8.as_ptr() as *const c_char, valid_vad.as_ptr(), 1),
+            -2
+        );
+        assert_eq!(islandos_asr_load_models(whitespace.as_ptr(), valid_vad.as_ptr(), 1), -2);
+
+        // Invalid UTF-8 or empty VAD path -> -3
+        assert_eq!(
+            islandos_asr_load_models(valid_asr.as_ptr(), invalid_utf8.as_ptr() as *const c_char, 1),
+            -3
+        );
+        assert_eq!(islandos_asr_load_models(valid_asr.as_ptr(), whitespace.as_ptr(), 1), -3);
+
+        // Missing files -> -4
+        assert_eq!(islandos_asr_load_models(valid_asr.as_ptr(), valid_vad.as_ptr(), 2), -4);
+        assert!(read_asr_last_error_str(256).contains("TinyASR load failed"));
+        assert_eq!(islandos_asr_is_loaded(), 0);
+    }
+
+    #[test]
+    fn asr_get_last_error_truncates_at_utf8_char_boundary() {
+        let _guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
+        set_asr_error("Error: 日本語 😀 fail");
+
+        // Zero-length and 1-byte buffers
+        let mut one = [0xAAu8; 1];
+        assert_eq!(islandos_asr_get_last_error(one.as_mut_ptr(), 0), 0);
+        assert_eq!(one[0], 0xAA);
+        assert_eq!(islandos_asr_get_last_error(one.as_mut_ptr(), 1), 0);
+        assert_eq!(one[0], 0);
+
+        // "Error: " is 7 bytes, "日" is 3 bytes (bytes 7..10).
+        // max_len = 10 -> max 9 payload bytes -> byte 9 splits '日', so must back up to 7 ("Error: ").
+        assert_eq!(read_asr_last_error_str(10), "Error: ");
+        // max_len = 11 -> max 10 payload bytes -> fits "Error: 日" exactly.
+        assert_eq!(read_asr_last_error_str(11), "Error: 日");
+    }
+
+    #[test]
+    fn asr_dictation_start_without_loaded_models_returns_error() {
+        let _guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
+        {
+            let mut models = lock_or_recover(&LOADED_MODELS);
+            *models = None;
+        }
+        let lang = std::ffi::CString::new("en").unwrap();
+        let rc = islandos_asr_dictation_start(lang.as_ptr(), 1);
+        #[cfg(target_os = "windows")]
+        assert_eq!(rc, -2);
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(rc, -1);
+        assert!(!read_asr_last_error_str(128).is_empty());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn asr_dictation_poll_and_stop_non_windows_stubs_handle_null_safely() {
+        let mut is_active = -1i32;
+        let mut eou = -1i32;
+        assert_eq!(
+            islandos_asr_dictation_poll(
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut is_active,
+                &mut eou
+            ),
+            -1
+        );
+        assert_eq!(islandos_asr_dictation_stop(std::ptr::null_mut(), 0), 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn asr_dictation_poll_and_stop_preserve_overflow_and_utf8_boundaries() {
+        let _guard = lock_or_recover(&CAPTION_AUDIO_TEST_LOCK);
+        {
+            let mut active = lock_or_recover(&ACTIVE_DICTATION);
+            *active = None;
+        }
+
+        // Idle poll & stop with null and non-null buffers
+        let mut is_active = 99i32;
+        let mut eou = 99i32;
+        let mut committed = [0xAAu8; 8];
+        let mut partial = [0xBBu8; 8];
+        assert_eq!(
+            islandos_asr_dictation_poll(
+                committed.as_mut_ptr(),
+                committed.len(),
+                partial.as_mut_ptr(),
+                partial.len(),
+                &mut is_active,
+                &mut eou
+            ),
+            0
+        );
+        assert_eq!(is_active, 0);
+        assert_eq!(eou, 0);
+        assert_eq!(committed[0], 0);
+        assert_eq!(partial[0], 0);
+        assert_eq!(
+            islandos_asr_dictation_poll(
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        assert_eq!(islandos_asr_dictation_stop(committed.as_mut_ptr(), committed.len()), 0);
+        assert_eq!(committed[0], 0);
+
+        // Inject a mock dictation session with multi-byte UTF-8 committed & partial text
+        let expected_committed = "café 日本語 😀 done";
+        let shared = Arc::new(DictationShared {
+            stop_requested: AtomicBool::new(false),
+            stop_event: None,
+            is_active: AtomicBool::new(true),
+            eou_triggered: AtomicBool::new(true),
+            committed_queue: Mutex::new(expected_committed.to_string()),
+            current_partial: Mutex::new("部分😀text".to_string()),
+        });
+        {
+            let mut active = lock_or_recover(&ACTIVE_DICTATION);
+            *active = Some(ActiveDictation {
+                shared: Arc::clone(&shared),
+                worker: None,
+            });
+        }
+
+        // Null / zero-length committed buffer must NOT drop queued text
+        assert_eq!(
+            islandos_asr_dictation_poll(
+                std::ptr::null_mut(),
+                0,
+                partial.as_mut_ptr(),
+                6, // room for 5 bytes + NUL -> "部" (3 bytes), never splits "分"
+                &mut is_active,
+                &mut eou
+            ),
+            0
+        );
+        assert_eq!(is_active, 1);
+        assert_eq!(eou, 1);
+        let partial_str = unsafe { CStr::from_ptr(partial.as_ptr() as *const c_char) }
+            .to_str()
+            .expect("partial must be valid UTF-8");
+        assert_eq!(partial_str, "部");
+
+        // Drain committed text via consecutive small polls (5 bytes = 4 payload + NUL)
+        let mut collected = String::new();
+        let mut poll_buf = [0u8; 5];
+        for _ in 0..32 {
+            assert_eq!(
+                islandos_asr_dictation_poll(
+                    poll_buf.as_mut_ptr(),
+                    poll_buf.len(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut is_active,
+                    &mut eou
+                ),
+                0
+            );
+            let chunk = unsafe { CStr::from_ptr(poll_buf.as_ptr() as *const c_char) }
+                .to_str()
+                .expect("committed poll chunk must be valid UTF-8");
+            if chunk.is_empty() {
+                break;
+            }
+            collected.push_str(chunk);
+        }
+        assert_eq!(collected, expected_committed);
+
+        // Now enqueue new UTF-8 text and drain via consecutive islandos_asr_dictation_stop calls
+        let expected_final = "終了😀メッセージ";
+        {
+            let mut q = lock_or_recover(&shared.committed_queue);
+            *q = expected_final.to_string();
+        }
+        let mut final_collected = String::new();
+        let mut stop_buf = [0u8; 5]; // 4 payload bytes + NUL
+        for _ in 0..32 {
+            assert_eq!(islandos_asr_dictation_stop(stop_buf.as_mut_ptr(), stop_buf.len()), 0);
+            let chunk = unsafe { CStr::from_ptr(stop_buf.as_ptr() as *const c_char) }
+                .to_str()
+                .expect("stop chunk must be valid UTF-8");
+            if chunk.is_empty() {
+                break;
+            }
+            final_collected.push_str(chunk);
+        }
+        assert_eq!(final_collected, expected_final);
+        assert!(lock_or_recover(&ACTIVE_DICTATION).is_none());
     }
 }
