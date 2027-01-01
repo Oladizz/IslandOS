@@ -426,7 +426,7 @@
                                                       AutomationProperties.AccessibilityView="Raw"/>
                                         <FontIcon x:Name="CollapsedDownloadCompleteIcon"
                                                   Glyph="&#xE73E;"
-                                                  FontSize="10.5"
+                                                  FontSize="11"
                                                   Foreground="#34D399"
                                                   Visibility="Collapsed"
                                                   HorizontalAlignment="Center"
