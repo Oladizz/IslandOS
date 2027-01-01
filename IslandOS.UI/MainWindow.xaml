@@ -630,6 +630,94 @@
                                    Visibility="Collapsed"/>
                     </StackPanel>
 
+                    <!-- Compact Collapsed Screenshot Cue Pill (Downscaled Thumbnail + Open/Reveal/Copy, never steals focus) -->
+                    <StackPanel x:Name="CollapsedScreenshotCue"
+                                Orientation="Horizontal"
+                                Spacing="5"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Opacity="0"
+                                Visibility="Collapsed"
+                                AutomationProperties.Name="Screenshot captured">
+                        <Border Width="36"
+                                Height="24"
+                                CornerRadius="5"
+                                Background="#222429"
+                                BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                BorderThickness="1"
+                                VerticalAlignment="Center">
+                            <Grid>
+                                <FontIcon x:Name="ScreenshotCueFallbackIcon"
+                                          Glyph="&#xE722;"
+                                          FontSize="11"
+                                          Foreground="#38BDF8"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          AutomationProperties.AccessibilityView="Raw"/>
+                                <Image x:Name="ScreenshotCueThumbnail"
+                                       Stretch="UniformToFill"
+                                       HorizontalAlignment="Stretch"
+                                       VerticalAlignment="Stretch"
+                                       Visibility="Collapsed"
+                                       AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Border>
+                        <Button x:Name="ScreenshotCueOpenBtn"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Background="#222429"
+                                BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Width="24"
+                                Height="24"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="ScreenshotCueOpen_Click"
+                                ToolTipService.ToolTip="Open screenshot"
+                                AutomationProperties.Name="Open screenshot">
+                            <FontIcon Glyph="&#xE8A7;" FontSize="11" Foreground="#E2E8F0" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                        <Button x:Name="ScreenshotCueRevealBtn"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Background="#222429"
+                                BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Width="24"
+                                Height="24"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="ScreenshotCueReveal_Click"
+                                ToolTipService.ToolTip="Show in Explorer"
+                                AutomationProperties.Name="Show screenshot in Explorer">
+                            <FontIcon Glyph="&#xE838;" FontSize="11" Foreground="#38BDF8" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                        <Button x:Name="ScreenshotCueCopyBtn"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Background="#222429"
+                                BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Width="24"
+                                Height="24"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="ScreenshotCueCopy_Click"
+                                ToolTipService.ToolTip="Copy screenshot"
+                                AutomationProperties.Name="Copy screenshot to clipboard">
+                            <FontIcon Glyph="&#xE8C8;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
+                    </StackPanel>
+
                     <!-- Active Screen Recording Controls Pill (Stays compact; never expands dashboard during recording) -->
                     <StackPanel x:Name="CollapsedRecording"
                                 Orientation="Horizontal"

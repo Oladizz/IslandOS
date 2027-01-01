@@ -20,13 +20,50 @@ namespace IslandOS.UI
             return Path.Combine(localAppData, "IslandOS", "Screenshots");
         }
 
-        public static string BuildScreenshotFilePath(string directory, DateTime timestamp)
+        public const int MaxCollisionAttempts = 1000;
+
+        public static string BuildScreenshotFilePath(string directory, DateTime timestamp, int collisionIndex = 0)
         {
             string dir = string.IsNullOrWhiteSpace(directory)
                 ? GetDefaultScreenshotsDirectory()
                 : directory;
-            string fileName = $"Screenshot_{timestamp:yyyy-MM-dd_HH-mm-ss}.png";
+            string suffix = collisionIndex > 0 ? $"_{collisionIndex}" : string.Empty;
+            string fileName = $"Screenshot_{timestamp:yyyy-MM-dd_HH-mm-ss-fff}{suffix}.png";
             return Path.Combine(dir, fileName);
+        }
+
+        /// <summary>
+        /// Opens a newly created screenshot file with <see cref="FileMode.CreateNew"/>,
+        /// retrying with incrementing collision-safe suffixes if a file with the same timestamp already exists.
+        /// </summary>
+        public static FileStream CreateUniqueScreenshotFile(string directory, DateTime timestamp, out string filePath)
+        {
+            string dir = string.IsNullOrWhiteSpace(directory)
+                ? GetDefaultScreenshotsDirectory()
+                : directory;
+            Directory.CreateDirectory(dir);
+
+            for (int attempt = 0; attempt < MaxCollisionAttempts; attempt++)
+            {
+                string candidate = BuildScreenshotFilePath(dir, timestamp, attempt);
+                try
+                {
+                    var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                    filePath = candidate;
+                    return stream;
+                }
+                catch (IOException) when (File.Exists(candidate))
+                {
+                    // File already exists at this millisecond/suffix; retry with next suffix.
+                }
+            }
+
+            string fallbackPath = Path.Combine(
+                dir,
+                $"Screenshot_{timestamp:yyyy-MM-dd_HH-mm-ss-fff}_{Guid.NewGuid():N}.png");
+            var fallbackStream = new FileStream(fallbackPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            filePath = fallbackPath;
+            return fallbackStream;
         }
     }
 }
