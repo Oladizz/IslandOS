@@ -1516,8 +1516,13 @@ pub extern "C" fn islandos_recorder_get_last_test_peak() -> f32 {
 mod tests {
     use super::*;
 
+    lazy_static::lazy_static! {
+        static ref RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
+    }
+
     #[test]
     fn non_fatal_warning_does_not_overwrite_fatal_error() {
+        let _test_guard = lock_or_recover(&RECORDER_TEST_LOCK);
         clear_diagnostics();
         set_last_error("Video encode error: fatal");
         set_last_warning("Mic warning: device invalidated");
@@ -1542,15 +1547,6 @@ mod tests {
             islandos_recorder_get_last_warning(warn_buf.as_mut_ptr(), warn_buf.len()),
             0
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    lazy_static::lazy_static! {
-        static ref RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
     }
 
     #[test]

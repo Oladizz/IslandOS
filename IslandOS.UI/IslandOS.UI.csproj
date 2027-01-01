@@ -39,6 +39,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <TrimmerRootAssembly Include="IslandOS" />
     <TrimmerRootAssembly Include="H.NotifyIcon.WinUI" />
     <TrimmerRootAssembly Include="H.NotifyIcon" />
   </ItemGroup>
