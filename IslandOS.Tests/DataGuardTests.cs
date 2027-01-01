@@ -2289,6 +2289,263 @@ namespace IslandOS.Tests
             Assert.Contains("WifiSessionAppAction_Click", xaml);
             Assert.Contains("WifiSessionAppAction_Click", cs);
         }
+
+        private sealed class FakeDuplexResponseStream : Stream
+        {
+            private readonly MemoryStream _writeSink = new MemoryStream();
+            private readonly MemoryStream _readSource;
+            private readonly Exception _readException;
+
+            public FakeDuplexResponseStream(byte[] responseBytes)
+            {
+                _readSource = new MemoryStream(responseBytes, writable: false);
+            }
+
+            public FakeDuplexResponseStream(Exception readException)
+            {
+                _readException = readException;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => _readSource?.Length ?? 0;
+            public override long Position
+            {
+                get => _readSource?.Position ?? 0;
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush() { }
+            public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (_readException != null) throw _readException;
+                return _readSource.Read(buffer, offset, count);
+            }
+
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (_readException != null) throw _readException;
+                return _readSource.ReadAsync(buffer, cancellationToken);
+            }
+
+            public override void Write(byte[] buffer, int offset, int count) => _writeSink.Write(buffer, offset, count);
+
+            public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                _writeSink.Write(buffer.Span);
+                return ValueTask.CompletedTask;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _writeSink.Dispose();
+                    _readSource?.Dispose();
+                }
+                base.Dispose(disposing);
+            }
+        }
+
+        private static byte[] BuildLengthPrefixedFrame(string utf8Payload)
+        {
+            byte[] payloadBytes = System.Text.Encoding.UTF8.GetBytes(utf8Payload);
+            byte[] frame = new byte[4 + payloadBytes.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payloadBytes.Length);
+            payloadBytes.CopyTo(frame, 4);
+            return frame;
+        }
+
+        [Fact]
+        public void WfpEngine_GeneratesUniquePerSessionProviderAndSubLayerKeys()
+        {
+            using var engine1 = new DataGuardWfpEngine(openNativeSession: false);
+            using var engine2 = new DataGuardWfpEngine(openNativeSession: false);
+
+            Assert.NotEqual(Guid.Empty, engine1.ProviderKey);
+            Assert.NotEqual(Guid.Empty, engine1.SubLayerKey);
+            Assert.NotEqual(engine1.ProviderKey, engine1.SubLayerKey);
+            Assert.NotEqual(engine1.ProviderKey, engine2.ProviderKey);
+            Assert.NotEqual(engine1.SubLayerKey, engine2.SubLayerKey);
+
+            string root = RepoTestHelper.GetRepoRoot();
+            string wfpCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardWfpEngine.cs"));
+            Assert.Contains("FWPM_SESSION_FLAG_DYNAMIC", wfpCs);
+            Assert.DoesNotContain("private static readonly Guid ProviderKey", wfpCs);
+            Assert.DoesNotContain("private static readonly Guid SubLayerKey", wfpCs);
+        }
+
+        [Fact]
+        public async Task PipeProtocol_ReadMessageAsync_WrapsJsonExceptionAsInvalidDataException()
+        {
+            byte[] malformedFrame = BuildLengthPrefixedFrame("{not valid json!!!");
+            using var stream = new MemoryStream(malformedFrame);
+
+            InvalidDataException ex = await Assert.ThrowsAsync<InvalidDataException>(
+                () => DataGuardPipeProtocol.ReadMessageAsync<DataGuardResponse>(stream));
+
+            Assert.IsType<System.Text.Json.JsonException>(ex.InnerException);
+        }
+
+        [Fact]
+        public async Task SendSyncOverStreamLockedAsync_MalformedJsonOrJsonException_ReturnsFalseClearsIsBusyAndSetsOff()
+        {
+            var snapshot = DataGuardController.CreateSyncSnapshot(
+                new[]
+                {
+                    new DataGuardAppEntry
+                    {
+                        Id = "app-1",
+                        DisplayName = "Chrome",
+                        ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                        IsAllowed = true
+                    }
+                },
+                allowEssentials: true);
+
+            // 1. Malformed JSON payload over pipe stream (JsonException wrapped as InvalidDataException).
+            using (var controller = new DataGuardController())
+            {
+                controller.SetStatusForTest(isEnabled: false, isHelperRunning: true, isBusy: true, message: "Applying Data Guard rules...");
+                Assert.True(controller.CurrentStatus.IsBusy);
+
+                using var malformedStream = new FakeDuplexResponseStream(BuildLengthPrefixedFrame("{\"ok\": tru"));
+                bool result = await controller.SendSyncOverStreamLockedAsync(malformedStream, snapshot);
+
+                Assert.False(result);
+                DataGuardStatus status = controller.CurrentStatus;
+                Assert.False(status.IsBusy);
+                Assert.False(status.IsEnabled);
+                Assert.False(status.IsHelperRunning);
+                Assert.StartsWith("Off", status.Message, StringComparison.Ordinal);
+                Assert.False(string.IsNullOrWhiteSpace(status.LastError));
+            }
+
+            // 2. Direct JsonException thrown during IPC read is also caught and clears IsBusy.
+            using (var controller = new DataGuardController())
+            {
+                controller.SetStatusForTest(isEnabled: false, isHelperRunning: true, isBusy: true, message: "Applying Data Guard rules...");
+                using var jsonErrorStream = new FakeDuplexResponseStream(new System.Text.Json.JsonException("Corrupt JSON token"));
+                bool result = await controller.SendSyncOverStreamLockedAsync(jsonErrorStream, snapshot);
+
+                Assert.False(result);
+                DataGuardStatus status = controller.CurrentStatus;
+                Assert.False(status.IsBusy);
+                Assert.False(status.IsEnabled);
+                Assert.False(status.IsHelperRunning);
+                Assert.StartsWith("Off", status.Message, StringComparison.Ordinal);
+                Assert.Contains("Corrupt JSON token", status.LastError, StringComparison.Ordinal);
+            }
+        }
+
+        [Fact]
+        public async Task DataGuardController_UsesCooperativeStopWithoutCrossIntegrityKill_AndLogsWarningOnTimeout()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardController.cs"));
+
+            // No cross-integrity helper.Kill calls anywhere in DataGuardController.
+            Assert.DoesNotContain("helper.Kill(", controllerCs);
+            // UAC Process.Start is offloaded via Task.Run.
+            Assert.Contains("Task.Run(() => Process.Start(startInfo))", controllerCs);
+
+            // Cooperative stop waits up to _stopTimeout and logs a warning if helper has not exited.
+            var psi = OperatingSystem.IsWindows()
+                ? new ProcessStartInfo("cmd.exe", "/c ping -n 10 127.0.0.1 >nul")
+                : new ProcessStartInfo("/bin/sh", "-c \"sleep 10\"");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+
+            Process proc = Process.Start(psi);
+            Assert.NotNull(proc);
+            int pid = proc.Id;
+            try
+            {
+                var warnings = new List<string>();
+                using var controller = new DataGuardController(TimeSpan.FromMilliseconds(100))
+                {
+                    WarningLogger = msg => warnings.Add(msg)
+                };
+
+                controller.AttachHelperProcessMonitorForTest(proc, markEnabled: true);
+
+                Stopwatch sw = Stopwatch.StartNew();
+                await controller.DisableAsync();
+                sw.Stop();
+
+                Assert.False(controller.CurrentStatus.IsEnabled);
+                Assert.False(controller.CurrentStatus.IsHelperRunning);
+                Assert.False(controller.CurrentStatus.IsBusy);
+                Assert.Single(warnings);
+                Assert.Contains("did not exit within", warnings[0], StringComparison.OrdinalIgnoreCase);
+                Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected bounded stop wait, took {sw.ElapsedMilliseconds}ms.");
+            }
+            finally
+            {
+                try
+                {
+                    using Process cleanup = Process.GetProcessById(pid);
+                    if (!cleanup.HasExited)
+                    {
+                        cleanup.Kill(entireProcessTree: true);
+                        cleanup.WaitForExit(1000);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        [Fact]
+        public void SnapshotAppEntries_IsolatesAsyncSyncFromSubsequentUiMutations_AndMainWindowSnapshotsAllCalls()
+        {
+            var uiApps = new List<DataGuardAppEntry>
+            {
+                new DataGuardAppEntry
+                {
+                    Id = "chrome",
+                    DisplayName = "Google Chrome",
+                    ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    IsAllowed = true,
+                    ResolvedExecutablePaths = new List<string>
+                    {
+                        @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                        @"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe"
+                    }
+                }
+            };
+
+            List<DataGuardAppEntry> snapshot = DataGuardController.SnapshotAppEntries(uiApps);
+
+            // Mutate the original UI list and entry properties after snapshotting.
+            uiApps[0].IsAllowed = false;
+            uiApps[0].ResolvedExecutablePaths.Clear();
+            uiApps.Add(new DataGuardAppEntry
+            {
+                Id = "discord",
+                DisplayName = "Discord",
+                ExecutablePath = @"C:\Apps\Discord\Discord.exe",
+                IsAllowed = true
+            });
+
+            Assert.Single(snapshot);
+            Assert.True(snapshot[0].IsAllowed);
+            Assert.Equal(2, snapshot[0].ResolvedExecutablePaths.Count);
+
+            // Verify MainWindow.xaml.cs never passes _dataGuardAllApps directly to EnableAsync or SyncAllowedAppsAsync.
+            string root = RepoTestHelper.GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.DoesNotContain("EnableAsync(_dataGuardAllApps", mainWindowCs);
+            Assert.DoesNotContain("SyncAllowedAppsAsync(_dataGuardAllApps", mainWindowCs);
+            Assert.Contains("SnapshotDataGuardApps()", mainWindowCs);
+        }
     }
 }
 

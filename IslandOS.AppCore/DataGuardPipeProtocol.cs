@@ -106,7 +106,16 @@ namespace IslandOS.UI
             byte[] payload = new byte[length];
             await ReadExactAsync(stream, payload, ct).ConfigureAwait(false);
 
-            T result = JsonSerializer.Deserialize(payload, jsonTypeInfo);
+            T result;
+            try
+            {
+                result = JsonSerializer.Deserialize(payload, jsonTypeInfo);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException("Message payload contained invalid JSON.", ex);
+            }
+
             if (result == null)
             {
                 throw new InvalidDataException("Message payload deserialized to null.");
