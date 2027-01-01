@@ -298,6 +298,86 @@ namespace IslandOS.Tests
             Assert.True(MemoryOptimizer.ShouldRunIdleSafetyNetTrim(64L * 1024 * 1024, thresholdLoad));
         }
 
+        [Fact]
+        public void MemoryOptimizer_ShouldEvictWorkingSet_GatesEvictionToExplicitRequestsOrExtremeMemoryPressure()
+        {
+            Assert.Equal(85, MemoryOptimizer.HighMemoryEvictionThresholdPercent);
+
+            // Explicit user requests always allow working-set eviction regardless of RAM load.
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: true, systemMemoryLoadPercent: null));
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: true, systemMemoryLoadPercent: 0));
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: true, systemMemoryLoadPercent: 50));
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: true, systemMemoryLoadPercent: 85));
+
+            // Normal idle load and unknown/unavailable RAM load skip working-set eviction.
+            Assert.False(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: null));
+            Assert.False(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 0));
+            Assert.False(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 50));
+            Assert.False(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 84));
+
+            // Exactly 85% does not exceed the 85% threshold -> skip eviction.
+            Assert.False(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 85));
+
+            // Strictly above 85% -> allow eviction as an extreme-pressure fallback.
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 86));
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 95));
+            Assert.True(MemoryOptimizer.ShouldEvictWorkingSet(allowWorkingSetEviction: false, systemMemoryLoadPercent: 100));
+
+            // Constrained environments reporting TotalAvailableMemoryBytes <= 0 skip eviction.
+            Assert.Null(MemoryOptimizer.ComputeMemoryLoadPercent(1024, 0));
+            Assert.Null(MemoryOptimizer.ComputeMemoryLoadPercent(1024, -1));
+            Assert.Null(MemoryOptimizer.ComputeMemoryLoadPercent(-1, 1024));
+            Assert.Equal(50, MemoryOptimizer.ComputeMemoryLoadPercent(500, 1000));
+            Assert.Equal(85, MemoryOptimizer.ComputeMemoryLoadPercent(850, 1000));
+            Assert.Equal(86, MemoryOptimizer.ComputeMemoryLoadPercent(860, 1000));
+            Assert.Equal(100, MemoryOptimizer.ComputeMemoryLoadPercent(1200, 1000));
+        }
+
+        [Fact]
+        public void MainWindow_OnlyAllowsWorkingSetEvictionForExplicitOptimizeMemoryIntent()
+        {
+            string root = RepoTestHelper.GetRepoRoot();
+            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            var trimCalls = mainWindowCs
+                .Split(new[] { "\r\n", "\n" }, StringSplitOptions.None)
+                .Select(line => line.Trim())
+                .Where(line => line.Contains("MemoryOptimizer.TrimWorkingSet(", StringComparison.Ordinal))
+                .ToList();
+
+            // Deferred startup, post-collapse hygiene, post-TinyASR unload, and VoiceIntentKind.OptimizeMemory.
+            Assert.Equal(4, trimCalls.Count);
+
+            var evictionCalls = trimCalls
+                .Where(line => line.Contains("allowWorkingSetEviction: true", StringComparison.Ordinal))
+                .ToList();
+            Assert.Single(evictionCalls);
+            Assert.Contains("minIntervalMs: 0", evictionCalls[0]);
+
+            // Ensure allowWorkingSetEviction: true is inside the VoiceIntentKind.OptimizeMemory handler.
+            int intentStart = mainWindowCs.IndexOf("case VoiceIntentKind.OptimizeMemory:", StringComparison.Ordinal);
+            Assert.True(intentStart >= 0, "Could not locate VoiceIntentKind.OptimizeMemory case.");
+            int intentEnd = mainWindowCs.IndexOf("break;", intentStart, StringComparison.Ordinal);
+            Assert.True(intentEnd > intentStart, "Could not locate end of VoiceIntentKind.OptimizeMemory case.");
+            string intentBody = mainWindowCs.Substring(intentStart, intentEnd - intentStart);
+            Assert.Contains("MemoryOptimizer.TrimWorkingSet(triggerOptimizedGc: true, minIntervalMs: 0, allowWorkingSetEviction: true);", intentBody);
+
+            // All automatic call sites use managed compaction without hard working-set eviction.
+            var automaticCalls = trimCalls
+                .Where(line => !line.Contains("allowWorkingSetEviction: true", StringComparison.Ordinal))
+                .ToList();
+            Assert.Equal(3, automaticCalls.Count);
+            Assert.All(automaticCalls, call =>
+            {
+                Assert.Contains("triggerOptimizedGc: true", call);
+                Assert.Contains("allowWorkingSetEviction: false", call);
+            });
+
+            // Explicit resource release remains intact in idle maintenance timers.
+            Assert.Contains("ReleaseHiddenClipboardThumbnails();", mainWindowCs);
+            Assert.Contains("_tinyAsrService.TryUnloadModelsIfIdle()", mainWindowCs);
+        }
+
         private sealed class UnregisteredJsonType
         {
             public string Value { get; set; } = "";
