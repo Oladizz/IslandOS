@@ -17,6 +17,7 @@
   <ItemGroup>
     <Compile Include="..\IslandOS.UI\ClipboardItem.cs" Link="ClipboardItem.cs" />
     <Compile Include="..\IslandOS.UI\ColorPickerLogic.cs" Link="ColorPickerLogic.cs" />
+    <Compile Include="..\IslandOS.UI\CommandBarEvaluator.cs" Link="CommandBarEvaluator.cs" />
     <Compile Include="..\IslandOS.UI\ContentFadePolicy.cs" Link="ContentFadePolicy.cs" />
     <Compile Include="..\IslandOS.UI\HoverIntentCoordinator.cs" Link="HoverIntentCoordinator.cs" />
     <Compile Include="..\IslandOS.UI\IslandContrastTokens.cs" Link="IslandContrastTokens.cs" />

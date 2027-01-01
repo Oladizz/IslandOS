@@ -280,8 +280,9 @@ namespace IslandOS.Tests
             XElement dataGuardSearch = RepoTestHelper.RequireByXName(doc, "DataGuardSearchContainer", "Grid");
             RepoTestHelper.AssertAttributeEquals(dataGuardSearch, "Visibility", "Collapsed");
 
-            XElement voiceCommand = RepoTestHelper.RequireByXName(doc, "VoiceCommandContainer", "Grid");
-            RepoTestHelper.AssertAttributeEquals(voiceCommand, "Visibility", "Collapsed");
+            RepoTestHelper.AssertXNameAbsent(doc, "VoiceCommandContainer");
+            RepoTestHelper.RequireByXName(doc, "TopCommandBarContainer", "StackPanel");
+            RepoTestHelper.RequireByXName(doc, "VoiceAssistantCommandBox", "TextBox");
 
             // Circular CPU/RAM gauges preserved
             RepoTestHelper.RequireByXName(doc, "SysCpuBar", "ProgressRing");

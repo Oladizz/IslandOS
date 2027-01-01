@@ -55,9 +55,10 @@ namespace IslandOS.Tests
 
             manager.ApplySettings(PersistedHotkeySettings.CreateDefault());
 
-            // Only the 7 always-active actions should be registered at startup.
-            Assert.Equal(7, backend.ActiveRegistrations.Count);
+            // Only the 8 always-active actions should be registered at startup.
+            Assert.Equal(8, backend.ActiveRegistrations.Count);
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.ToggleIsland));
+            Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.QuickCommand));
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordStartStop));
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.VoiceDictate));
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.VoiceAssistant));
@@ -93,8 +94,8 @@ namespace IslandOS.Tests
 
             manager.SetRecordingSessionActive(true);
 
-            // 7 always-active + 4 enabled session-scoped (Camera disabled) = 11 active registrations.
-            Assert.Equal(11, backend.ActiveRegistrations.Count);
+            // 8 always-active + 4 enabled session-scoped (Camera disabled) = 12 active registrations.
+            Assert.Equal(12, backend.ActiveRegistrations.Count);
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordPauseResume));
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordToggleMic));
             Assert.True(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordToggleNoiseCancellation));
@@ -108,7 +109,7 @@ namespace IslandOS.Tests
             // Stopping recording must immediately unregister all session-scoped bindings.
             manager.SetRecordingSessionActive(false);
 
-            Assert.Equal(7, backend.ActiveRegistrations.Count);
+            Assert.Equal(8, backend.ActiveRegistrations.Count);
             Assert.False(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordPauseResume));
             Assert.False(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordToggleMic));
             Assert.False(backend.ActiveRegistrations.ContainsKey((int)HotkeyAction.RecordToggleNoiseCancellation));
@@ -124,7 +125,7 @@ namespace IslandOS.Tests
             manager.ApplySettings(PersistedHotkeySettings.CreateDefault());
             manager.SetRecordingSessionActive(true);
 
-            Assert.Equal(12, backend.ActiveRegistrations.Count);
+            Assert.Equal(13, backend.ActiveRegistrations.Count);
 
             manager.UnregisterAll();
 
@@ -239,8 +240,8 @@ namespace IslandOS.Tests
 
             manager.ResumeAfterCapture();
 
-            // All 7 always-active hotkeys restored, with prior binding Win+Shift+I for ToggleIsland.
-            Assert.Equal(7, backend.ActiveRegistrations.Count);
+            // All 8 always-active hotkeys restored, with prior binding Win+Shift+I for ToggleIsland.
+            Assert.Equal(8, backend.ActiveRegistrations.Count);
             Assert.Equal("Win+Shift+I", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleIsland));
             // Conflict badge remains visible so user sees why Alt+Space was rejected.
             Assert.True(manager.TryGetConflict(HotkeyAction.ToggleIsland, out var conflict));
@@ -266,8 +267,8 @@ namespace IslandOS.Tests
             Assert.Null(manager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop));
 
             manager.SetMasterEnabled(true);
-            // ToggleIsland, RecordStartStop, VoiceAssistant, PinActiveWindow, ToggleKeepAwake, PickColor re-registered; VoiceDictate still disabled.
-            Assert.Equal(6, backend.ActiveRegistrations.Count);
+            // ToggleIsland, QuickCommand, RecordStartStop, VoiceAssistant, PinActiveWindow, ToggleKeepAwake, PickColor re-registered; VoiceDictate still disabled.
+            Assert.Equal(7, backend.ActiveRegistrations.Count);
             Assert.Equal("Win+Shift+I", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleIsland));
             Assert.Null(manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
         }
@@ -332,7 +333,8 @@ namespace IslandOS.Tests
             Assert.Equal("Win+Shift+I", manager.GetActiveShortcutDisplay(HotkeyAction.ToggleIsland));
             Assert.Equal("Ctrl+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.VoiceDictate));
             Assert.Equal("Win+Shift+C", manager.GetActiveShortcutDisplay(HotkeyAction.PickColor));
-            Assert.Equal(7, backend.ActiveRegistrations.Count);
+            Assert.Equal("Win+Shift+Space", manager.GetActiveShortcutDisplay(HotkeyAction.QuickCommand));
+            Assert.Equal(8, backend.ActiveRegistrations.Count);
             Assert.Empty(manager.Conflicts);
         }
     }
