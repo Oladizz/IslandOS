@@ -240,7 +240,7 @@ namespace IslandOS.UI
         private const double CloseSpringDamping = 43.0; // Critically damped close (zero awkward bounce)
         private int _contentTransitionVersion = 0;
 
-        // Collapsed layers + static idle clock with on-demand metrics/battery peek + live HUDs
+        // Collapsed layers + static idle clock with on-demand Oladizz/metrics/battery peek + live HUDs
         private readonly Dictionary<FrameworkElement, bool> _layerShown = new Dictionary<FrameworkElement, bool>();
         private readonly Dictionary<FrameworkElement, CachedLayerAnimation> _layerAnimations = new Dictionary<FrameworkElement, CachedLayerAnimation>();
         private FrameworkElement[] _collapsedLayers;
@@ -1113,6 +1113,7 @@ namespace IslandOS.UI
                 }
                 PreallocateLayerAnimation(CollapsedStatusBadgeRail);
                 PreallocateLayerAnimation(TimeSlide);
+                PreallocateLayerAnimation(BrandSlide);
                 PreallocateLayerAnimation(MetricsSlide);
                 PreallocateLayerAnimation(BatterySlide);
                 _currentIdleSlide = TimeSlide;
@@ -1730,7 +1731,9 @@ namespace IslandOS.UI
                 return;
             }
 
-            FrameworkElement next = _currentIdleSlide == MetricsSlide ? BatterySlide : MetricsSlide;
+            FrameworkElement next = _currentIdleSlide == MetricsSlide
+                ? BatterySlide
+                : (_currentIdleSlide == BatterySlide ? BrandSlide : MetricsSlide);
             ShowIdleSlide(next);
         }
 

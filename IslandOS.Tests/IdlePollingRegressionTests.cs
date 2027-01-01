@@ -201,16 +201,16 @@ namespace IslandOS.Tests
         }
 
         [Fact]
-        public void StaticIdlePill_RemovesBrandSlideAndIdleCarouselTimerAndGuardsReducedMotion()
+        public void StaticIdlePill_PreservesBrandSlideRetiresIdleCarouselTimerAndGuardsReducedMotion()
         {
             string root = RepoTestHelper.GetRepoRoot();
             string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
             string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
 
-            // 1. BrandSlide ("Oladizz") is removed from collapsed IdleCarousel and code-behind registration.
-            Assert.DoesNotContain("x:Name=\"BrandSlide\"", mainWindowXaml, StringComparison.Ordinal);
-            Assert.DoesNotContain("Text=\"Oladizz\"", mainWindowXaml, StringComparison.Ordinal);
-            Assert.DoesNotContain("BrandSlide", mainWindowCs, StringComparison.Ordinal);
+            // 1. BrandSlide ("Oladizz") is preserved in collapsed IdleCarousel and registered for layer animation.
+            Assert.Contains("x:Name=\"BrandSlide\"", mainWindowXaml, StringComparison.Ordinal);
+            Assert.Contains("Text=\"Oladizz\"", mainWindowXaml, StringComparison.Ordinal);
+            Assert.Contains("PreallocateLayerAnimation(BrandSlide);", mainWindowCs, StringComparison.Ordinal);
 
             // 2. Perpetual _idleCarouselTimer is retired from MainWindow.xaml.cs.
             Assert.DoesNotContain("_idleCarouselTimer", mainWindowCs, StringComparison.Ordinal);

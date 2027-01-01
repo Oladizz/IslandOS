@@ -98,7 +98,7 @@
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center">
                         <Grid VerticalAlignment="Center">
-                            <!-- Default Idle State: static Time clock with on-demand hover/scroll/keyboard peek (Metrics / Battery) -->
+                            <!-- Default Idle State: static Time clock with on-demand hover/scroll/keyboard peek (Oladizz / Metrics / Battery) -->
                             <StackPanel x:Name="CollapsedDefaultState"
                                         Orientation="Horizontal"
                                         Spacing="7"
@@ -118,6 +118,27 @@
                                                    CharacterSpacing="35"
                                                    VerticalAlignment="Center"/>
                                     </StackPanel>
+
+                                    <!-- Peek Slide: Brand -->
+                                    <TextBlock x:Name="BrandSlide"
+                                               Text="Oladizz"
+                                               Visibility="Collapsed"
+                                               Opacity="0"
+                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                               FontWeight="Black"
+                                               FontSize="15"
+                                               CharacterSpacing="40"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center">
+                                        <TextBlock.RenderTransform><TranslateTransform/></TextBlock.RenderTransform>
+                                        <TextBlock.Foreground>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                <GradientStop Color="#34D399" Offset="0"/>
+                                                <GradientStop Color="#38BDF8" Offset="0.5"/>
+                                                <GradientStop Color="#A855F7" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </TextBlock.Foreground>
+                                    </TextBlock>
 
                                     <!-- Peek Slide 1: Live RAM Metric -->
                                     <StackPanel x:Name="MetricsSlide" Orientation="Horizontal" Spacing="5" Visibility="Collapsed" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center">
