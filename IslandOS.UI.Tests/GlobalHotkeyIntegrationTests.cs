@@ -37,7 +37,8 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void GlobalHotkeyManager_UsesSetLastErrorAndSystem32SearchPath()
         {
-            string source = File.ReadAllText(LocateUiFile("GlobalHotkeyManager.cs"));
+            string repoRoot = Path.GetDirectoryName(Path.GetDirectoryName(LocateUiFile("MainWindow.xaml")));
+            string source = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.AppCore", "GlobalHotkeyManager.cs"));
 
             Assert.Contains("EntryPoint = \"RegisterHotKey\", SetLastError = true", source, StringComparison.Ordinal);
             Assert.Contains("EntryPoint = \"UnregisterHotKey\", SetLastError = true", source, StringComparison.Ordinal);

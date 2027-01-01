@@ -10,13 +10,21 @@ using System.Threading;
 
 namespace IslandOS.UI
 {
+    internal interface IDataGuardWfpEngine : IDisposable
+    {
+        event Action<DataGuardBlockedEvent> BlockedEventRecorded;
+        (int AppliedRuleCount, List<string> SkippedPaths) ApplyRules(IReadOnlyList<string> allowedExecutablePaths, bool allowEssentials);
+        List<DataGuardBlockedEvent> DrainBlockedEvents(int maxCount);
+        List<DataGuardBlockedEvent> GetRecentBlockedEvents();
+    }
+
     /// <summary>
     /// Manages a dynamic Windows Filtering Platform (WFP) session that enforces
     /// an allowlist of executable paths. Because the session uses
     /// FWPM_SESSION_FLAG_DYNAMIC, Windows automatically removes every provider,
     /// sublayer, and filter added here if this process exits or crashes.
     /// </summary>
-    internal sealed class DataGuardWfpEngine : IDisposable
+    internal sealed class DataGuardWfpEngine : IDataGuardWfpEngine
     {
         private const uint ERROR_SUCCESS = 0;
         private const uint FWP_E_FILTER_NOT_FOUND = 0x80320003u;
