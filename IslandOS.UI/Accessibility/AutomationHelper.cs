@@ -96,6 +96,20 @@ namespace IslandOS.UI.Accessibility
             }
         }
 
+        public static void SetProgressAccessibility(DependencyObject progressControl, string name, string helpText = null)
+        {
+            if (progressControl == null) return;
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                SetDecorative(progressControl);
+                return;
+            }
+
+            AutomationProperties.SetAccessibilityView(progressControl, AccessibilityView.Control);
+            SetAccessibleName(progressControl, name, syncToolTip: false, helpText: helpText);
+        }
+
         public static void UpdateMuteButton(AccessibleIconButton button, int volumePercent, bool isMuted)
         {
             if (button == null) return;

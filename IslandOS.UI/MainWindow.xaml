@@ -980,7 +980,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="MediaPositionText" Text="0:00" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                <ProgressBar x:Name="MediaProgressBar" Style="{StaticResource IslandProgressBarTrackStyle}" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="4" CornerRadius="2" Foreground="#1DB954" VerticalAlignment="Center"/>
+                                <ProgressBar x:Name="MediaProgressBar" Style="{StaticResource IslandProgressBarTrackStyle}" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="4" CornerRadius="2" Foreground="#1DB954" VerticalAlignment="Center" AutomationProperties.Name="Media playback progress"/>
                                 <TextBlock x:Name="MediaDurationText" Grid.Column="2" Text="0:00" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,0"/>
                             </Grid>
 
@@ -1555,7 +1555,7 @@
 
                                         <!-- Circular Progress Ring -->
                                         <Grid Grid.Column="0" Width="120" Height="120" VerticalAlignment="Center">
-                                            <ProgressRing x:Name="FocusProgressRing" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="100" Width="120" Height="120" Foreground="#F59E0B"/>
+                                            <ProgressRing x:Name="FocusProgressRing" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="100" Width="120" Height="120" Foreground="#F59E0B" AutomationProperties.Name="Focus timer progress"/>
                                             <StackPanel Spacing="1" HorizontalAlignment="Center" VerticalAlignment="Center">
                                                 <TextBlock x:Name="TimerText" Text="25:00" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="27" FontWeight="Bold" HorizontalAlignment="Center"/>
                                                 <TextBlock x:Name="TimerEtaText" Text="25 min" Foreground="#8E95A2" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1" HorizontalAlignment="Center"/>
@@ -1634,7 +1634,7 @@
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <Grid Grid.Column="0" Width="50" Height="50" VerticalAlignment="Center">
-                                            <ProgressRing x:Name="SysCpuBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="50" Height="50" Foreground="#22D3EE"/>
+                                            <ProgressRing x:Name="SysCpuBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="50" Height="50" Foreground="#22D3EE" AutomationProperties.Name="CPU usage"/>
                                             <TextBlock x:Name="SysCpuText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
@@ -1655,7 +1655,7 @@
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <Grid Grid.Column="0" Width="50" Height="50" VerticalAlignment="Center">
-                                            <ProgressRing x:Name="SysRamBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="50" Height="50" Foreground="#A855F7"/>
+                                            <ProgressRing x:Name="SysRamBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="50" Height="50" Foreground="#A855F7" AutomationProperties.Name="RAM usage"/>
                                             <TextBlock x:Name="SysRamPercentText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
@@ -1685,6 +1685,21 @@
                                                 </Button>
                                             </Grid>
                                             <TextBlock x:Name="SysRamDetailText" Text="0.0 / 0.0 GB" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                            <Border x:Name="SysRamSeverityBadge"
+                                                    Visibility="Collapsed"
+                                                    Background="#3CF59E0B"
+                                                    BorderBrush="{StaticResource IslandAccentAmberBorderBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="5,1"
+                                                    HorizontalAlignment="Left">
+                                                <TextBlock x:Name="SysRamSeverityBadgeText"
+                                                           Text=""
+                                                           Foreground="#FDE68A"
+                                                           FontSize="9.5"
+                                                           FontWeight="Bold"
+                                                           MaxLines="1"/>
+                                            </Border>
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -2132,7 +2147,7 @@
                                                         <TextBlock Grid.Column="1" Text="{Binding FormattedTotal}" Foreground="#38BDF8" FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
                                                         <Button Grid.Column="2" Click="WifiSessionAppAction_Click" Content="{Binding DataGuardActionLabel}" Background="#1E2026" Foreground="#E2E8F0" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.Name="{Binding DataGuardActionAccessibleName}"/>
                                                     </Grid>
-                                                    <ProgressBar Style="{StaticResource IslandProgressBarTrackStyle}" Minimum="0" Maximum="100" Value="{Binding SharePercent}" Height="3" CornerRadius="1.5" Foreground="#14B8A6"/>
+                                                    <ProgressBar Style="{StaticResource IslandProgressBarTrackStyle}" Minimum="0" Maximum="100" Value="{Binding SharePercent}" Height="3" CornerRadius="1.5" Foreground="#14B8A6" AutomationProperties.AccessibilityView="Raw"/>
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>
