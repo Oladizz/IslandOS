@@ -390,6 +390,7 @@ namespace IslandOS.UI
         // Screen Recorder State (Phase 1)
         private ScreenRecorderController _recorderController;
         private readonly RecorderCameraCoordinator _cameraOverlayCoordinator = new RecorderCameraCoordinator();
+        private CameraOverlayWindow _cameraOverlay => _cameraOverlayCoordinator.ActiveOverlay as CameraOverlayWindow;
         private DispatcherTimer _recorderTimer;
         private List<CapturableWindowInfo> _capturableWindows = new();
         private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
@@ -6689,6 +6690,7 @@ namespace IslandOS.UI
                 {
                     ShowNotificationBanner("PIN WINDOW", "Could not pin window", result.Message, "\uE718", "System");
                 }
+                return Task.CompletedTask;
             });
         }
 
@@ -6700,6 +6702,7 @@ namespace IslandOS.UI
                 _lastDesktopUtilityStatusMessage = result.Message;
                 SyncDesktopUtilityUi();
                 UpdateCollapsedState();
+                return Task.CompletedTask;
             });
         }
 
@@ -6720,6 +6723,7 @@ namespace IslandOS.UI
                 _lastDesktopUtilityStatusMessage = result.Message;
                 SyncDesktopUtilityUi();
                 UpdateCollapsedState();
+                return Task.CompletedTask;
             });
         }
 
@@ -11441,7 +11445,7 @@ namespace IslandOS.UI
                     package.SetStorageItems(new IStorageItem[] { storageFile }, readOnly: false);
                     Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
                     Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
-                    try { _lastClipboardSequenceNumber = GetClipboardSequenceNumber(); } catch { }
+                    try { _clipboardSequenceTracker.MarkSuppressed(GetClipboardSequenceNumber()); } catch { }
                 }
                 catch (FileNotFoundException)
                 {
