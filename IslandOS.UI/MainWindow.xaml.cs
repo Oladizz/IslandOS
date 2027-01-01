@@ -1087,7 +1087,7 @@ namespace IslandOS.UI
                 _cueCoordinator = new EphemeralCueCoordinator(_ephemeralCueTimer);
                 _cueCoordinator.ActiveCueChanged += CueCoordinator_ActiveCueChanged;
 
-                ApplyDepthAndNoiseToTree(CollapsedContent);
+                // Keep CollapsedContent completely free of 1px bevel depth borders
                 try
                 {
                     ElementCompositionPreview.SetIsTranslationEnabled(CollapsedContent, true);
@@ -1353,7 +1353,8 @@ namespace IslandOS.UI
                     }
                     bool criticalBattery = _latestBatteryPercent <= BatteryCuePolicy.CriticalLowBatteryThresholdPercent;
                     CollapsedLowBatteryIndicator.Background = criticalBattery ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
-                    CollapsedLowBatteryIndicator.BorderBrush = criticalBattery ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
+                    CollapsedLowBatteryIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
+                    CollapsedLowBatteryIndicator.BorderThickness = new Thickness(0);
                     if (CollapsedLowBatteryIcon != null)
                     {
                         CollapsedLowBatteryIcon.Foreground = criticalBattery ? _brushRamCritical : _brushRamWarning;
@@ -3280,23 +3281,26 @@ namespace IslandOS.UI
 
         private void ApplyTargetContainerLayout(bool forceCollapsedSync = false)
         {
-            double maxHeight = Math.Max(IslandLayoutMath.MinPillHeightDip, CanvasLogicalH - _shellTopInsetDip);
-            double targetW = Math.Clamp(_targetWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW);
-            double targetH = Math.Clamp(_targetHeight, IslandLayoutMath.MinPillHeightDip, maxHeight);
+            double roundedTopInset = Math.Round(_shellTopInsetDip);
+            double maxHeight = Math.Round(Math.Max(IslandLayoutMath.MinPillHeightDip, CanvasLogicalH - roundedTopInset));
+            double targetW = Math.Round(Math.Clamp(_targetWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW));
+            double targetH = Math.Round(Math.Clamp(_targetHeight, IslandLayoutMath.MinPillHeightDip, maxHeight));
             bool flatTop = IsTopBezelNotchActive();
             double maxR = flatTop ? Math.Min(targetW / 2.0, targetH) : Math.Min(targetW, targetH) / 2.0;
-            double targetR = Math.Clamp(_targetRadius, IslandLayoutMath.MinPillRadiusDip, Math.Max(IslandLayoutMath.MinPillRadiusDip, maxR));
-            double borderW = Math.Max(targetW, Math.Clamp(_currentWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW));
-            double borderH = Math.Max(targetH, Math.Clamp(_currentHeight, IslandLayoutMath.MinPillHeightDip, maxHeight));
+            double targetR = Math.Round(Math.Clamp(_targetRadius, IslandLayoutMath.MinPillRadiusDip, Math.Max(IslandLayoutMath.MinPillRadiusDip, maxR)));
+            double borderW = Math.Round(Math.Max(targetW, Math.Clamp(_currentWidth, IslandLayoutMath.MinPillWidthDip, CanvasLogicalW)));
+            double borderH = Math.Round(Math.Max(targetH, Math.Clamp(_currentHeight, IslandLayoutMath.MinPillHeightDip, maxHeight)));
             var corner = flatTop
                 ? new CornerRadius(0, 0, targetR, targetR)
                 : new CornerRadius(targetR);
-            var topMargin = new Thickness(0, _shellTopInsetDip, 0, 0);
+            var topMargin = new Thickness(0, roundedTopInset, 0, 0);
 
             if (RootBorder.Width != borderW) RootBorder.Width = borderW;
             if (RootBorder.Height != borderH) RootBorder.Height = borderH;
             if (RootBorder.CornerRadius != corner) RootBorder.CornerRadius = corner;
             if (RootBorder.Margin != topMargin) RootBorder.Margin = topMargin;
+            if (RootBorder.BorderThickness != new Thickness(0)) RootBorder.BorderThickness = new Thickness(0);
+            if (RootGrid.BorderThickness != new Thickness(0)) RootGrid.BorderThickness = new Thickness(0);
 
             if (_isExpanded)
             {
@@ -5901,10 +5905,10 @@ namespace IslandOS.UI
                     btn.BorderThickness = new Thickness(1);
                 }
 
-                // Crisp physical micro-press (0.5px) + tactile click feedback
+                // Crisp physical micro-press (1px integer DIP) + tactile click feedback
                 btn.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((s, args) =>
                 {
-                    btn.Translation = new System.Numerics.Vector3(0, 0.5f, 0);
+                    btn.Translation = new System.Numerics.Vector3(0, 1.0f, 0);
                     PlayTactileButtonClick();
                 }), true);
 
@@ -6450,7 +6454,9 @@ namespace IslandOS.UI
                     needsDeferredSync = true;
                 }
 
-                NavSelectionIndicator.Width = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, targetWidth);
+                targetX = Math.Round(targetX);
+                targetWidth = Math.Round(Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, targetWidth));
+                NavSelectionIndicator.Width = targetWidth;
 
                 if (visual == null || compositor == null || !effectiveAnimate)
                 {

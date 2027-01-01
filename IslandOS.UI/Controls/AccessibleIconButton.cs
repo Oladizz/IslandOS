@@ -45,11 +45,13 @@ namespace IslandOS.UI.Controls
 
         public AccessibleIconButton()
         {
+            UseLayoutRounding = true;
             _icon = new FontIcon
             {
                 FontSize = 14.0,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                UseLayoutRounding = true
             };
             AutomationProperties.SetAccessibilityView(_icon, AccessibilityView.Raw);
             Content = _icon;
@@ -113,7 +115,7 @@ namespace IslandOS.UI.Controls
         {
             if (d is AccessibleIconButton button && e.NewValue is double size && size > 0)
             {
-                button._icon.FontSize = size;
+                button._icon.FontSize = System.Math.Round(size);
             }
         }
 

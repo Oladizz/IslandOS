@@ -78,11 +78,13 @@ namespace IslandOS.UI.Controls
 
         public AccessibleIconToggleButton()
         {
+            UseLayoutRounding = true;
             _icon = new FontIcon
             {
                 FontSize = 14.0,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                UseLayoutRounding = true
             };
             AutomationProperties.SetAccessibilityView(_icon, AccessibilityView.Raw);
 
@@ -95,14 +97,16 @@ namespace IslandOS.UI.Controls
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(0, 0, 0, 2),
                 IsHitTestVisible = false,
-                Visibility = Visibility.Collapsed
+                Visibility = Visibility.Collapsed,
+                UseLayoutRounding = true
             };
             AutomationProperties.SetAccessibilityView(_activeIndicator, AccessibilityView.Raw);
 
             var rootGrid = new Grid
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch
+                VerticalAlignment = VerticalAlignment.Stretch,
+                UseLayoutRounding = true
             };
             rootGrid.Children.Add(_icon);
             rootGrid.Children.Add(_activeIndicator);
@@ -270,7 +274,7 @@ namespace IslandOS.UI.Controls
         {
             if (d is AccessibleIconToggleButton button && e.NewValue is double size && size > 0)
             {
-                button._icon.FontSize = size;
+                button._icon.FontSize = System.Math.Round(size);
             }
         }
 

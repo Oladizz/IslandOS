@@ -959,5 +959,205 @@ namespace IslandOS.Tests
             Assert.Contains("UpdateNavSelectionIndicator(", codeBehind);
             Assert.DoesNotContain("tab.Padding = new Thickness(10, 0, 10, 0);", codeBehind);
         }
+
+        [Fact]
+        public void CollapsedView_HasZeroOutlineStrokesAcrossShellIndicatorsAndCodeBehind()
+        {
+            string repoRoot = FindRepoRoot();
+            XDocument doc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+            foreach (string shellName in new[] { "RootBorder", "RootGrid", "CollapsedContent" })
+            {
+                XElement el = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == shellName);
+                Assert.Equal("0", el.Attribute("BorderThickness")?.Value);
+                Assert.Equal("Transparent", el.Attribute("BorderBrush")?.Value);
+                Assert.DoesNotContain(el.Elements(), child => child.Name.LocalName.EndsWith(".BorderBrush", StringComparison.Ordinal));
+            }
+
+            XElement collapsedContent = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "CollapsedContent");
+            foreach (XElement descendant in collapsedContent.Descendants())
+            {
+                string borderThickness = descendant.Attribute("BorderThickness")?.Value;
+                if (borderThickness != null)
+                {
+                    Assert.True(
+                        borderThickness == "0" || borderThickness == "0,0,0,0",
+                        $"Unexpected non-zero BorderThickness='{borderThickness}' on '{descendant.Attribute(x + "Name")?.Value ?? descendant.Name.LocalName}' inside CollapsedContent.");
+                }
+
+                string borderBrush = descendant.Attribute("BorderBrush")?.Value;
+                if (borderBrush != null)
+                {
+                    Assert.True(
+                        string.Equals(borderBrush, "Transparent", StringComparison.OrdinalIgnoreCase),
+                        $"Unexpected non-transparent BorderBrush='{borderBrush}' on '{descendant.Attribute(x + "Name")?.Value ?? descendant.Name.LocalName}' inside CollapsedContent.");
+                }
+
+                Assert.DoesNotContain(descendant.Elements(), child => child.Name.LocalName.EndsWith(".BorderBrush", StringComparison.Ordinal));
+            }
+
+            // AccessibleIconToggleButton default style in App.xaml must stay borderless (relies on its non-color active bar)
+            XDocument appDoc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "App.xaml"));
+            XElement toggleStyle = appDoc.Descendants().First(e =>
+                e.Name.LocalName == "Style" &&
+                e.Attribute("TargetType")?.Value == "controls:AccessibleIconToggleButton");
+            var toggleSetters = toggleStyle.Elements().Where(e => e.Name.LocalName == "Setter").ToList();
+            Assert.Contains(toggleSetters, s => s.Attribute("Property")?.Value == "BorderThickness" && s.Attribute("Value")?.Value == "0");
+            Assert.DoesNotContain(
+                toggleStyle.Descendants(),
+                e => e.Name.LocalName == "Setter" &&
+                     e.Attribute("Target")?.Value == "RootBorder.BorderThickness" &&
+                     e.Attribute("Value")?.Value != "0");
+
+            // Code-behind must not inject depth/rim borders onto CollapsedContent or collapsed battery indicator
+            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.DoesNotContain("ApplyDepthAndNoiseToTree(CollapsedContent);", codeBehind);
+            Assert.Contains("RootBorder.BorderThickness = new Thickness(0);", codeBehind);
+            Assert.Contains("RootGrid.BorderThickness = new Thickness(0);", codeBehind);
+            Assert.Contains("CollapsedLowBatteryIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);", codeBehind);
+            Assert.Contains("CollapsedLowBatteryIndicator.BorderThickness = new Thickness(0);", codeBehind);
+        }
+
+        [Fact]
+        public void CollapsedAndNavUi_EnforcesUseLayoutRoundingIntegerMetricsAndCenteredIcons()
+        {
+            string repoRoot = FindRepoRoot();
+            XDocument doc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+            foreach (string name in new[]
+            {
+                "RootLayout",
+                "ShellClipContainer",
+                "RootBorder",
+                "RootGrid",
+                "CollapsedContent",
+                "ExpandedContent",
+                "TopNav"
+            })
+            {
+                XElement el = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == name);
+                Assert.Equal("True", el.Attribute("UseLayoutRounding")?.Value);
+            }
+
+            // Shared shell button & icon styles in App.xaml enable UseLayoutRounding
+            XDocument appDoc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "App.xaml"));
+            foreach (string styleKey in new[]
+            {
+                "IslandTabButtonStyle",
+                "IslandInteractiveSurfaceButtonStyle",
+                "IslandCardButtonStyle"
+            })
+            {
+                XElement style = appDoc.Descendants().First(e => e.Attribute(x + "Key")?.Value == styleKey);
+                Assert.Contains(
+                    style.Elements().Where(e => e.Name.LocalName == "Setter"),
+                    s => s.Attribute("Property")?.Value == "UseLayoutRounding" && s.Attribute("Value")?.Value == "True");
+            }
+
+            foreach (string targetType in new[]
+            {
+                "controls:AccessibleIconButton",
+                "controls:AccessibleIconToggleButton"
+            })
+            {
+                XElement style = appDoc.Descendants().First(e =>
+                    e.Name.LocalName == "Style" &&
+                    e.Attribute("TargetType")?.Value == targetType);
+                Assert.Contains(
+                    style.Elements().Where(e => e.Name.LocalName == "Setter"),
+                    s => s.Attribute("Property")?.Value == "UseLayoutRounding" && s.Attribute("Value")?.Value == "True");
+            }
+
+            // Custom icon controls enforce UseLayoutRounding and integer glyph sizing
+            foreach (string controlFile in new[]
+            {
+                "AccessibleIconButton.cs",
+                "AccessibleIconToggleButton.cs",
+                "SemanticCueView.cs"
+            })
+            {
+                string src = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "Controls", controlFile));
+                Assert.Contains("UseLayoutRounding = true", src);
+                Assert.Contains("Math.Round(", src);
+            }
+
+            // Zero fractional DIP metrics inside CollapsedContent
+            XElement collapsedContent = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "CollapsedContent");
+            string[] integerMetricAttrs = { "Width", "Height", "FontSize", "GlyphSize", "RadiusX", "RadiusY", "CornerRadius", "Spacing" };
+            foreach (XElement el in collapsedContent.Descendants())
+            {
+                foreach (string attrName in integerMetricAttrs)
+                {
+                    string val = el.Attribute(attrName)?.Value;
+                    if (val == null || val == "Auto" || val.StartsWith("{", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    foreach (string part in val.Split(','))
+                    {
+                        Assert.True(
+                            double.TryParse(part.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double num) &&
+                            Math.Abs(num - Math.Round(num)) < 0.0001,
+                            $"Fractional {attrName}='{val}' on '{el.Attribute(x + "Name")?.Value ?? el.Name.LocalName}' inside CollapsedContent.");
+                    }
+                }
+            }
+
+            // All FontIcons inside CollapsedContent and TopNav are integer-sized and centered (except corner dot badge MoreTabsActivityDot)
+            XElement topNav = doc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "TopNav");
+            foreach (XElement icon in collapsedContent.Descendants().Concat(topNav.Descendants()).Where(e => e.Name.LocalName == "FontIcon"))
+            {
+                string iconName = icon.Attribute(x + "Name")?.Value;
+                if (!string.Equals(iconName, "MoreTabsActivityDot", StringComparison.Ordinal))
+                {
+                    Assert.Equal("Center", icon.Attribute("HorizontalAlignment")?.Value);
+                    Assert.Equal("Center", icon.Attribute("VerticalAlignment")?.Value);
+                }
+
+                string fontSize = icon.Attribute("FontSize")?.Value;
+                if (fontSize != null && !fontSize.StartsWith("{", StringComparison.Ordinal))
+                {
+                    Assert.True(
+                        double.TryParse(fontSize, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sz) &&
+                        Math.Abs(sz - Math.Round(sz)) < 0.0001,
+                        $"Fractional FontSize='{fontSize}' on FontIcon '{iconName ?? icon.Attribute("Glyph")?.Value}'.");
+                }
+            }
+        }
+
+        [Fact]
+        public void CollapsedRestingStates_CenterOnExactIntegerDipBounds()
+        {
+            var restingStates = new (string Name, double Width, double Height, double Radius)[]
+            {
+                ("Initial", IslandLayoutMath.CollapsedInitialWidthDip, IslandLayoutMath.CollapsedDefaultHeightDip, IslandLayoutMath.CollapsedPillCornerRadiusDip),
+                ("RuntimeIdle", IslandLayoutMath.MinCollapsedDefaultWidthDip, IslandLayoutMath.CollapsedDefaultHeightDip, IslandLayoutMath.CollapsedPillCornerRadiusDip),
+                ("MediaNoTitle", IslandLayoutMath.MinCollapsedMediaNoTitleWidthDip, IslandLayoutMath.CollapsedDefaultHeightDip, IslandLayoutMath.CollapsedPillCornerRadiusDip),
+                ("MediaWithTitle", IslandLayoutMath.MinCollapsedMediaWithTitleWidthDip, IslandLayoutMath.CollapsedDefaultHeightDip, IslandLayoutMath.CollapsedPillCornerRadiusDip),
+                ("Osd", 208, 42, 8),
+                ("Recording", 368, 42, 8),
+                ("TopEdgeLine", 116, 9, IslandLayoutMath.TopEdgeLineCornerRadiusDip)
+            };
+
+            foreach (var state in restingStates)
+            {
+                var clip = IslandLayoutMath.ComputePillClipBounds(state.Width, state.Height, state.Radius);
+                Assert.True(Math.Abs(clip.LeftDip - MathF.Round(clip.LeftDip)) < 0.0001f, $"{state.Name} LeftDip={clip.LeftDip} is fractional.");
+                Assert.True(Math.Abs(clip.TopDip - MathF.Round(clip.TopDip)) < 0.0001f, $"{state.Name} TopDip={clip.TopDip} is fractional.");
+                Assert.True(Math.Abs(clip.WidthDip - MathF.Round(clip.WidthDip)) < 0.0001f, $"{state.Name} WidthDip={clip.WidthDip} is fractional.");
+                Assert.True(Math.Abs(clip.HeightDip - MathF.Round(clip.HeightDip)) < 0.0001f, $"{state.Name} HeightDip={clip.HeightDip} is fractional.");
+                Assert.True(Math.Abs(clip.CornerRadiusDip - MathF.Round(clip.CornerRadiusDip)) < 0.0001f, $"{state.Name} CornerRadiusDip={clip.CornerRadiusDip} is fractional.");
+            }
+
+            string repoRoot = FindRepoRoot();
+            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            Assert.Contains("double targetW = Math.Round(", codeBehind);
+            Assert.Contains("double targetH = Math.Round(", codeBehind);
+            Assert.Contains("targetX = Math.Round(targetX);", codeBehind);
+            Assert.Contains("targetWidth = Math.Round(Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, targetWidth));", codeBehind);
+        }
     }
 }

@@ -70,7 +70,7 @@ namespace IslandOS.UI.Controls
                 nameof(ValueFontSize),
                 typeof(double),
                 typeof(SemanticCueView),
-                new PropertyMetadata(11.5, OnValueFontSizeChanged));
+                new PropertyMetadata(12.0, OnValueFontSizeChanged));
 
         public static readonly DependencyProperty ValueFontWeightProperty =
             DependencyProperty.Register(
@@ -137,18 +137,20 @@ namespace IslandOS.UI.Controls
 
         public SemanticCueView()
         {
+            UseLayoutRounding = true;
             _icon = new FontIcon
             {
                 FontSize = 13.0,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                UseLayoutRounding = true
             };
             AutomationProperties.SetAccessibilityView(_icon, AccessibilityView.Raw);
 
             _valueTextBlock = new TextBlock
             {
                 FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
-                FontSize = 11.5,
+                FontSize = 12.0,
                 FontWeight = FontWeights.Bold,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -159,23 +161,25 @@ namespace IslandOS.UI.Controls
             _meterFill = new Border
             {
                 Width = 0,
-                Height = 3,
-                CornerRadius = new CornerRadius(1.5),
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
-                IsHitTestVisible = false
+                IsHitTestVisible = false,
+                UseLayoutRounding = true
             };
             AutomationProperties.SetAccessibilityView(_meterFill, AccessibilityView.Raw);
 
             _meterTrack = new Border
             {
                 Width = MeterTrackWidthDip,
-                Height = 3,
-                CornerRadius = new CornerRadius(1.5),
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
                 Background = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
                 VerticalAlignment = VerticalAlignment.Center,
                 Visibility = Visibility.Collapsed,
                 IsHitTestVisible = false,
+                UseLayoutRounding = true,
                 Child = _meterFill
             };
             AutomationProperties.SetAccessibilityView(_meterTrack, AccessibilityView.Raw);
@@ -200,7 +204,8 @@ namespace IslandOS.UI.Controls
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(0, 1, 0, 0),
                 IsHitTestVisible = false,
-                Visibility = Visibility.Collapsed
+                Visibility = Visibility.Collapsed,
+                UseLayoutRounding = true
             };
             AutomationProperties.SetAccessibilityView(_stateIndicator, AccessibilityView.Raw);
 
@@ -384,7 +389,7 @@ namespace IslandOS.UI.Controls
             {
                 case SemanticCueState.Critical:
                     _stateIndicator.Width = 14;
-                    _stateIndicator.Height = 2.5;
+                    _stateIndicator.Height = 2;
                     _stateIndicator.Opacity = 1.0;
                     break;
                 case SemanticCueState.Warning:
@@ -434,7 +439,7 @@ namespace IslandOS.UI.Controls
         {
             if (d is SemanticCueView cue && e.NewValue is double size && size > 0)
             {
-                cue._icon.FontSize = size;
+                cue._icon.FontSize = Math.Round(size);
             }
         }
 
@@ -469,7 +474,7 @@ namespace IslandOS.UI.Controls
         {
             if (d is SemanticCueView cue && e.NewValue is double size && size > 0)
             {
-                cue._valueTextBlock.FontSize = size;
+                cue._valueTextBlock.FontSize = Math.Round(size);
             }
         }
 
@@ -510,7 +515,7 @@ namespace IslandOS.UI.Controls
 
                 double clamped = Math.Clamp(raw, 0.0, 100.0);
                 cue._meterTrack.Visibility = Visibility.Visible;
-                cue._meterFill.Width = Math.Round((clamped / 100.0) * MeterTrackWidthDip, 1);
+                cue._meterFill.Width = Math.Round((clamped / 100.0) * MeterTrackWidthDip);
             }
         }
 

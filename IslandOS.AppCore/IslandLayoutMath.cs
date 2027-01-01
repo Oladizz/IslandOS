@@ -202,8 +202,8 @@ namespace IslandOS.UI
         public const double CollapsedMediaChromeWidthDip = 74; // 28 art + 2*10 spacing + 21 waveform + 5 safety buffer
         public const double DefaultMediaTrackTitleMaxWidthDip = 110;
         public const double MinMediaTrackTitleMaxWidthDip = 48;
-        public const double MinCollapsedMediaNoTitleWidthDip = 165;
-        public const double MinCollapsedMediaWithTitleWidthDip = 225;
+        public const double MinCollapsedMediaNoTitleWidthDip = 166;
+        public const double MinCollapsedMediaWithTitleWidthDip = 226;
 
         public const double RamBadgeWidthDip = 54;
         public const double DataGuardBadgeWidthDip = 22;
