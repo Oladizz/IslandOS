@@ -573,6 +573,11 @@ namespace IslandOS.UI
         private readonly HoverIntentCoordinator _hoverIntentCoordinator = new HoverIntentCoordinator();
         private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new Windows.UI.ViewManagement.UISettings();
         private string _lastSelectedTabTag;
+        private int _tabPanelTransitionVersion;
+        private FrameworkElement _activeVisiblePanel;
+        private FrameworkElement _outgoingFadingPanel;
+        private bool _hasPositionedNavIndicator;
+        private bool _effectiveFoldOverflowTabs = true;
         private bool? _lastRenderedVolumeMuted;
         private bool? _lastRenderedMicMuted;
         private bool _recorderVisualsInitialized;
@@ -3027,12 +3032,43 @@ namespace IslandOS.UI
 
         private double MeasureExpandedHeight(double logicalWidth)
         {
+            if (_outgoingFadingPanel != null &&
+                _activeVisiblePanel != null &&
+                _outgoingFadingPanel != _activeVisiblePanel &&
+                _outgoingFadingPanel.Visibility == Visibility.Visible &&
+                TopNav != null &&
+                TopCommandBarContainer != null &&
+                ContentArea != null)
+            {
+                double horizontalMargin = ExpandedContent.Margin.Left + ExpandedContent.Margin.Right;
+                double availableWidth = Math.Max(0, (logicalWidth - 4) - horizontalMargin);
+                var constraint = new Windows.Foundation.Size(availableWidth, double.PositiveInfinity);
+
+                TopNav.Measure(constraint);
+                TopCommandBarContainer.Measure(constraint);
+                _activeVisiblePanel.Measure(constraint);
+
+                double desiredHeight =
+                    ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom +
+                    TopNav.DesiredSize.Height +
+                    TopCommandBarContainer.DesiredSize.Height +
+                    ContentArea.Margin.Top + ContentArea.Margin.Bottom +
+                    _activeVisiblePanel.DesiredSize.Height;
+
+                return IslandLayoutMath.ClampExpandedHeight(desiredHeight);
+            }
+
             ExpandedContent.Measure(new Windows.Foundation.Size(logicalWidth - 4, double.PositiveInfinity));
             return IslandLayoutMath.ClampExpandedHeight(ExpandedContent.DesiredSize.Height);
         }
 
         private void ExpandedContent_SizeChanged(object sender, SizeChangedEventArgs e)
         {
+            if (_outgoingFadingPanel != null && _outgoingFadingPanel.Visibility == Visibility.Visible)
+            {
+                return;
+            }
+
             double verticalMargin = ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom;
             if (IslandLayoutMath.ShouldApplyExpandedSizeChanged(
                     _isExpanded,
@@ -3173,8 +3209,18 @@ namespace IslandOS.UI
             bool isNotificationBanner = false;
             if (_isExpanded)
             {
-                double logicalW = IslandLayoutMath.GetExpandedTabLogicalWidth(_activeTab);
+                ExpandedTabLayoutSpec expandedLayout = IslandLayoutMath.ResolveExpandedTabLayout(
+                    _activeTab,
+                    _focusUiMode,
+                    isPositionUnlocked: !_isPositionLocked);
 
+                if (_effectiveFoldOverflowTabs != expandedLayout.FoldOverflowTabs)
+                {
+                    ApplyEffectiveTopNavOverflowVisibility(expandedLayout.FoldOverflowTabs, _activeTab);
+                    UpdateNavSelectionIndicator(_activeTab, expandedLayout.FoldOverflowTabs, animate: false);
+                }
+
+                double logicalW = expandedLayout.ResolvedWidthDip;
                 _targetWidth = logicalW;
                 _targetHeight = MeasureExpandedHeight(logicalW);
             }
@@ -3349,6 +3395,23 @@ namespace IslandOS.UI
                 PositionNudgeRow.Visibility = _isPositionLocked ? Visibility.Collapsed : Visibility.Visible;
             }
             UpdatePositionCoordsLabel();
+
+            if (!_isLoadingSettings)
+            {
+                ExpandedTabLayoutSpec layout = IslandLayoutMath.ResolveExpandedTabLayout(
+                    _activeTab,
+                    _focusUiMode,
+                    isPositionUnlocked: !_isPositionLocked);
+                if (_effectiveFoldOverflowTabs != layout.FoldOverflowTabs)
+                {
+                    ApplyEffectiveTopNavOverflowVisibility(layout.FoldOverflowTabs, _activeTab);
+                    UpdateNavSelectionIndicator(_activeTab, layout.FoldOverflowTabs, animate: _isExpanded);
+                }
+                if (_isExpanded)
+                {
+                    RecalculateTargetSize();
+                }
+            }
         }
 
         private void NudgeIslandPosition(double dx, double dy)
@@ -4576,6 +4639,7 @@ namespace IslandOS.UI
             _isKeyboardNavigatingTopNav = false;
             CancelPendingHoverTabSwitch();
             CancelPendingMoreTabsHoverOpen();
+            FinalizeOutgoingTabPanelTransition();
             _hoverCollapseDelayTimer?.Stop();
             _moreTabsHoverCloseTimer?.Stop();
             UnregisterExpandedForegroundHook();
@@ -5431,11 +5495,16 @@ namespace IslandOS.UI
         {
             if (sender is RadioButton tab && tab.Tag is string tag)
             {
+                bool wasKeyboardFocus = tab.FocusState == FocusState.Keyboard;
                 if (tab.FocusState == FocusState.Pointer)
                 {
                     _isKeyboardNavigatingTopNav = false;
                 }
                 SwitchExpandedTab(tag);
+                if (wasKeyboardFocus && tab.Visibility != Visibility.Visible)
+                {
+                    FocusActiveTabButton();
+                }
                 PlayTactileButtonClick();
             }
         }
@@ -5907,6 +5976,342 @@ namespace IslandOS.UI
             }
         }
 
+        private static void ResetTabPanelVisualImmediate(FrameworkElement panel)
+        {
+            if (panel == null) return;
+            try
+            {
+                ElementCompositionPreview.SetIsTranslationEnabled(panel, true);
+                Visual visual = ElementCompositionPreview.GetElementVisual(panel);
+                if (visual != null)
+                {
+                    visual.StopAnimation("Opacity");
+                    visual.StopAnimation("Translation.X");
+                    visual.StopAnimation("Translation.Y");
+                    visual.Opacity = 1.0f;
+                    visual.Properties.InsertVector3("Translation", Vector3.Zero);
+                }
+            }
+            catch { }
+        }
+
+        private void FinalizeOutgoingTabPanelTransition()
+        {
+            _tabPanelTransitionVersion++;
+            if (_outgoingFadingPanel != null)
+            {
+                FrameworkElement outgoing = _outgoingFadingPanel;
+                _outgoingFadingPanel = null;
+                ResetTabPanelVisualImmediate(outgoing);
+                outgoing.IsHitTestVisible = true;
+                if (outgoing != _activeVisiblePanel)
+                {
+                    outgoing.Visibility = Visibility.Collapsed;
+                }
+            }
+        }
+
+        private void TransitionModulePanels(string previousTab, string incomingTab)
+        {
+            int transitionVersion = ++_tabPanelTransitionVersion;
+            FrameworkElement incomingPanel = GetRealizedTabPanel(incomingTab);
+            FrameworkElement outgoingPanel = _activeVisiblePanel;
+
+            // Cancel any previously fading panel from a rapid earlier switch immediately
+            if (_outgoingFadingPanel != null && _outgoingFadingPanel != incomingPanel && _outgoingFadingPanel != outgoingPanel)
+            {
+                ResetTabPanelVisualImmediate(_outgoingFadingPanel);
+                _outgoingFadingPanel.IsHitTestVisible = true;
+                _outgoingFadingPanel.Visibility = Visibility.Collapsed;
+                _outgoingFadingPanel = null;
+            }
+
+            bool isExpandedVisible = _isExpanded && ExpandedContent?.Visibility == Visibility.Visible;
+            TabCrossfadeSpec crossfade = IslandLayoutMath.ResolveTabCrossfade(
+                previousTab,
+                incomingTab,
+                isExpandedVisible,
+                IsSystemAnimationsEnabled());
+
+            bool canAnimateCrossfade = crossfade.Animate
+                && outgoingPanel != null
+                && incomingPanel != null
+                && outgoingPanel != incomingPanel
+                && outgoingPanel.Visibility == Visibility.Visible;
+
+            FrameworkElement[] realizedPanels =
+            {
+                MediaPanel, SystemPanel, DataGuardPanel, RecordPanel, VoicePanel,
+                CalendarPanel, TasksPanel, ClipboardPanel, ShelfPanel, PomodoroPanel, SettingsPanel
+            };
+
+            foreach (var panel in realizedPanels)
+            {
+                if (panel == null) continue;
+                if (panel == incomingPanel) continue;
+                if (canAnimateCrossfade && panel == outgoingPanel) continue;
+
+                ResetTabPanelVisualImmediate(panel);
+                panel.IsHitTestVisible = true;
+                panel.Visibility = Visibility.Collapsed;
+            }
+
+            if (incomingPanel != null)
+            {
+                incomingPanel.IsHitTestVisible = true;
+                incomingPanel.Visibility = Visibility.Visible;
+            }
+
+            if (incomingTab == "System" && SystemPanel != null)
+            {
+                SyncDesktopUtilityUi();
+            }
+
+            _activeVisiblePanel = incomingPanel;
+
+            if (!canAnimateCrossfade)
+            {
+                _outgoingFadingPanel = null;
+                ResetTabPanelVisualImmediate(incomingPanel);
+                if (outgoingPanel != null && outgoingPanel != incomingPanel)
+                {
+                    ResetTabPanelVisualImmediate(outgoingPanel);
+                    outgoingPanel.IsHitTestVisible = true;
+                    outgoingPanel.Visibility = Visibility.Collapsed;
+                }
+                return;
+            }
+
+            _outgoingFadingPanel = outgoingPanel;
+            outgoingPanel.IsHitTestVisible = false;
+
+            try
+            {
+                ElementCompositionPreview.SetIsTranslationEnabled(incomingPanel, true);
+                ElementCompositionPreview.SetIsTranslationEnabled(outgoingPanel, true);
+
+                Visual incomingVisual = ElementCompositionPreview.GetElementVisual(incomingPanel);
+                Visual outgoingVisual = ElementCompositionPreview.GetElementVisual(outgoingPanel);
+                Compositor compositor = incomingVisual?.Compositor ?? outgoingVisual?.Compositor;
+
+                if (incomingVisual == null || outgoingVisual == null || compositor == null)
+                {
+                    FinalizeOutgoingTabPanelTransition();
+                    ResetTabPanelVisualImmediate(incomingPanel);
+                    return;
+                }
+
+                TimeSpan duration = TimeSpan.FromMilliseconds(crossfade.DurationMs);
+                CubicBezierEasingFunction easeOut = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.22f, 1.0f),
+                    new Vector2(0.36f, 1.0f));
+
+                incomingVisual.StopAnimation("Opacity");
+                incomingVisual.StopAnimation("Translation.X");
+                incomingVisual.StopAnimation("Translation.Y");
+                incomingVisual.Opacity = 0.0f;
+                incomingVisual.Properties.InsertVector3("Translation", new Vector3(crossfade.IncomingStartOffsetXDip, 0.0f, 0.0f));
+
+                ScalarKeyFrameAnimation inOpacity = compositor.CreateScalarKeyFrameAnimation();
+                inOpacity.InsertKeyFrame(1.0f, 1.0f, easeOut);
+                inOpacity.Duration = duration;
+
+                ScalarKeyFrameAnimation inSlide = compositor.CreateScalarKeyFrameAnimation();
+                inSlide.InsertKeyFrame(1.0f, 0.0f, easeOut);
+                inSlide.Duration = duration;
+
+                outgoingVisual.StopAnimation("Opacity");
+                outgoingVisual.StopAnimation("Translation.X");
+                outgoingVisual.StopAnimation("Translation.Y");
+
+                ScalarKeyFrameAnimation outOpacity = compositor.CreateScalarKeyFrameAnimation();
+                outOpacity.InsertKeyFrame(1.0f, 0.0f, easeOut);
+                outOpacity.Duration = duration;
+
+                ScalarKeyFrameAnimation outSlide = compositor.CreateScalarKeyFrameAnimation();
+                outSlide.InsertKeyFrame(1.0f, crossfade.OutgoingEndOffsetXDip, easeOut);
+                outSlide.Duration = duration;
+
+                CompositionScopedBatch batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+                incomingVisual.StartAnimation("Opacity", inOpacity);
+                incomingVisual.StartAnimation("Translation.X", inSlide);
+                outgoingVisual.StartAnimation("Opacity", outOpacity);
+                outgoingVisual.StartAnimation("Translation.X", outSlide);
+
+                FrameworkElement capturedOutgoing = outgoingPanel;
+                int capturedVersion = transitionVersion;
+                batch.Completed += (_, _) =>
+                {
+                    try { batch.Dispose(); } catch { }
+
+                    if (capturedOutgoing != _activeVisiblePanel)
+                    {
+                        ResetTabPanelVisualImmediate(capturedOutgoing);
+                        capturedOutgoing.IsHitTestVisible = true;
+                        capturedOutgoing.Visibility = Visibility.Collapsed;
+                    }
+
+                    if (_tabPanelTransitionVersion == capturedVersion && _outgoingFadingPanel == capturedOutgoing)
+                    {
+                        _outgoingFadingPanel = null;
+                    }
+                };
+                batch.End();
+            }
+            catch
+            {
+                FinalizeOutgoingTabPanelTransition();
+                ResetTabPanelVisualImmediate(incomingPanel);
+            }
+        }
+
+        private FrameworkElement ResolveNavIndicatorTarget(string activeTab, bool foldOverflowTabs, out int visibleIndex)
+        {
+            visibleIndex = -1;
+            if (string.Equals(activeTab, "Settings", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (foldOverflowTabs && MoreTabsStateHelper.IsOverflowTabTag(activeTab))
+            {
+                visibleIndex = IslandLayoutMath.TopNavPrimaryTabCount;
+                return MoreTabsButton != null && MoreTabsButton.Visibility == Visibility.Visible ? MoreTabsButton : null;
+            }
+
+            RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
+            int idx = 0;
+            foreach (var tab in tabs)
+            {
+                if (tab == null || tab.Visibility != Visibility.Visible) continue;
+                if (string.Equals(tab.Tag as string, activeTab, StringComparison.Ordinal))
+                {
+                    visibleIndex = idx;
+                    return tab;
+                }
+                idx++;
+            }
+
+            return null;
+        }
+
+        private void UpdateNavSelectionIndicator(string activeTab, bool foldOverflowTabs, bool animate, bool allowDeferredResync = true)
+        {
+            if (NavSelectionIndicator == null || NavHost == null) return;
+
+            FrameworkElement target = ResolveNavIndicatorTarget(activeTab, foldOverflowTabs, out int visibleIndex);
+            bool effectiveAnimate = animate && _hasPositionedNavIndicator && IsSystemAnimationsEnabled();
+
+            try
+            {
+                ElementCompositionPreview.SetIsTranslationEnabled(NavSelectionIndicator, true);
+                Visual visual = ElementCompositionPreview.GetElementVisual(NavSelectionIndicator);
+                Compositor compositor = visual?.Compositor;
+
+                if (target == null)
+                {
+                    if (visual == null || compositor == null || !effectiveAnimate)
+                    {
+                        if (visual != null)
+                        {
+                            visual.StopAnimation("Opacity");
+                            visual.Opacity = 0.0f;
+                        }
+                        NavSelectionIndicator.Opacity = 0.0;
+                    }
+                    else
+                    {
+                        NavSelectionIndicator.Opacity = 1.0;
+                        visual.StopAnimation("Opacity");
+                        ScalarKeyFrameAnimation fadeOut = compositor.CreateScalarKeyFrameAnimation();
+                        fadeOut.InsertKeyFrame(1.0f, 0.0f);
+                        fadeOut.Duration = TimeSpan.FromMilliseconds(IslandLayoutMath.TabCrossfadeDurationMs);
+                        visual.StartAnimation("Opacity", fadeOut);
+                    }
+                    return;
+                }
+
+                var tabColor = GetModuleAccentColor(activeTab);
+                byte sr = (byte)(24 + (tabColor.R * 20 / 100));
+                byte sg = (byte)(26 + (tabColor.G * 20 / 100));
+                byte sb = (byte)(31 + (tabColor.B * 20 / 100));
+                NavSelectionIndicator.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
+                NavSelectionIndicator.BorderBrush = Create3DBevelBorderBrush(tabColor);
+                NavSelectionIndicator.Opacity = 1.0;
+
+                double targetX;
+                double targetWidth;
+                bool needsDeferredSync = false;
+
+                if (target.IsLoaded && NavHost.IsLoaded && target.ActualWidth > 0)
+                {
+                    var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
+                    targetX = pt.X;
+                    targetWidth = target.ActualWidth;
+                    if (target == MoreTabsButton)
+                    {
+                        target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
+                        if (Math.Abs(target.DesiredSize.Width - targetWidth) > 0.5)
+                        {
+                            targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, target.DesiredSize.Width);
+                            needsDeferredSync = true;
+                        }
+                    }
+                }
+                else
+                {
+                    targetX = IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(visibleIndex);
+                    targetWidth = IslandLayoutMath.TopNavTabButtonWidthDip;
+                    needsDeferredSync = true;
+                }
+
+                NavSelectionIndicator.Width = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, targetWidth);
+
+                if (visual == null || compositor == null || !effectiveAnimate)
+                {
+                    if (visual != null)
+                    {
+                        visual.StopAnimation("Translation.X");
+                        visual.StopAnimation("Opacity");
+                        visual.Properties.InsertVector3("Translation", new Vector3((float)targetX, 0.0f, 0.0f));
+                        visual.Opacity = 1.0f;
+                    }
+                    _hasPositionedNavIndicator = true;
+                }
+                else
+                {
+                    visual.StopAnimation("Translation.X");
+                    visual.StopAnimation("Opacity");
+
+                    SpringScalarNaturalMotionAnimation slideSpring = compositor.CreateSpringScalarAnimation();
+                    slideSpring.FinalValue = (float)targetX;
+                    slideSpring.DampingRatio = 0.78f;
+                    slideSpring.Period = TimeSpan.FromMilliseconds(160);
+                    visual.StartAnimation("Translation.X", slideSpring);
+
+                    ScalarKeyFrameAnimation fadeIn = compositor.CreateScalarKeyFrameAnimation();
+                    fadeIn.InsertKeyFrame(1.0f, 1.0f);
+                    fadeIn.Duration = TimeSpan.FromMilliseconds(IslandLayoutMath.TabCrossfadeDurationMs);
+                    visual.StartAnimation("Opacity", fadeIn);
+                }
+
+                if (needsDeferredSync && allowDeferredResync)
+                {
+                    string capturedTab = activeTab;
+                    bool capturedFold = foldOverflowTabs;
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (string.Equals(_activeTab, capturedTab, StringComparison.Ordinal) &&
+                            _effectiveFoldOverflowTabs == capturedFold)
+                        {
+                            UpdateNavSelectionIndicator(capturedTab, capturedFold, animate: false, allowDeferredResync: false);
+                        }
+                    });
+                }
+            }
+            catch { }
+        }
+
         private void SelectTabUI(string tag)
         {
             if (_capturingHotkeyAction != null && !string.Equals(tag, "Settings", StringComparison.Ordinal))
@@ -5918,27 +6323,17 @@ namespace IslandOS.UI
 
             EnsureTabPanelRealized(tag);
 
-            if (MediaPanel != null) MediaPanel.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
-            if (SystemPanel != null)
-            {
-                SystemPanel.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
-                if (tag == "System")
-                {
-                    SyncDesktopUtilityUi();
-                }
-            }
-            if (DataGuardPanel != null) DataGuardPanel.Visibility = tag == "DataGuard" ? Visibility.Visible : Visibility.Collapsed;
-            if (RecordPanel != null) RecordPanel.Visibility = tag == "Record" ? Visibility.Visible : Visibility.Collapsed;
-            if (VoicePanel != null) VoicePanel.Visibility = tag == "Voice" ? Visibility.Visible : Visibility.Collapsed;
-            if (CalendarPanel != null) CalendarPanel.Visibility = tag == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
-            if (TasksPanel != null) TasksPanel.Visibility = tag == "Tasks" ? Visibility.Visible : Visibility.Collapsed;
-            if (ClipboardPanel != null) ClipboardPanel.Visibility = tag == "Clipboard" ? Visibility.Visible : Visibility.Collapsed;
-            if (ShelfPanel != null) ShelfPanel.Visibility = tag == "Shelf" ? Visibility.Visible : Visibility.Collapsed;
-            if (PomodoroPanel != null) PomodoroPanel.Visibility = tag == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
-            if (SettingsPanel != null) SettingsPanel.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+            string previousTab = _lastSelectedTabTag;
+            ExpandedTabLayoutSpec expandedLayout = IslandLayoutMath.ResolveExpandedTabLayout(
+                tag,
+                _focusUiMode,
+                isPositionUnlocked: !_isPositionLocked);
+
+            ApplyEffectiveTopNavOverflowVisibility(expandedLayout.FoldOverflowTabs, tag);
+            TransitionModulePanels(previousTab, tag);
 
             RadioButton[] tabs = { SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab, CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab };
-            var activeInk = GetCachedBrush(255, 244, 244, 246);
+            var transparentBrush = GetCachedBrush(0, 0, 0, 0);
             var unselectedTabBg = GetCachedBrush(IslandContrastTokens.UnselectedTabBackground);
             var unselectedTabBorder = GetCachedBrush(IslandContrastTokens.UnselectedTabBorder);
 
@@ -5952,24 +6347,19 @@ namespace IslandOS.UI
                 tab.CornerRadius = new CornerRadius(6);
                 tab.Height = 30;
                 tab.MinWidth = 30;
+                tab.Padding = new Thickness(0);
+                tab.BorderThickness = new Thickness(1);
 
                 if (isSelected)
                 {
-                    // Master UI 4-token semantic category surface: refined tinted obsidian + contrast-verified top-lit contour
-                    byte sr = (byte)(24 + (tabColor.R * 20 / 100));
-                    byte sg = (byte)(26 + (tabColor.G * 20 / 100));
-                    byte sb = (byte)(31 + (tabColor.B * 20 / 100));
-                    tab.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
-                    tab.BorderBrush = Create3DBevelBorderBrush(tabColor);
-                    tab.BorderThickness = new Thickness(1);
-                    tab.Padding = new Thickness(10, 0, 10, 0);
+                    // Transparent surface so the shared NavSelectionIndicator behind NavStack provides the animated accent pill.
+                    tab.Background = transparentBrush;
+                    tab.BorderBrush = transparentBrush;
                 }
                 else
                 {
                     tab.Background = unselectedTabBg;
                     tab.BorderBrush = unselectedTabBorder;
-                    tab.BorderThickness = new Thickness(1);
-                    tab.Padding = new Thickness(0);
                 }
 
                 if (tab.Content is StackPanel sp && sp.Children.Count >= 2)
@@ -5979,8 +6369,8 @@ namespace IslandOS.UI
                         icon.Foreground = GetCachedBrush(tabColor.A, tabColor.R, tabColor.G, tabColor.B);
                         if (isSelected &&
                             _startupConfigurationComplete &&
-                            !string.IsNullOrEmpty(_lastSelectedTabTag) &&
-                            !string.Equals(_lastSelectedTabTag, tag, StringComparison.Ordinal) &&
+                            !string.IsNullOrEmpty(previousTab) &&
+                            !string.Equals(previousTab, tag, StringComparison.Ordinal) &&
                             icon.IsLoaded)
                         {
                             KineticIconAnimator.PlayScaleSpringPop(icon);
@@ -5988,14 +6378,19 @@ namespace IslandOS.UI
                     }
                     if (sp.Children[1] is TextBlock tb)
                     {
-                        tb.Foreground = activeInk;
-                        tb.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
+                        tb.Visibility = Visibility.Collapsed;
                     }
                 }
             }
 
             _lastSelectedTabTag = tag;
-            UpdateMoreTabsButtonVisualState(tag);
+            UpdateMoreTabsButtonVisualState(tag, expandedLayout.FoldOverflowTabs);
+
+            bool shouldAnimateIndicator = _isExpanded
+                && ExpandedContent?.Visibility == Visibility.Visible
+                && !string.IsNullOrEmpty(previousTab)
+                && !string.Equals(previousTab, tag, StringComparison.Ordinal);
+            UpdateNavSelectionIndicator(tag, expandedLayout.FoldOverflowTabs, animate: shouldAnimateIndicator);
 
             if (tag == "Media")
             {
@@ -16454,22 +16849,34 @@ namespace IslandOS.UI
             }
         }
 
-        private void ApplyFocusUiMode()
+        private void ApplyEffectiveTopNavOverflowVisibility(bool foldOverflowTabs, string activeTab)
         {
-            Visibility secondaryVis = _focusUiMode ? Visibility.Collapsed : Visibility.Visible;
+            _effectiveFoldOverflowTabs = foldOverflowTabs;
+            Visibility secondaryVis = foldOverflowTabs ? Visibility.Collapsed : Visibility.Visible;
             if (CalendarTab != null) CalendarTab.Visibility = secondaryVis;
             if (TasksTab != null) TasksTab.Visibility = secondaryVis;
             if (ClipboardTab != null) ClipboardTab.Visibility = secondaryVis;
             if (ShelfTab != null) ShelfTab.Visibility = secondaryVis;
             if (PomodoroTab != null) PomodoroTab.Visibility = secondaryVis;
-            if (MoreTabsButton != null) MoreTabsButton.Visibility = _focusUiMode ? Visibility.Visible : Visibility.Collapsed;
+            if (MoreTabsButton != null) MoreTabsButton.Visibility = foldOverflowTabs ? Visibility.Visible : Visibility.Collapsed;
 
-            UpdateMoreTabsButtonVisualState(_activeTab);
+            UpdateMoreTabsButtonVisualState(activeTab, foldOverflowTabs);
+        }
+
+        private void ApplyFocusUiMode()
+        {
+            ExpandedTabLayoutSpec layout = IslandLayoutMath.ResolveExpandedTabLayout(
+                _activeTab,
+                _focusUiMode,
+                isPositionUnlocked: !_isPositionLocked);
+
+            ApplyEffectiveTopNavOverflowVisibility(layout.FoldOverflowTabs, _activeTab);
+            UpdateNavSelectionIndicator(_activeTab, layout.FoldOverflowTabs, animate: _isExpanded);
             UpdateCollapsedState();
             RecalculateTargetSize();
         }
 
-        private void UpdateMoreTabsButtonVisualState(string activeTab)
+        private void UpdateMoreTabsButtonVisualState(string activeTab, bool? foldOverflowTabsOverride = null)
         {
             if (MoreTabCalendarItem != null) MoreTabCalendarItem.IsChecked = string.Equals(activeTab, "Calendar", StringComparison.Ordinal);
             if (MoreTabTasksItem != null) MoreTabTasksItem.IsChecked = string.Equals(activeTab, "Tasks", StringComparison.Ordinal);
@@ -16479,18 +16886,17 @@ namespace IslandOS.UI
 
             if (MoreTabsButton == null) return;
 
+            bool foldOverflowTabs = foldOverflowTabsOverride ?? _effectiveFoldOverflowTabs;
             OverflowModuleMetadata meta = default;
-            bool isOverflowActive = _focusUiMode && MoreTabsStateHelper.TryGetOverflowModuleMetadata(activeTab, out meta);
-            bool showActivityDot = MoreTabsStateHelper.ShouldShowBackgroundActivityDot(_focusUiMode, _isTimerRunning, activeTab);
+            bool isOverflowActive = foldOverflowTabs && MoreTabsStateHelper.TryGetOverflowModuleMetadata(activeTab, out meta);
+            bool showActivityDot = MoreTabsStateHelper.ShouldShowBackgroundActivityDot(foldOverflowTabs, _isTimerRunning, activeTab);
 
             if (isOverflowActive)
             {
                 var accentColor = GetModuleAccentColor(activeTab);
-                byte sr = (byte)(24 + (accentColor.R * 20 / 100));
-                byte sg = (byte)(26 + (accentColor.G * 20 / 100));
-                byte sb = (byte)(31 + (accentColor.B * 20 / 100));
-                MoreTabsButton.Background = Create3DGradientBrush(Windows.UI.Color.FromArgb(255, sr, sg, sb));
-                MoreTabsButton.BorderBrush = Create3DBevelBorderBrush(accentColor);
+                var transparentBrush = GetCachedBrush(0, 0, 0, 0);
+                MoreTabsButton.Background = transparentBrush;
+                MoreTabsButton.BorderBrush = transparentBrush;
                 MoreTabsButton.BorderThickness = new Thickness(1);
 
                 if (MoreTabsContentPanel != null) MoreTabsContentPanel.Margin = new Thickness(8, 0, 8, 0);

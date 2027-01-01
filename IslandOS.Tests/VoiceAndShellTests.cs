@@ -260,14 +260,20 @@ namespace IslandOS.Tests
         {
             XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
 
-            // Unified expanded tab width across all 11 tabs (compiled production math)
+            // Explicit per-module expanded tab width tiers across all 11 tabs (compiled production math)
+            Assert.Equal(392, IslandLayoutMath.ExpandedCompactTabLogicalWidthDip);
+            Assert.Equal(456, IslandLayoutMath.ExpandedMediumTabLogicalWidthDip);
+            Assert.Equal(516, IslandLayoutMath.ExpandedWideTabLogicalWidthDip);
             Assert.Equal(516, IslandLayoutMath.ExpandedTabLogicalWidthDip);
-            string[] allTabs =
+            foreach (string tab in new[] { "Media", "Pomodoro", "Voice" })
             {
-                "Media", "Calendar", "Tasks", "Clipboard", "Shelf",
-                "Pomodoro", "System", "Settings", "DataGuard", "Record", "Voice"
-            };
-            foreach (string tab in allTabs)
+                Assert.Equal(392, IslandLayoutMath.GetExpandedTabLogicalWidth(tab));
+            }
+            foreach (string tab in new[] { "Clipboard", "Tasks", "Record" })
+            {
+                Assert.Equal(456, IslandLayoutMath.GetExpandedTabLogicalWidth(tab));
+            }
+            foreach (string tab in new[] { "System", "Calendar", "DataGuard", "Shelf", "Settings" })
             {
                 Assert.Equal(516, IslandLayoutMath.GetExpandedTabLogicalWidth(tab));
             }
