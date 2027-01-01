@@ -1142,6 +1142,74 @@
                                           ToolTipService.ToolTip="{Binding ToolTipText}"
                                           DragStarting="ShelfCard_DragStarting"
                                           DropCompleted="ShelfCard_DropCompleted">
+                                        <Grid.ContextFlyout>
+                                            <MenuFlyout Opening="ShelfCardContextFlyout_Opening">
+                                                <MenuFlyoutItem Text="Copy File Path"
+                                                                AutomationProperties.Name="Copy file path"
+                                                                Click="ShelfCardCopyPath_Click">
+                                                    <MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xE71B;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutItem.Icon>
+                                                </MenuFlyoutItem>
+                                                <MenuFlyoutItem Text="Reveal in Explorer"
+                                                                AutomationProperties.Name="Reveal in Explorer"
+                                                                Click="ShelfCardRevealInExplorer_Click">
+                                                    <MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xEC50;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutItem.Icon>
+                                                </MenuFlyoutItem>
+                                                <MenuFlyoutItem Text="Zip File"
+                                                                AutomationProperties.Name="Zip file"
+                                                                Click="ShelfCardZipFile_Click">
+                                                    <MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xF012;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutItem.Icon>
+                                                </MenuFlyoutItem>
+                                                <MenuFlyoutSeparator Tag="ImageAction"/>
+                                                <MenuFlyoutSubItem Text="Resize Image"
+                                                                   Tag="ImageAction"
+                                                                   AutomationProperties.Name="Resize image">
+                                                    <MenuFlyoutSubItem.Icon>
+                                                        <FontIcon Glyph="&#xE740;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutSubItem.Icon>
+                                                    <MenuFlyoutItem Text="50% Scale"
+                                                                    Tag="scale:50"
+                                                                    AutomationProperties.Name="Resize image to 50 percent"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                    <MenuFlyoutItem Text="1920 px wide"
+                                                                    Tag="width:1920"
+                                                                    AutomationProperties.Name="Resize image to 1920 pixels wide"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                    <MenuFlyoutItem Text="1280 px wide"
+                                                                    Tag="width:1280"
+                                                                    AutomationProperties.Name="Resize image to 1280 pixels wide"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                    <MenuFlyoutItem Text="800 px wide"
+                                                                    Tag="width:800"
+                                                                    AutomationProperties.Name="Resize image to 800 pixels wide"
+                                                                    Click="ShelfCardResizeImage_Click"/>
+                                                </MenuFlyoutSubItem>
+                                                <MenuFlyoutSubItem Text="Convert Format"
+                                                                   Tag="ImageAction"
+                                                                   AutomationProperties.Name="Convert image format">
+                                                    <MenuFlyoutSubItem.Icon>
+                                                        <FontIcon Glyph="&#xE8AB;" AutomationProperties.AccessibilityView="Raw"/>
+                                                    </MenuFlyoutSubItem.Icon>
+                                                    <MenuFlyoutItem Text="PNG (.png)"
+                                                                    Tag="png"
+                                                                    AutomationProperties.Name="Convert image to PNG"
+                                                                    Click="ShelfCardConvertImage_Click"/>
+                                                    <MenuFlyoutItem Text="JPEG (.jpg)"
+                                                                    Tag="jpg"
+                                                                    AutomationProperties.Name="Convert image to JPEG"
+                                                                    Click="ShelfCardConvertImage_Click"/>
+                                                    <MenuFlyoutItem Text="WebP (.webp)"
+                                                                    Tag="webp"
+                                                                    AutomationProperties.Name="Convert image to WebP"
+                                                                    Click="ShelfCardConvertImage_Click"/>
+                                                </MenuFlyoutSubItem>
+                                            </MenuFlyout>
+                                        </Grid.ContextFlyout>
                                         <Button Style="{StaticResource IslandCardButtonStyle}"
                                                 local:IslandStyling.SkipDepthStyling="True"
                                                 Background="#14161A"
@@ -1176,10 +1244,23 @@
                                             </Grid>
                                         </Button>
                                         <StackPanel Orientation="Horizontal"
-                                                    Spacing="4"
+                                                    Spacing="3"
                                                     HorizontalAlignment="Right"
                                                     VerticalAlignment="Top"
                                                     Margin="0,4,4,0">
+                                            <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
+                                                                           Click="ShelfCardOverflow_Click"
+                                                                           AccessibleName="{Binding MoreActionsAccessibleName}"
+                                                                           Glyph="&#xE712;"
+                                                                           GlyphSize="10"
+                                                                           GlyphForeground="#CBD5E1"
+                                                                           Background="#E0181A1F"
+                                                                           BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                                           BorderThickness="1"
+                                                                           CornerRadius="6"
+                                                                           Width="22"
+                                                                           Height="22"
+                                                                           Padding="0"/>
                                             <controls:AccessibleIconButton Loaded="DynamicButton_Loaded"
                                                                            Click="CopyShelfItem_Click"
                                                                            AccessibleName="{Binding CopyAccessibleName}"
@@ -1246,6 +1327,21 @@
                                     <TextBlock x:Name="ShelfStatusText" Text="Drop files here" Foreground="#8E95A2" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <controls:AccessibleIconButton x:Name="ZipAllShelfBtn"
+                                                                   Click="ZipAllShelf_Click"
+                                                                   AccessibleName="Zip all staged files"
+                                                                   Glyph="&#xF012;"
+                                                                   GlyphSize="12"
+                                                                   GlyphForeground="#CBD5E1"
+                                                                   Background="#181A1F"
+                                                                   BorderBrush="{StaticResource IslandControlBorderBrush}"
+                                                                   BorderThickness="1"
+                                                                   CornerRadius="6"
+                                                                   Width="28"
+                                                                   Height="28"
+                                                                   Padding="0"
+                                                                   IsEnabled="False"
+                                                                   AllowFocusWhenDisabled="True"/>
                                     <controls:AccessibleIconButton Click="AddFilesToShelf_Click" AccessibleName="Add files" Glyph="&#xE710;" GlyphSize="12.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                     <controls:AccessibleIconButton x:Name="ClearShelfBtn" Click="ClearShelf_Click" AccessibleName="Clear shelf" Glyph="&#xE74D;" GlyphSize="12" GlyphForeground="#8E95A2" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                 </StackPanel>

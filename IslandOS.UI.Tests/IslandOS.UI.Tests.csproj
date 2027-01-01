@@ -31,6 +31,7 @@
     <Compile Include="..\IslandOS.UI\IslandLayoutMath.cs" Link="IslandLayoutMath.cs" />
     <Compile Include="..\IslandOS.UI\MoreTabsStateHelper.cs" Link="MoreTabsStateHelper.cs" />
     <Compile Include="..\IslandOS.UI\ProcessLauncher.cs" Link="ProcessLauncher.cs" />
+    <Compile Include="..\IslandOS.UI\ShelfFileActions.cs" Link="ShelfFileActions.cs" />
     <Compile Include="..\IslandOS.UI\ShelfServices.cs" Link="ShelfServices.cs" />
     <Compile Include="..\IslandOS.UI\SystemMonitors.cs" Link="SystemMonitors.cs" />
     <Compile Include="..\IslandOS.UI\UiExceptionGuard.cs" Link="UiExceptionGuard.cs" />
