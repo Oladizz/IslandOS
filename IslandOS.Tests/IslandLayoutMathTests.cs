@@ -250,7 +250,7 @@ namespace IslandOS.Tests
                 IslandLayoutMath.MinCollapsedDefaultWidthDip,
                 IslandLayoutMath.ComputeCollapsedDefaultWidth(CollapsedStatusBadgesState.None));
 
-            // 3 wide badges (RAM + Update + Pomodoro) exceed the old 318px cap so badges are not clipped.
+            // 3 compact icon-first badges (RAM + Update + Pomodoro) now fit well under 318 DIP.
             var threeWide = new CollapsedStatusBadgesState(
                 ShowRamBadge: true,
                 ShowDataGuardBadge: false,
@@ -265,11 +265,11 @@ namespace IslandOS.Tests
                 + IslandLayoutMath.PrimaryToBadgeRailSpacingDip
                 + IslandLayoutMath.ComputeBadgeRailWidth(threeWide);
 
-            Assert.True(threeWideWidth > 318);
             Assert.Equal(threeWideRequired, threeWideWidth);
+            Assert.True(threeWideWidth < 318);
             Assert.True(threeWideWidth <= IslandLayoutMath.DefaultCanvasLogicalWidth);
 
-            // All 6 badges fit without clipping and stay within the 580 DIP canvas.
+            // All 6 badges exceed the old 318 DIP cap without clipping and stay within the 580 DIP canvas.
             var allSix = new CollapsedStatusBadgesState(true, true, true, true, true, true);
             double allSixWidth = IslandLayoutMath.ComputeCollapsedDefaultWidth(allSix);
             double allSixRequired =
@@ -278,6 +278,7 @@ namespace IslandOS.Tests
                 + IslandLayoutMath.PrimaryToBadgeRailSpacingDip
                 + IslandLayoutMath.ComputeBadgeRailWidth(allSix);
 
+            Assert.True(allSixWidth > 318);
             Assert.Equal(allSixRequired, allSixWidth);
             Assert.True(allSixWidth <= IslandLayoutMath.DefaultCanvasLogicalWidth);
         }
@@ -322,8 +323,8 @@ namespace IslandOS.Tests
             Assert.True(mediaWithAllSix.TargetWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
 
             // Tighter canvas bound forces additional title compaction so total width never exceeds canvasLogicalW.
-            var tightMedia = IslandLayoutMath.ComputeCollapsedMediaLayout(true, allSix, canvasLogicalW: 460);
-            Assert.True(tightMedia.TargetWidthDip <= 460);
+            var tightMedia = IslandLayoutMath.ComputeCollapsedMediaLayout(true, allSix, canvasLogicalW: 420);
+            Assert.True(tightMedia.TargetWidthDip <= 420);
             Assert.True(tightMedia.TrackTitleMaxWidthDip < mediaWithAllSix.TrackTitleMaxWidthDip);
         }
 
