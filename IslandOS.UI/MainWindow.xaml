@@ -209,6 +209,56 @@
                                     VerticalAlignment="Center"
                                     Visibility="Collapsed"
                                     Opacity="0">
+                            <!-- Persistent External Microphone In-Use Privacy Dot (Orange) -->
+                            <Border x:Name="CollapsedMicPrivacyIndicator"
+                                    Visibility="Collapsed"
+                                    Width="10"
+                                    Height="10"
+                                    CornerRadius="5"
+                                    Background="#F97316"
+                                    BorderBrush="#FDBA74"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    ToolTipService.ToolTip="Microphone in use"
+                                    AutomationProperties.Name="Microphone in use"/>
+
+                            <!-- Persistent External Camera In-Use Privacy Dot (Green) -->
+                            <Border x:Name="CollapsedCameraPrivacyIndicator"
+                                    Visibility="Collapsed"
+                                    Width="10"
+                                    Height="10"
+                                    CornerRadius="5"
+                                    Background="#22C55E"
+                                    BorderBrush="#86EFAC"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    ToolTipService.ToolTip="Camera in use"
+                                    AutomationProperties.Name="Camera in use"/>
+
+                            <!-- Persistent Muted Microphone Pill Badge -->
+                            <Button x:Name="CollapsedMicMuteIndicator"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Visibility="Collapsed"
+                                    Background="#33EF4444"
+                                    BorderBrush="{StaticResource IslandAccentRedBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Width="22"
+                                    Height="20"
+                                    Padding="0"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    Click="CollapsedMicMuteIndicator_Click"
+                                    ToolTipService.ToolTip="Microphone muted — click to open System"
+                                    AutomationProperties.Name="Microphone muted. Open System module">
+                                <FontIcon Glyph="&#xF781;" FontSize="10.5" Foreground="#F87171" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Button>
+
                             <!-- Persistent High RAM Warning Pill Badge -->
                             <Button x:Name="CollapsedRamIndicator"
                                     Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
