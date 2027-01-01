@@ -652,7 +652,7 @@
                         <controls:AccessibleIconToggleButton x:Name="RecPillCcBtn" Click="RecPillCc_Click" IsChecked="False" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="Video captions off (.srt)" CheckedGlyph="&#xED1E;" UncheckedGlyph="&#xED1E;" GlyphSize="11" GlyphForeground="#8E95A2"/>
                         <controls:AccessibleIconToggleButton x:Name="RecPillSysAudioBtn" Click="RecPillSysAudio_Click" IsChecked="True" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="System audio on (Ctrl+Shift+A)" CheckedGlyph="&#xE767;" UncheckedGlyph="&#xE74F;" GlyphSize="11" GlyphForeground="#38BDF8"/>
                         <controls:AccessibleIconToggleButton x:Name="RecPillCamBtn" Click="RecPillCam_Click" IsChecked="False" Background="#222429" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderBrush}" CornerRadius="6" Width="26" Height="26" Padding="0" AccessibleName="Front camera off (Ctrl+Shift+C)" CheckedGlyph="&#xE714;" UncheckedGlyph="&#xE714;" GlyphSize="11" GlyphForeground="#8E95A2"/>
-                        <Button x:Name="RecPillStopBtn" Click="RecPillStop_Click" Background="#DC2626" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" CornerRadius="6" Width="28" Height="26" Padding="0" ToolTipService.ToolTip="Stop Recording (Ctrl+Shift+R)" AutomationProperties.Name="Stop recording">
+                        <Button x:Name="RecPillStopBtn" Click="RecPillStop_Click" Background="#DC2626" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" CornerRadius="6" Width="28" Height="26" Padding="0" ToolTipService.ToolTip="Stop Recording (Ctrl+Alt+Shift+R)" AutomationProperties.Name="Stop recording">
                             <FontIcon Glyph="&#xE71A;" FontSize="10" Foreground="White" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
                     </StackPanel>
@@ -2244,7 +2244,7 @@
                                     </StackPanel>
                                     <Border Grid.Column="1" Background="#DC2626" BorderThickness="1" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" CornerRadius="6" Height="32" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal">
-                                            <Button x:Name="RecordStartBtn" local:IslandStyling.SkipDepthStyling="True" Click="RecordStart_Click" Background="Transparent" Foreground="White" BorderThickness="0" CornerRadius="6,0,0,6" Height="30" Padding="12,0,10,0" FontSize="12" FontWeight="SemiBold" ToolTipService.ToolTip="Start Recording (Ctrl+Shift+R)">
+                                            <Button x:Name="RecordStartBtn" local:IslandStyling.SkipDepthStyling="True" Click="RecordStart_Click" Background="Transparent" Foreground="White" BorderThickness="0" CornerRadius="6,0,0,6" Height="30" Padding="12,0,10,0" FontSize="12" FontWeight="SemiBold" ToolTipService.ToolTip="Start Recording (Ctrl+Alt+Shift+R)">
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <FontIcon Glyph="&#xE7C8;" FontSize="11" Foreground="White" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                     <TextBlock Text="Record" VerticalAlignment="Center"/>
@@ -2436,7 +2436,7 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Voice typing" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="VoiceTriggerModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" AutomationProperties.Name="Voice typing trigger mode" AutomationProperties.HelpText="Choose how Lola starts voice typing when you focus a text field" SelectionChanged="VoiceTriggerModeCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed" SelectedIndex="0">
-                                    <ComboBoxItem x:Name="VoiceTriggerHotkeyOnlyItem" Content="Shortcut only (Ctrl+Shift+Space)" Tag="HotkeyOnly"/>
+                                    <ComboBoxItem x:Name="VoiceTriggerHotkeyOnlyItem" Content="Shortcut only (Ctrl+Alt+Shift+Space)" Tag="HotkeyOnly"/>
                                     <ComboBoxItem Content="Show mic when typing" Tag="SmartPillPrompt"/>
                                     <ComboBoxItem Content="Listen automatically when typing" Tag="AutoListenOnFocus"/>
                                 </ComboBox>
@@ -2450,8 +2450,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#09090B" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Shift+Space"/>
-                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Ctrl+Shift+V"/>
+                                <Button x:Name="VoiceDictateBtn" Grid.Column="0" Click="VoiceDictate_Click" HorizontalAlignment="Stretch" Background="#F4F4F6" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#09090B" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Dictate" ToolTipService.ToolTip="Ctrl+Alt+Shift+Space"/>
+                                <Button x:Name="VoiceAskAssistantBtn" Grid.Column="1" Click="VoiceAskAssistant_Click" HorizontalAlignment="Stretch" Background="#24262C" BorderBrush="{StaticResource IslandControlBorderActiveBrush}" BorderThickness="1" Foreground="#F4F4F6" CornerRadius="6" Height="34" FontSize="12" FontWeight="SemiBold" Content="Ask Lola" ToolTipService.ToolTip="Ctrl+Alt+Shift+V"/>
                                 <controls:AccessibleIconButton x:Name="VoiceCommandToggleBtn" Grid.Column="2" Click="VoiceCommandToggle_Click" AccessibleName="Focus command bar" Glyph="&#xE765;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                                 <controls:AccessibleIconButton x:Name="VoicePersonalizeToggleBtn" Grid.Column="3" Click="VoicePersonalizeToggle_Click" AccessibleName="Personalize Lola" Glyph="&#xE77B;" GlyphSize="13.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                             </Grid>

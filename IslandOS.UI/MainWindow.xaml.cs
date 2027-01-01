@@ -45,6 +45,7 @@ namespace IslandOS.UI
         private IntPtr _hwnd;
         private static MainWindow _instance;
         private readonly GlobalHotkeyManager _hotkeyManager = new GlobalHotkeyManager(logger: Program.WriteAppLog);
+        private readonly HotkeyCaptureHook _hotkeyCaptureHook;
         private bool _hotkeySettingsLoaded;
         private HotkeyAction? _capturingHotkeyAction;
         private string _hotkeyStatusBannerMessage;
@@ -1015,6 +1016,7 @@ namespace IslandOS.UI
             {
                 this.InitializeComponent();
                 InitializeCachedBrushes();
+                _hotkeyCaptureHook = new HotkeyCaptureHook(OnHotkeyCaptureHookEvent, logger: Program.WriteAppLog);
                 _formValidationPresenter = new FormValidationPresenter(() => RecalculateTargetSize());
                 _accessibilityAnnouncer = new AccessibilityAnnouncer(
                     RootLayout,
@@ -4282,8 +4284,12 @@ namespace IslandOS.UI
         {
             if (_capturingHotkeyAction != null && e.Key == VirtualKey.Escape)
             {
-                EndHotkeyCapture(demoteFocus: true);
                 e.Handled = true;
+                if (!_hotkeyCaptureHook.IsActive)
+                {
+                    _hotkeyStatusBannerMessage = null;
+                    EndHotkeyCapture(demoteFocus: true);
+                }
                 return;
             }
 
@@ -5685,6 +5691,14 @@ namespace IslandOS.UI
 
         private void MainWindow_Closed(object sender, WindowEventArgs args)
         {
+            try
+            {
+                EndHotkeyCapture(demoteFocus: false);
+            }
+            finally
+            {
+                _hotkeyCaptureHook?.Dispose();
+            }
             _accessibilityAnnouncer?.Dispose();
             CleanupHardwareMonitors();
             FlushAndDisposeShutdownResources();
@@ -7177,10 +7191,27 @@ namespace IslandOS.UI
                 captureButton.PreviewKeyDown += (s, args) => HotkeyCaptureButton_PreviewKeyDown(action, captureButton, args);
                 captureButton.LostFocus += (_, _) =>
                 {
-                    if (_capturingHotkeyAction == action)
+                    if (_capturingHotkeyAction != action)
                     {
-                        EndHotkeyCapture(demoteFocus: true);
+                        return;
                     }
+
+                    if (_hotkeyCaptureHook.IsActive)
+                    {
+                        var focused = captureButton.XamlRoot != null
+                            ? FocusManager.GetFocusedElement(captureButton.XamlRoot)
+                            : null;
+                        if (focused == null || ReferenceEquals(focused, captureButton))
+                        {
+                            // Ignore transient shell focus changes while the low-level capture hook is active.
+                            return;
+                        }
+
+                        EndHotkeyCapture(demoteFocus: false);
+                        return;
+                    }
+
+                    EndHotkeyCapture(demoteFocus: true);
                 };
                 Grid.SetColumn(captureButton, 1);
                 rowGrid.Children.Add(captureButton);
@@ -7238,21 +7269,40 @@ namespace IslandOS.UI
                 EndHotkeyCapture(demoteFocus: false);
             }
 
-            _capturingHotkeyAction = action;
-            _hotkeyStatusBannerMessage = null;
-            _hotkeyManager.SuspendForCapture();
-            RefreshHotkeySettingsUi();
-            PromoteInputFocusForTextInput(captureButton);
+            try
+            {
+                _capturingHotkeyAction = action;
+                _hotkeyStatusBannerMessage = null;
+                _hotkeyManager.SuspendForCapture();
+                _hotkeyCaptureHook.Start();
+                RefreshHotkeySettingsUi();
+                PromoteInputFocusForTextInput(captureButton);
+            }
+            catch
+            {
+                EndHotkeyCapture(demoteFocus: false);
+                throw;
+            }
         }
 
         private void EndHotkeyCapture(bool demoteFocus)
         {
-            if (_capturingHotkeyAction == null)
+            bool wasCapturing = _capturingHotkeyAction != null;
+            try
+            {
+                _capturingHotkeyAction = null;
+                _hotkeyCaptureHook?.Stop();
+            }
+            finally
+            {
+                _hotkeyCaptureHook?.Stop();
+            }
+
+            if (!wasCapturing)
             {
                 return;
             }
 
-            _capturingHotkeyAction = null;
             _hotkeyManager.ResumeAfterCapture();
             RefreshHotkeySettingsUi();
             RefreshHotkeyLabelsAndTooltips();
@@ -7262,6 +7312,59 @@ namespace IslandOS.UI
                 bool stillForeground = _focusCoordinator.IsIslandForeground(_hwnd);
                 _focusCoordinator.DemoteInputFocus(_hwnd, restorePreviousFocus: stillForeground);
                 UpdateWindowSwitcherVisibility(_isExpanded);
+            }
+        }
+
+        private void OnHotkeyCaptureHookEvent(CapturedHotkeyEvent captured)
+        {
+            var queue = DispatcherQueue;
+            if (queue == null)
+            {
+                return;
+            }
+
+            queue.TryEnqueue(() =>
+            {
+                var activeAction = _capturingHotkeyAction;
+                if (activeAction == null)
+                {
+                    return;
+                }
+
+                ProcessCapturedHotkey(activeAction.Value, captured.Modifiers, captured.VirtualKey, captured.IsEscape);
+            });
+        }
+
+        private void ProcessCapturedHotkey(HotkeyAction action, uint modifiers, uint virtualKey, bool isEscape)
+        {
+            if (_capturingHotkeyAction != action)
+            {
+                return;
+            }
+
+            if (isEscape)
+            {
+                _hotkeyStatusBannerMessage = null;
+                EndHotkeyCapture(demoteFocus: true);
+                return;
+            }
+
+            if (GlobalHotkeyManager.IsModifierOnlyVirtualKey(virtualKey))
+            {
+                return;
+            }
+
+            var result = _hotkeyManager.TryUpdateBinding(action, modifiers, virtualKey);
+            if (result.Success)
+            {
+                _hotkeyStatusBannerMessage = null;
+                SaveSettings();
+                EndHotkeyCapture(demoteFocus: true);
+            }
+            else
+            {
+                _hotkeyStatusBannerMessage = result.ValidationError;
+                RefreshHotkeySettingsUi();
             }
         }
 
@@ -7299,9 +7402,14 @@ namespace IslandOS.UI
 
             e.Handled = true;
 
+            if (_hotkeyCaptureHook.IsActive)
+            {
+                return;
+            }
+
             if (e.Key == VirtualKey.Escape)
             {
-                EndHotkeyCapture(demoteFocus: true);
+                ProcessCapturedHotkey(action, HotkeyModifiers.None, 0x1B, isEscape: true);
                 return;
             }
 
@@ -7312,18 +7420,7 @@ namespace IslandOS.UI
             }
 
             uint modifiers = GetCurrentHotkeyModifiers();
-            var result = _hotkeyManager.TryUpdateBinding(action, modifiers, vk);
-            if (result.Success)
-            {
-                _hotkeyStatusBannerMessage = null;
-                SaveSettings();
-                EndHotkeyCapture(demoteFocus: true);
-            }
-            else
-            {
-                _hotkeyStatusBannerMessage = result.ValidationError;
-                EndHotkeyCapture(demoteFocus: true);
-            }
+            ProcessCapturedHotkey(action, modifiers, vk, isEscape: false);
         }
 
         private void RefreshHotkeySettingsUi()
@@ -9182,6 +9279,7 @@ namespace IslandOS.UI
             }
             catch { }
             EndHotkeyCapture(demoteFocus: false);
+            try { _hotkeyCaptureHook?.Dispose(); } catch { }
             _hotkeyManager.SetRecordingSessionActive(false);
             _hotkeyManager.UnregisterAll();
 
@@ -15002,7 +15100,10 @@ namespace IslandOS.UI
             if (RecordWindowPickerRow != null) RecordWindowPickerRow.Visibility = isWindow ? Visibility.Visible : Visibility.Collapsed;
             if (RecordStartBtn != null)
             {
-                ToolTipService.SetToolTip(RecordStartBtn, isWindow ? "Record window (Ctrl+Shift+R)" : "Record screen (Ctrl+Shift+R)");
+                string recordShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop);
+                ToolTipService.SetToolTip(
+                    RecordStartBtn,
+                    AccessibleStateFormatter.FormatLabelWithShortcut(isWindow ? "Record window" : "Record screen", recordShortcut));
             }
 
             if (isWindow)
