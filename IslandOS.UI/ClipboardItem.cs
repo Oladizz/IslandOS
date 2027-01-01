@@ -204,14 +204,9 @@ namespace IslandOS.UI
             }
 
             string t = Text?.Trim() ?? "";
-            var hexMatch = Regex.Match(t, @"^#([0-9A-Fa-f]{6})$");
-            if (hexMatch.Success)
+            if (ColorPickerColorMath.TryParseColorString(t, out RgbColor parsedColor))
             {
-                string hex = hexMatch.Groups[1].Value;
-                byte r = Convert.ToByte(hex.Substring(0, 2), 16);
-                byte g = Convert.ToByte(hex.Substring(2, 2), 16);
-                byte b = Convert.ToByte(hex.Substring(4, 2), 16);
-                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b));
+                BadgeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, parsedColor.R, parsedColor.G, parsedColor.B));
                 BadgeGlyph = "";
                 return;
             }

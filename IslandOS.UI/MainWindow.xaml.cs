@@ -398,6 +398,8 @@ namespace IslandOS.UI
         private ScreenRecorderController _recorderController;
         private readonly RecorderCameraCoordinator _cameraOverlayCoordinator = new RecorderCameraCoordinator();
         private CameraOverlayWindow _cameraOverlay => _cameraOverlayCoordinator.ActiveOverlay as CameraOverlayWindow;
+        private ColorPickerOverlaySession _activeColorPickerSession;
+        private bool _isColorPickerLaunching;
         private DispatcherTimer _recorderTimer;
         private List<CapturableWindowInfo> _capturableWindows = new();
         private IntPtr _selectedCaptureHwnd = IntPtr.Zero;
@@ -1611,7 +1613,8 @@ namespace IslandOS.UI
             string targetTab = null,
             NotificationSource source = NotificationSource.Internal,
             NotificationBannerAction action = null,
-            bool isPassive = true)
+            bool isPassive = true,
+            Windows.UI.Color? swatchColor = null)
         {
             if (!InternalAlertPolicy.ShouldShowBanner(
                 source,
@@ -1647,6 +1650,19 @@ namespace IslandOS.UI
                 NotifBannerBody.Text = body ?? "";
                 NotifBannerBody.Visibility = string.IsNullOrWhiteSpace(body) ? Visibility.Collapsed : Visibility.Visible;
                 NotifBannerIcon.Glyph = glyph;
+                if (NotifBannerIconBorder != null)
+                {
+                    if (swatchColor.HasValue)
+                    {
+                        NotifBannerIconBorder.Background = new SolidColorBrush(swatchColor.Value);
+                        NotifBannerIcon.Visibility = Visibility.Collapsed;
+                    }
+                    else
+                    {
+                        NotifBannerIconBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x26, 0x38, 0xBD, 0xF8));
+                        NotifBannerIcon.Visibility = Visibility.Visible;
+                    }
+                }
 
                 NotificationBannerAction resolvedAction = action ??
                     (!string.IsNullOrWhiteSpace(targetTab) ? NotificationBannerAction.ExpandTab(targetTab) : null);
@@ -2285,6 +2301,11 @@ namespace IslandOS.UI
                             else if (hotkeyAction == HotkeyAction.ToggleKeepAwake)
                             {
                                 DispatcherQueue.TryEnqueue(HandleToggleKeepAwakeHotkey);
+                            }
+                            else if (hotkeyAction == HotkeyAction.PickColor)
+                            {
+                                _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
+                                DispatcherQueue.TryEnqueue(() => _ = LaunchColorPickerAsync());
                             }
                             else if (hotkeyAction == HotkeyAction.VoiceDictate || hotkeyAction == HotkeyAction.VoiceAssistant)
                             {
@@ -5811,6 +5832,15 @@ namespace IslandOS.UI
             string recordShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.RecordStartStop);
             string pinShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PinActiveWindow);
             string awakeShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.ToggleKeepAwake);
+            string pickColorShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PickColor);
+
+            if (ClipboardColorPickerBtn != null)
+            {
+                string pickTip = string.IsNullOrWhiteSpace(pickColorShortcut)
+                    ? "Pick screen color"
+                    : $"Pick screen color ({pickColorShortcut})";
+                ToolTipService.SetToolTip(ClipboardColorPickerBtn, pickTip);
+            }
 
             if (SysPinWindowBtn != null)
             {
@@ -7700,6 +7730,8 @@ namespace IslandOS.UI
                 CancelCapturableWindowsRefresh();
                 _recorderTimer?.Stop();
                 _cameraOverlayCoordinator.InvalidateAndDispose();
+                try { _activeColorPickerSession?.Dispose(); } catch { }
+                _activeColorPickerSession = null;
                 if (_recorderController != null)
                 {
                     recorderToDispose = _recorderController;
@@ -10158,6 +10190,121 @@ namespace IslandOS.UI
                 ClipboardSearchBox.Text = "";
                 _clipboardSearchDebounceTimer?.Stop();
                 RefreshClipboardFilter();
+            }
+        }
+
+        private void ClipboardColorPicker_Click(object sender, RoutedEventArgs e)
+        {
+            PlayTactileButtonClick();
+            _ = LaunchColorPickerAsync();
+        }
+
+        private async Task LaunchColorPickerAsync()
+        {
+            if (_activeColorPickerSession != null)
+            {
+                try { _activeColorPickerSession.Dispose(); } catch { }
+                _activeColorPickerSession = null;
+                return;
+            }
+
+            if (_isColorPickerLaunching) return;
+            _isColorPickerLaunching = true;
+
+            ColorPickerSnapshot snapshot = null;
+            ColorPickerOverlaySession session = null;
+
+            try
+            {
+                if (!_isExpanded)
+                {
+                    _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
+                }
+                else
+                {
+                    CollapseIsland(restorePreviousFocus: false);
+                    await Task.Delay(50);
+                }
+
+                var monitors = GetConnectedMonitors();
+                VirtualDesktopBounds desktopBounds = ColorPickerGeometry.ComputeVirtualDesktopBounds(monitors);
+
+                var capture = await ScreenshotService.CaptureVirtualDesktopSnapshotAsync(
+                    desktopBounds.X,
+                    desktopBounds.Y,
+                    desktopBounds.Width,
+                    desktopBounds.Height,
+                    _hwnd,
+                    _isRecordingActive);
+
+                if (!capture.Ok || capture.Snapshot == null)
+                {
+                    ShowNotificationBanner(
+                        "COLOR PICKER",
+                        "Could not capture screen",
+                        string.IsNullOrWhiteSpace(capture.Error) ? "Screen capture failed." : capture.Error,
+                        "\uEF3C",
+                        "Clipboard",
+                        isPassive: false);
+                    return;
+                }
+
+                snapshot = capture.Snapshot;
+                if (monitors == null || monitors.Count == 0)
+                {
+                    monitors = new[]
+                    {
+                        new DisplayMonitorInfo("primary", "Display 1", snapshot.OriginX, snapshot.OriginY, snapshot.Width, snapshot.Height, true)
+                    };
+                }
+
+                session = new ColorPickerOverlaySession(snapshot, monitors);
+                _activeColorPickerSession = session;
+
+                ColorPickerResult result = await session.RunAsync();
+
+                if (result.Picked && !string.IsNullOrEmpty(result.FormattedText))
+                {
+                    try
+                    {
+                        var dp = new DataPackage();
+                        dp.SetText(result.FormattedText);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    }
+                    catch { }
+
+                    _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+
+                    var swatch = Windows.UI.Color.FromArgb(255, result.Color.R, result.Color.G, result.Color.B);
+                    ShowNotificationBanner(
+                        "COLOR PICKED",
+                        result.FormattedText,
+                        "Copied to clipboard",
+                        "\uEF3C",
+                        "Clipboard",
+                        isPassive: false,
+                        swatchColor: swatch);
+                }
+                else
+                {
+                    _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("Color picker failed", ex);
+                _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+            }
+            finally
+            {
+                if (ReferenceEquals(_activeColorPickerSession, session))
+                {
+                    _activeColorPickerSession = null;
+                }
+                try { session?.Dispose(); } catch { }
+                try { snapshot?.Dispose(); } catch { }
+                _isColorPickerLaunching = false;
             }
         }
 
@@ -16580,6 +16727,13 @@ namespace IslandOS.UI
                         break;
                     }
 
+                    case VoiceIntentKind.PickColor:
+                    {
+                        _ = LaunchColorPickerAsync();
+                        reply = "Opened color picker.";
+                        break;
+                    }
+
                     case VoiceIntentKind.OpenScreenshotsFolder:
                     {
                         string dir = ScreenshotPathHelper.GetDefaultScreenshotsDirectory();
@@ -17134,7 +17288,7 @@ namespace IslandOS.UI
             if (depth == 0)
             {
                 SetVoiceTranscript(finalReply);
-                if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot)
+                if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot && intent.Kind != VoiceIntentKind.PickColor)
                 {
                     ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720", "Voice");
                 }

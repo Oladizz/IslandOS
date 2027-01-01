@@ -620,7 +620,7 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
 
-                            <Border Grid.Column="0" Width="40" Height="40" CornerRadius="20" Background="#2638BDF8" BorderBrush="{StaticResource IslandAccentSkyBorderBrush}" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                            <Border x:Name="NotifBannerIconBorder" Grid.Column="0" Width="40" Height="40" CornerRadius="20" Background="#2638BDF8" BorderBrush="{StaticResource IslandAccentSkyBorderBrush}" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,14,0">
                                 <FontIcon x:Name="NotifBannerIcon" Glyph="&#xE7E7;" FontSize="18" Foreground="#38BDF8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             </Border>
 
@@ -1095,6 +1095,7 @@
                                 </Grid>
 
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <controls:AccessibleIconButton x:Name="ClipboardColorPickerBtn" Click="ClipboardColorPicker_Click" AccessibleName="Pick screen color" Glyph="&#xEF3C;" GlyphSize="12.5" GlyphForeground="#38BDF8" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                     <controls:AccessibleIconButton x:Name="ClipboardSearchToggleBtn" Click="ClipboardSearchToggle_Click" AccessibleName="Search clipboard" Glyph="&#xE721;" GlyphSize="12.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                     <controls:AccessibleIconButton Click="ClearClipboard_Click" AccessibleName="Clear clipboard" Glyph="&#xE74D;" GlyphSize="12.5" GlyphForeground="#8E95A2" Background="#181A1F" BorderBrush="{StaticResource IslandControlBorderBrush}" BorderThickness="1" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                 </StackPanel>
