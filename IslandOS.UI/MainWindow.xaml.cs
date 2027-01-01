@@ -401,6 +401,7 @@ namespace IslandOS.UI
         private bool _suppressVolumeSlider = false;
         private int _lastBrightnessPercent = -1;
         private int _lastConfirmedBrightnessPercent = -1;
+        private int _brightnessProbeInFlight = 0;
         private bool _suppressBrightnessSlider = false;
         private BrightnessWriteCoalescer _brightnessCoalescer;
         private bool _suppressOsdSlider = false;
@@ -6921,10 +6922,31 @@ namespace IslandOS.UI
                     {
                         SetRecorderCaptureMode(_recorderController.State.CaptureMode);
                         string lastPath = _recorderController.State.LastOutputPath;
-                        if (!string.IsNullOrWhiteSpace(lastPath) && File.Exists(lastPath))
+                        if (!string.IsNullOrWhiteSpace(lastPath))
                         {
-                            if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(lastPath);
-                            if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
+                            _ = Task.Run(() =>
+                            {
+                                bool exists = false;
+                                try
+                                {
+                                    exists = !_hardwareMonitorsDisposed && File.Exists(lastPath);
+                                }
+                                catch { }
+
+                                if (!exists || _hardwareMonitorsDisposed) return;
+
+                                DispatcherQueue?.TryEnqueue(() =>
+                                {
+                                    if (_hardwareMonitorsDisposed || _isRecordingActive) return;
+                                    if (!string.Equals(_recorderController?.State.LastOutputPath, lastPath, StringComparison.Ordinal))
+                                    {
+                                        return;
+                                    }
+
+                                    if (RecordLastFileNameText != null) RecordLastFileNameText.Text = Path.GetFileName(lastPath);
+                                    if (RecordLastFileCard != null) RecordLastFileCard.Visibility = Visibility.Visible;
+                                });
+                            });
                         }
                     }
                     break;
@@ -8229,6 +8251,14 @@ namespace IslandOS.UI
                     return;
                 }
 
+                string prevTargetMonitorId = _targetMonitorId;
+                double prevCustomOffsetX = _customOffsetX;
+                double prevCustomOffsetY = _customOffsetY;
+                CollapsedShellStyle prevCollapsedShellStyle = _collapsedShellStyle;
+                bool prevAlwaysShowInAltTab = _alwaysShowInAltTab;
+                bool prevShowIdleMetrics = _showIdleMetrics;
+                bool prevFocusUiMode = _focusUiMode;
+
                 _isLoadingSettings = true;
                 try
                 {
@@ -8330,10 +8360,29 @@ namespace IslandOS.UI
 
                 if (_startupConfigurationComplete)
                 {
-                    RefreshActiveMonitorBounds(updateMonitorSelector: true);
-                    UpdateWindowSwitcherVisibility(_isExpanded);
-                    PlaceCanvasWindow();
-                    UpdateCollapsedState();
+                    bool monitorChanged = !string.Equals(prevTargetMonitorId, _targetMonitorId, StringComparison.OrdinalIgnoreCase);
+                    bool offsetChanged = prevCustomOffsetX != _customOffsetX || prevCustomOffsetY != _customOffsetY;
+                    bool shellStyleChanged = prevCollapsedShellStyle != _collapsedShellStyle;
+                    bool altTabChanged = prevAlwaysShowInAltTab != _alwaysShowInAltTab;
+                    bool idleMetricsChanged = prevShowIdleMetrics != _showIdleMetrics;
+                    bool focusUiModeChanged = prevFocusUiMode != _focusUiMode;
+
+                    if (monitorChanged)
+                    {
+                        RefreshActiveMonitorBounds(updateMonitorSelector: true);
+                    }
+                    if (altTabChanged)
+                    {
+                        UpdateWindowSwitcherVisibility(_isExpanded);
+                    }
+                    if (monitorChanged || offsetChanged || shellStyleChanged)
+                    {
+                        PlaceCanvasWindow();
+                    }
+                    if (shellStyleChanged || idleMetricsChanged || focusUiModeChanged)
+                    {
+                        UpdateCollapsedState();
+                    }
                 }
             });
         }
@@ -8975,15 +9024,55 @@ namespace IslandOS.UI
                     SyncVolumeSliderUI(vol, muted);
                 }
             }
-            if (!IsBrightnessWriteInFlight() && BrightnessController.TryGetBrightness(_hwnd, out int br, allowDdcFallback: false))
+
+            if (_lastBrightnessPercent >= 0)
             {
-                _lastBrightnessPercent = br;
-                System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
                 if (IsSystemPanelVisible)
                 {
-                    SyncBrightnessSliderUI(br);
+                    SyncBrightnessSliderUI(_lastBrightnessPercent);
                 }
+                return;
             }
+
+            if (IsBrightnessWriteInFlight() || _hardwareMonitorsDisposed || _hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (System.Threading.Interlocked.CompareExchange(ref _brightnessProbeInFlight, 1, 0) != 0)
+            {
+                return;
+            }
+
+            IntPtr hwnd = _hwnd;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (_hardwareMonitorsDisposed) return;
+                    if (!BrightnessController.TryGetBrightness(hwnd, out int br, allowDdcFallback: false)) return;
+
+                    DispatcherQueue?.TryEnqueue(() =>
+                    {
+                        if (_hardwareMonitorsDisposed || _lastBrightnessPercent >= 0 || IsBrightnessWriteInFlight())
+                        {
+                            return;
+                        }
+
+                        _lastBrightnessPercent = br;
+                        System.Threading.Volatile.Write(ref _lastConfirmedBrightnessPercent, br);
+                        if (IsSystemPanelVisible)
+                        {
+                            SyncBrightnessSliderUI(br);
+                        }
+                    });
+                }
+                catch { }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref _brightnessProbeInFlight, 0);
+                }
+            });
         }
 
         private void SyncVolumeSliderUI(int percent, bool muted)
