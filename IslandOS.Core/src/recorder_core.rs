@@ -58,6 +58,11 @@ pub const MAX_AUDIO_QUEUE_SAMPLES: usize = (RECORDER_SAMPLE_RATE as usize) * 2;
 static MIC_LIVE_LEVEL_MILLI: AtomicU32 = AtomicU32::new(0);
 static MIC_TEST_PEAK_MILLI: AtomicU32 = AtomicU32::new(0);
 
+lazy_static::lazy_static! {
+    static ref PREFERRED_MIC_DEVICE_ID: Mutex<String> = Mutex::new(String::new());
+    static ref LAST_MIC_DIAGNOSTIC: Mutex<String> = Mutex::new(String::new());
+}
+
 /// Exact remainder-accumulating audio frame scheduler.
 ///
 /// Avoids cumulative A/V drift for frame rates that do not evenly divide
@@ -468,6 +473,24 @@ pub fn get_mic_test_peak() -> f32 {
     (MIC_TEST_PEAK_MILLI.load(Ordering::Relaxed) as f32) / 1000.0
 }
 
+pub fn set_preferred_mic_device_id(id: impl Into<String>) {
+    let mut guard = lock_or_recover(&PREFERRED_MIC_DEVICE_ID);
+    *guard = id.into().trim().to_string();
+}
+
+pub fn get_preferred_mic_device_id() -> String {
+    lock_or_recover(&PREFERRED_MIC_DEVICE_ID).clone()
+}
+
+pub fn set_last_mic_diagnostic(msg: impl Into<String>) {
+    let mut guard = lock_or_recover(&LAST_MIC_DIAGNOSTIC);
+    *guard = msg.into();
+}
+
+pub fn get_last_mic_diagnostic() -> String {
+    lock_or_recover(&LAST_MIC_DIAGNOSTIC).clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,5 +778,21 @@ mod tests {
         );
 
         crate::tinyasr_bridge::clear_recording_caption_audio();
+    }
+
+    #[test]
+    fn preferred_mic_and_diagnostic_helpers_round_trip() {
+        set_preferred_mic_device_id("  {0.0.1.00000000}.{mic-123}  ");
+        assert_eq!(get_preferred_mic_device_id(), "{0.0.1.00000000}.{mic-123}");
+        set_preferred_mic_device_id("");
+        assert!(get_preferred_mic_device_id().is_empty());
+
+        set_last_mic_diagnostic("AutoPCM 48k mono | pkts=42 (silent=0, audio=42) | raw_peak=35%");
+        assert_eq!(
+            get_last_mic_diagnostic(),
+            "AutoPCM 48k mono | pkts=42 (silent=0, audio=42) | raw_peak=35%"
+        );
+        set_last_mic_diagnostic("");
+        assert!(get_last_mic_diagnostic().is_empty());
     }
 }

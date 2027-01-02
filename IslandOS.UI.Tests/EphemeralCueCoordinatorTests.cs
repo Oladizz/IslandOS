@@ -684,6 +684,28 @@ namespace IslandOS.UI.Tests
             Assert.Equal(CollapsedLayerKind.Media, media.Layer);
             Assert.True(media.ShowStatusBadgeRail);
 
+            // AutocorrectBar beats TopLine/Media/Default while yielding to transient cues & modals
+            var autocorrect = CollapsedLayerResolver.Resolve(
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                activeCueKind: null,
+                isCollapsedTopLineActive: true,
+                isMediaActive: true,
+                hasAnyVisibleStatusBadges: true,
+                isAutocorrectBarActive: true);
+            Assert.Equal(CollapsedLayerKind.AutocorrectBar, autocorrect.Layer);
+            Assert.False(autocorrect.ShowStatusBadgeRail);
+
+            var osdOverAutocorrect = CollapsedLayerResolver.Resolve(
+                isRecordingActive: false,
+                isVoiceListeningActive: false,
+                activeCueKind: EphemeralCueKind.OsdHud,
+                isCollapsedTopLineActive: false,
+                isMediaActive: false,
+                hasAnyVisibleStatusBadges: false,
+                isAutocorrectBarActive: true);
+            Assert.Equal(CollapsedLayerKind.OsdHud, osdOverAutocorrect.Layer);
+
             var idle = CollapsedLayerResolver.Resolve(
                 isRecordingActive: false,
                 isVoiceListeningActive: false,

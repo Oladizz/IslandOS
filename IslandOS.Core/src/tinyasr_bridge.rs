@@ -233,8 +233,8 @@ fn run_dictation_loop(
     auto_stop_on_silence: bool,
 ) -> Result<(), String> {
     use crate::recorder::{
-        create_com_guard_pub, open_default_mic_capture_pub, reset_live_mic_level,
-        update_live_mic_level,
+        create_com_guard_pub, open_default_mic_capture_pub, open_fallback_mic_capture_pub,
+        reset_live_mic_level, set_last_mic_diagnostic, update_live_mic_level,
     };
     use crate::recorder_dsp::convert_and_resample_to_48k_mono;
     use windows::Win32::Foundation::WAIT_OBJECT_0;
@@ -244,10 +244,11 @@ fn run_dictation_loop(
 
     let com_ok = create_com_guard_pub();
     reset_live_mic_level();
+    set_last_mic_diagnostic("");
     let res = (|| -> Result<(), String> {
         let mut session = Session::new(&models, &lang, Default::default())
             .map_err(|e| format!("TinyASR session error: {e}"))?;
-        let mic = unsafe { open_default_mic_capture_pub()? };
+        let mut mic = unsafe { open_default_mic_capture_pub()? };
 
         let mut scratch_mono = Vec::with_capacity(4096);
         let mut mono_48k = Vec::with_capacity(4096);
@@ -255,15 +256,56 @@ fn run_dictation_loop(
         let mut denoiser = crate::recorder_dsp::AudioDenoiser::new();
         let mut heard_any_words = false;
         let session_started = Instant::now();
+        let mut probe_started = session_started;
         let mut last_activity = session_started;
+        let mut packets_total: u64 = 0;
+        let mut silent_packets: u64 = 0;
+        let mut non_silent_packets: u64 = 0;
+        let mut raw_peak_max: f32 = 0.0;
+        let mut did_failover = false;
         const SILENCE_AUTO_STOP: Duration = Duration::from_millis(1800);
         const NO_SPEECH_AUTO_STOP: Duration = Duration::from_secs(10);
 
         while !shared.stop_requested.load(Ordering::Acquire) {
-            let mut packet_len = unsafe {
-                mic.capture_client
-                    .GetNextPacketSize()
-                    .map_err(|e| format!("Microphone capture error: {e}"))?
+            if !did_failover
+                && non_silent_packets == 0
+                && probe_started.elapsed() >= Duration::from_millis(750)
+            {
+                did_failover = true;
+                let prev_id = mic.device_id.clone();
+                let prev_mode = mic.mode;
+                unsafe {
+                    let _ = mic.audio_client.Stop();
+                    if let Ok(alt) = open_fallback_mic_capture_pub(&prev_id, prev_mode) {
+                        mic = alt;
+                        denoiser.clear();
+                        packets_total = 0;
+                        silent_packets = 0;
+                        non_silent_packets = 0;
+                        raw_peak_max = 0.0;
+                        probe_started = Instant::now();
+                        continue;
+                    } else if let Ok(reopened) = open_default_mic_capture_pub() {
+                        mic = reopened;
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            let mut packet_len = match unsafe { mic.capture_client.GetNextPacketSize() } {
+                Ok(len) => len,
+                Err(e) => {
+                    set_last_mic_diagnostic(format!(
+                        "{} | error={e} | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                        mic.mode_label,
+                        packets_total,
+                        silent_packets,
+                        non_silent_packets,
+                        raw_peak_max * 100.0
+                    ));
+                    return Err(format!("Microphone capture error: {e}"));
+                }
             };
             if packet_len == 0 {
                 let wait_ms = if auto_stop_on_silence && heard_any_words {
@@ -273,7 +315,7 @@ fn run_dictation_loop(
                         break;
                     }
                     let remaining = SILENCE_AUTO_STOP.saturating_sub(elapsed);
-                    u32::try_from(remaining.as_millis()).unwrap_or(20).clamp(1, 20)
+                    u32::try_from(remaining.as_millis()).unwrap_or(10).clamp(1, 10)
                 } else if auto_stop_on_silence {
                     let elapsed = session_started.elapsed();
                     if elapsed >= NO_SPEECH_AUTO_STOP {
@@ -281,9 +323,9 @@ fn run_dictation_loop(
                         break;
                     }
                     let remaining = NO_SPEECH_AUTO_STOP.saturating_sub(elapsed);
-                    u32::try_from(remaining.as_millis()).unwrap_or(20).clamp(1, 20)
+                    u32::try_from(remaining.as_millis()).unwrap_or(10).clamp(1, 10)
                 } else {
-                    20
+                    10
                 };
 
                 let wait_res = if let Some(ref stop_ev) = shared.stop_event {
@@ -325,6 +367,7 @@ fn run_dictation_loop(
                     break;
                 }
 
+                packets_total += 1;
                 let frame_count = num_frames as usize;
                 let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
                     || data_ptr.is_null();
@@ -332,6 +375,7 @@ fn run_dictation_loop(
 
                 let mut raw_peak = 0.0f32;
                 let pcm_16k = if silent {
+                    silent_packets += 1;
                     let out_48k_frames = (((frame_count as u64) * 48_000u64)
                         / (mic.sample_rate as u64))
                         .max(3) as usize;
@@ -364,6 +408,14 @@ fn run_dictation_loop(
                             &mut mono_48k,
                         );
                         raw_peak = mono_48k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                        if raw_peak > raw_peak_max {
+                            raw_peak_max = raw_peak;
+                        }
+                        if raw_peak >= 0.0005 {
+                            non_silent_packets += 1;
+                        } else {
+                            silent_packets += 1;
+                        }
                         denoise_and_resample_48k_to_16k(
                             &mut denoiser,
                             &mono_48k,
@@ -440,6 +492,14 @@ fn run_dictation_loop(
         unsafe {
             let _ = mic.audio_client.Stop();
         }
+        set_last_mic_diagnostic(format!(
+            "{} | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+            mic.mode_label,
+            packets_total,
+            silent_packets,
+            non_silent_packets,
+            raw_peak_max * 100.0
+        ));
 
         // Flush remaining words from TinyASR full-context second pass
         for ev in session.finish() {

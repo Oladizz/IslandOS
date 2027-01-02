@@ -1067,5 +1067,26 @@ namespace IslandOS.Tests
             Assert.Contains("ScheduleNavIndicatorResync(", codeBehind);
             Assert.Contains("_isSwitchingTab", codeBehind);
         }
+
+        [Fact]
+        public void MainWindowAndAppXaml_PreventInvisibleOverlayTracesAndStretchedTabHighlight()
+        {
+            string repoRoot = FindRepoRoot();
+            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string appXaml = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "App.xaml"));
+
+            // Invisible 600x520 overlay DWM trace fixes
+            Assert.DoesNotContain("this.ExtendsContentIntoTitleBar = true;", codeBehind);
+            Assert.Contains("WM_NCCALCSIZE", codeBehind);
+            Assert.Contains("WM_ERASEBKGND", codeBehind);
+            Assert.Contains("DWMWA_TRANSITIONS_FORCEDISABLED", codeBehind);
+            Assert.Contains("DWMWA_CAPTION_COLOR", codeBehind);
+
+            // Post-layout NavSelectionIndicator sync + HoverOverlay hidden when Checked
+            Assert.Contains("NavStack.LayoutUpdated += OnNavStackLayoutUpdated;", codeBehind);
+            Assert.Contains("UnhookNavIndicatorLayoutUpdated();", codeBehind);
+            Assert.Contains("x:Name=\"HoverOverlay\"", appXaml);
+            Assert.Contains("Target=\"HoverOverlay.Visibility\" Value=\"Collapsed\"", appXaml);
+        }
     }
 }

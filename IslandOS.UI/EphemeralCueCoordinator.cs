@@ -52,7 +52,8 @@ namespace IslandOS.UI
         NotificationBanner = 7,
         VoiceListening = 8,
         Recording = 9,
-        ScreenshotCue = 10
+        ScreenshotCue = 10,
+        AutocorrectBar = 11
     }
 
     public readonly record struct CollapsedLayerDescriptor(
@@ -82,7 +83,8 @@ namespace IslandOS.UI
             EphemeralCueKind? activeCueKind,
             bool isCollapsedTopLineActive,
             bool isMediaActive,
-            bool hasAnyVisibleStatusBadges)
+            bool hasAnyVisibleStatusBadges,
+            bool isAutocorrectBarActive = false)
         {
             CollapsedLayerKind layer;
             if (isRecordingActive)
@@ -105,6 +107,10 @@ namespace IslandOS.UI
                     EphemeralCueKind.ScreenshotCue => CollapsedLayerKind.ScreenshotCue,
                     _ => CollapsedLayerKind.Default
                 };
+            }
+            else if (isAutocorrectBarActive)
+            {
+                layer = CollapsedLayerKind.AutocorrectBar;
             }
             else if (isCollapsedTopLineActive)
             {

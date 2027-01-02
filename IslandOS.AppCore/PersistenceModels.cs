@@ -27,6 +27,13 @@ namespace IslandOS.UI
         public bool FocusUiMode { get; set; } = false;
         public string VoiceTriggerMode { get; set; } = "HotkeyOnly";
         public bool VoiceNoiseCancellationEnabled { get; set; } = true;
+        public string SelectedMicDeviceId { get; set; } = string.Empty;
+        public bool AutocorrectEnabled { get; set; } = true;
+        public bool AutocorrectShowSuggestions { get; set; } = true;
+        public bool AutocorrectAutoCapitalize { get; set; } = true;
+        public bool AutocorrectDoubleSpacePeriod { get; set; } = true;
+        public bool AutocorrectSkipCodeApps { get; set; } = true;
+        public System.Collections.Generic.List<string> AutocorrectIgnoredWords { get; set; } = new System.Collections.Generic.List<string>();
         public PersistedHotkeySettings Hotkeys { get; set; }
         public System.Collections.Generic.List<string> MutedBackgroundTrayApps { get; set; } = new System.Collections.Generic.List<string>();
     }

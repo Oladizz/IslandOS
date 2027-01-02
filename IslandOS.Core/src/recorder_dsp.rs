@@ -134,35 +134,77 @@ pub fn convert_and_resample_to_48k_mono(
     scratch_mono.reserve(available_frames);
     let inv_ch = 1.0 / (channels as f32);
 
-    for f in 0..available_frames {
-        let frame_base = f * frame_stride;
-        let mut sum = 0.0f32;
-        for ch in 0..channels {
-            let off = frame_base + ch * bytes_per_sample;
-            let sample = match format {
-                MicSampleFormat::Float32 => {
-                    let s = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
-                    if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
-                }
-                MicSampleFormat::Int16 => {
-                    let s = i16::from_le_bytes([raw[off], raw[off + 1]]);
-                    (s as f32) / 32_768.0
-                }
-                MicSampleFormat::Int24 => {
-                    let b0 = raw[off] as i32;
-                    let b1 = (raw[off + 1] as i32) << 8;
-                    let b2 = (raw[off + 2] as i8 as i32) << 16;
-                    let s = b0 | b1 | b2;
-                    (s as f32) / 8_388_608.0
-                }
-                MicSampleFormat::Int32 => {
-                    let s = i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
-                    (s as f32) / 2_147_483_648.0
-                }
-            };
-            sum += sample;
+    #[inline]
+    fn decode_sample(raw: &[u8], off: usize, format: MicSampleFormat) -> f32 {
+        match format {
+            MicSampleFormat::Float32 => {
+                let s = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
+            }
+            MicSampleFormat::Int16 => {
+                let s = i16::from_le_bytes([raw[off], raw[off + 1]]);
+                (s as f32) / 32_768.0
+            }
+            MicSampleFormat::Int24 => {
+                let b0 = raw[off] as i32;
+                let b1 = (raw[off + 1] as i32) << 8;
+                let b2 = (raw[off + 2] as i8 as i32) << 16;
+                let s = b0 | b1 | b2;
+                (s as f32) / 8_388_608.0
+            }
+            MicSampleFormat::Int32 => {
+                let s = i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                (s as f32) / 2_147_483_648.0
+            }
         }
-        scratch_mono.push((sum * inv_ch).clamp(-1.0, 1.0));
+    }
+
+    if channels == 1 {
+        for f in 0..available_frames {
+            let off = f * frame_stride;
+            scratch_mono.push(decode_sample(raw, off, format).clamp(-1.0, 1.0));
+        }
+    } else {
+        let mut stack_energy = [0.0f64; 16];
+        let mut heap_energy: Vec<f64> = Vec::new();
+        let ch_energy: &mut [f64] = if channels <= stack_energy.len() {
+            &mut stack_energy[..channels]
+        } else {
+            heap_energy.resize(channels, 0.0);
+            &mut heap_energy[..]
+        };
+
+        let mut avg_energy = 0.0f64;
+        for f in 0..available_frames {
+            let frame_base = f * frame_stride;
+            let mut sum = 0.0f32;
+            for (ch, energy) in ch_energy.iter_mut().enumerate() {
+                let off = frame_base + ch * bytes_per_sample;
+                let sample = decode_sample(raw, off, format);
+                *energy += (sample.abs()) as f64;
+                sum += sample;
+            }
+            let avg = (sum * inv_ch).clamp(-1.0, 1.0);
+            avg_energy += (avg.abs()) as f64;
+            scratch_mono.push(avg);
+        }
+
+        let mut best_ch = 0usize;
+        let mut max_ch_energy = 0.0f64;
+        for (ch, &energy) in ch_energy.iter().enumerate() {
+            if energy > max_ch_energy {
+                max_ch_energy = energy;
+                best_ch = ch;
+            }
+        }
+
+        if available_frames >= 16 && max_ch_energy > 1e-4 && avg_energy < max_ch_energy * 0.35 {
+            scratch_mono.clear();
+            for f in 0..available_frames {
+                let off = f * frame_stride + best_ch * bytes_per_sample;
+                scratch_mono.push(decode_sample(raw, off, format).clamp(-1.0, 1.0));
+            }
+        }
     }
 
     if src_sample_rate == RECORDER_SAMPLE_RATE {
@@ -1028,6 +1070,50 @@ mod tests {
         );
         assert_eq!(out.len(), 480);
         assert!((out[10] - 0.3).abs() < 1e-5);
+    }
+
+    #[test]
+    fn convert_and_resample_recovers_phase_inverted_and_single_active_channel_arrays() {
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+
+        // 2-channel opposite-phase (+0.5, -0.5) would cancel to 0.0 under naive averaging.
+        let mut anti_phase = Vec::with_capacity(480 * 2 * 4);
+        for _ in 0..480 {
+            anti_phase.extend_from_slice(&0.5f32.to_le_bytes());
+            anti_phase.extend_from_slice(&(-0.5f32).to_le_bytes());
+        }
+        convert_and_resample_to_48k_mono(
+            &anti_phase,
+            480,
+            2,
+            48_000,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 480);
+        assert!((out[10].abs() - 0.5).abs() < 1e-4, "expected recovered ~0.5, got {}", out[10]);
+
+        // 4-channel interface with 1 active channel (0.6) and 3 silent channels (0.0).
+        let mut single_active = Vec::with_capacity(480 * 4 * 4);
+        for _ in 0..480 {
+            single_active.extend_from_slice(&0.0f32.to_le_bytes());
+            single_active.extend_from_slice(&0.0f32.to_le_bytes());
+            single_active.extend_from_slice(&0.6f32.to_le_bytes());
+            single_active.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        convert_and_resample_to_48k_mono(
+            &single_active,
+            480,
+            4,
+            48_000,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 480);
+        assert!((out[10] - 0.6).abs() < 1e-4, "expected recovered 0.6, got {}", out[10]);
     }
 
     fn rms(samples: &[f32]) -> f32 {

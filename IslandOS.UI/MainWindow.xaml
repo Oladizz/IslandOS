@@ -787,6 +787,99 @@
                         </Button>
                     </StackPanel>
 
+                    <!-- Android-style 3-Chip Autocorrect Suggestion Bar -->
+                    <Grid x:Name="CollapsedAutocorrectBar"
+                          Visibility="Collapsed"
+                          Opacity="0"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center">
+                        <Grid.RenderTransform>
+                            <TranslateTransform/>
+                        </Grid.RenderTransform>
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE765;" FontSize="12" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            <Button x:Name="AutocorrectChip0Btn"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Click="AutocorrectChip_Click"
+                                    Tag="0"
+                                    Background="#1AFFFFFF"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="0"
+                                    CornerRadius="6"
+                                    Height="26"
+                                    Padding="8,0"
+                                    VerticalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    ToolTipService.ToolTip="Keep word and add to dictionary"
+                                    AutomationProperties.Name="Keep typed word">
+                                <TextBlock x:Name="AutocorrectChip0Text"
+                                           Text=""
+                                           Foreground="#CBD5E1"
+                                           FontSize="12"
+                                           FontWeight="Normal"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxLines="1"
+                                           MaxWidth="96"
+                                           VerticalAlignment="Center"/>
+                            </Button>
+                            <Button x:Name="AutocorrectChip1Btn"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Click="AutocorrectChip_Click"
+                                    Tag="1"
+                                    Background="#2A38BDF8"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="0"
+                                    CornerRadius="6"
+                                    Height="26"
+                                    Padding="9,0"
+                                    VerticalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    ToolTipService.ToolTip="Apply suggestion"
+                                    AutomationProperties.Name="Primary autocorrect suggestion">
+                                <TextBlock x:Name="AutocorrectChip1Text"
+                                           Text=""
+                                           Foreground="#F8FAFC"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxLines="1"
+                                           MaxWidth="96"
+                                           VerticalAlignment="Center"/>
+                            </Button>
+                            <Button x:Name="AutocorrectChip2Btn"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                    local:IslandStyling.SkipDepthStyling="True"
+                                    Click="AutocorrectChip_Click"
+                                    Tag="2"
+                                    Visibility="Collapsed"
+                                    Background="#1AFFFFFF"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="0"
+                                    CornerRadius="6"
+                                    Height="26"
+                                    Padding="8,0"
+                                    VerticalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    ToolTipService.ToolTip="Apply alternate suggestion"
+                                    AutomationProperties.Name="Alternate autocorrect suggestion">
+                                <TextBlock x:Name="AutocorrectChip2Text"
+                                           Text=""
+                                           Foreground="#E2E8F0"
+                                           FontSize="12"
+                                           FontWeight="Normal"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxLines="1"
+                                           MaxWidth="96"
+                                           VerticalAlignment="Center"/>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
                     <!-- Minimal Top Edge Line (White on dark backgrounds, Black on light backgrounds) -->
                     <Border x:Name="CollapsedTopLine"
                             Width="112"
@@ -2507,6 +2600,16 @@
                                 </Grid>
                             </Border>
 
+                            <!-- Microphone Device Picker -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Mic" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="RecordMicDeviceCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="30" FontSize="11.5" BorderBrush="Transparent" BorderThickness="0" AutomationProperties.Name="Recorder microphone input device" SelectionChanged="MicDeviceCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed"/>
+                            </Grid>
+
                             <!-- Live 3-Stage Mic & NC Test Indicator (Recording -> Playing -> Done) -->
                             <Border x:Name="RecordMicTestBanner" Visibility="Collapsed" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,7">
                                 <Grid ColumnSpacing="8">
@@ -2593,6 +2696,16 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Microphone Device Picker -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Microphone" Foreground="#8E95A2" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="VoiceMicDeviceCombo" Grid.Column="1" HorizontalAlignment="Stretch" Height="32" FontSize="11.5" BorderBrush="Transparent" BorderThickness="0" AutomationProperties.Name="Microphone input device" SelectionChanged="MicDeviceCombo_SelectionChanged" DropDownOpened="WindowPopup_Opened" DropDownClosed="WindowPopup_Closed"/>
+                            </Grid>
+
                             <!-- Friendly 3-Option Voice Typing Selector -->
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -2640,6 +2753,35 @@
                                     </Grid>
                                     <StackPanel x:Name="VoiceLearnedItemsList" Spacing="4"/>
                                     <TextBlock Text="Macros: &quot;study mode&quot; · &quot;recording mode&quot;" Foreground="#64748B" FontSize="10.5"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Android-Style Desktop Autocorrect Card -->
+                            <Border x:Name="AutocorrectSettingsCard" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,8">
+                                <StackPanel Spacing="7">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock Text="Autocorrect" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="AutocorrectStatusText" Text="Active · Android-style typing" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                        </StackPanel>
+                                        <ToggleButton x:Name="AutocorrectEnabledBtn" Grid.Column="1" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectEnabled_Click" Height="26" Padding="9,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="11" FontWeight="SemiBold" Content="On" AutomationProperties.Name="Desktop autocorrect"/>
+                                    </Grid>
+                                    <Grid ColumnSpacing="4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ToggleButton x:Name="AutocorrectSuggestionsChipBtn" Grid.Column="0" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectOptionChip_Click" Tag="Suggestions" HorizontalAlignment="Stretch" Height="26" Padding="4,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="10.5" FontWeight="SemiBold" Content="Bar" ToolTipService.ToolTip="Show 3-chip suggestion bar in pill" AutomationProperties.Name="Autocorrect suggestion bar"/>
+                                        <ToggleButton x:Name="AutocorrectAutoCapChipBtn" Grid.Column="1" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectOptionChip_Click" Tag="AutoCap" HorizontalAlignment="Stretch" Height="26" Padding="4,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="10.5" FontWeight="SemiBold" Content="Auto-Cap" ToolTipService.ToolTip="Auto-capitalize I and sentence starts" AutomationProperties.Name="Autocorrect auto-capitalize"/>
+                                        <ToggleButton x:Name="AutocorrectDoubleSpaceChipBtn" Grid.Column="2" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectOptionChip_Click" Tag="DoubleSpace" HorizontalAlignment="Stretch" Height="26" Padding="4,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="10.5" FontWeight="SemiBold" Content="2x Space ." ToolTipService.ToolTip="Double-space inserts a period" AutomationProperties.Name="Double-space period"/>
+                                        <ToggleButton x:Name="AutocorrectSkipCodeChipBtn" Grid.Column="3" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectOptionChip_Click" Tag="SkipCode" HorizontalAlignment="Stretch" Height="26" Padding="4,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="10.5" FontWeight="SemiBold" Content="Skip Code" ToolTipService.ToolTip="Pause autocorrect in code editors and terminals" AutomationProperties.Name="Skip code editors and terminals"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
 

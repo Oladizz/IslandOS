@@ -585,6 +585,21 @@ namespace IslandOS.UI
         private DateTime _micTestDeadlineUtc = DateTime.MinValue;
         private double _micWavePhase = 0.0;
         private bool _isExternalTextFocused = false;
+        private string _selectedMicDeviceId = string.Empty;
+        private bool _isUpdatingMicDeviceCombos = false;
+        private List<AudioVolumeController.AudioCaptureDeviceInfo> _cachedMicDevices = new List<AudioVolumeController.AudioCaptureDeviceInfo>();
+        private WindowsSpellCheckProvider _spellCheckProvider;
+        private AndroidAutocorrectEngine _autocorrectEngine;
+        private AutocorrectKeyboardHook _autocorrectHook;
+        private DispatcherTimer _autocorrectSuggestionHideTimer;
+        private bool _autocorrectEnabled = true;
+        private bool _autocorrectShowSuggestions = true;
+        private bool _autocorrectAutoCapitalize = true;
+        private bool _autocorrectDoubleSpacePeriod = true;
+        private bool _autocorrectSkipCodeApps = true;
+        private List<string> _autocorrectIgnoredWords = new List<string>();
+        private bool _autocorrectBarVisible = false;
+        private int _autocorrectFixesCount = 0;
         private IntPtr _lastAutoTriggeredHwnd = IntPtr.Zero;
         private string _assistantTranscriptBuffer = "";
         private string _lastVoiceTranscript = "";
@@ -621,6 +636,8 @@ namespace IslandOS.UI
         private bool _expandedHeightSyncQueued;
         private bool _navIndicatorResyncQueued;
         private bool _navIndicatorPendingAnimate;
+        private bool _navIndicatorLayoutHooked;
+        private bool _navIndicatorFallbackQueued;
         private bool _hasPositionedNavIndicator;
         private double _lastNavIndicatorWidth = 30.0;
         private bool _effectiveFoldOverflowTabs = false;
@@ -1041,11 +1058,15 @@ namespace IslandOS.UI
         private const int WS_BORDER = 0x00800000;
         private const int WS_DLGFRAME = 0x00400000;
         private const int WS_SYSMENU = 0x00080000;
+        private const uint WM_ERASEBKGND = 0x0014;
         private const uint WM_MOUSEACTIVATE = 0x0021;
+        private const uint WM_NCCALCSIZE = 0x0083;
         private const int MA_NOACTIVATE = 3;
 
+        private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWA_BORDER_COLOR = 34;
+        private const int DWMWA_CAPTION_COLOR = 35;
         private const int DWMWCP_DONOTROUND = 1;
         private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
 
@@ -1152,7 +1173,7 @@ namespace IslandOS.UI
                 _collapsedLayers = new FrameworkElement[]
                 {
                     CollapsedDefaultState, CollapsedBattery, CollapsedClipboardChip, CollapsedScreenshotCue, CollapsedMedia, CollapsedOsdHud, CollapsedDeviceAlert,
-                    CollapsedRecording, CollapsedVoiceListening, CollapsedTopLine
+                    CollapsedRecording, CollapsedVoiceListening, CollapsedAutocorrectBar, CollapsedTopLine
                 };
 
                 for (int i = 0; i < _collapsedLayers.Length; i++)
@@ -1208,6 +1229,7 @@ namespace IslandOS.UI
                     InitializeHardwareBaselinesAsync(),
                     SetupWifiMonitorAsync());
                 InitializeSystemNotificationListener();
+                EnsureAutocorrectInitialized();
 
                 // Wave 3: compact managed heap if still collapsed and idle without paging out hot UI code
                 await Task.Delay(8000);
@@ -1653,7 +1675,8 @@ namespace IslandOS.UI
                 activeCueKind: _cueCoordinator?.ActiveCueKind,
                 isCollapsedTopLineActive: IsCollapsedTopLineActive() && CollapsedTopLine != null,
                 isMediaActive: _isMediaActive,
-                hasAnyVisibleStatusBadges: badges.HasAnyVisible);
+                hasAnyVisibleStatusBadges: badges.HasAnyVisible,
+                isAutocorrectBarActive: _autocorrectBarVisible && !_isExpanded && !_isHidden && CollapsedAutocorrectBar != null);
         }
 
         private FrameworkElement GetCollapsedLayerElement(CollapsedLayerKind layerKind)
@@ -1667,6 +1690,7 @@ namespace IslandOS.UI
                 CollapsedLayerKind.BatteryAlert => CollapsedBattery,
                 CollapsedLayerKind.ClipboardChip => CollapsedClipboardChip,
                 CollapsedLayerKind.ScreenshotCue => CollapsedScreenshotCue,
+                CollapsedLayerKind.AutocorrectBar => CollapsedAutocorrectBar,
                 CollapsedLayerKind.TopLine => CollapsedTopLine,
                 CollapsedLayerKind.Media => CollapsedMedia,
                 _ => CollapsedDefaultState
@@ -2895,13 +2919,18 @@ namespace IslandOS.UI
             {
                 bool styleChanged = EnsureCleanWindowStyle();
 
-                // Disable Windows 11 DWM 8px corner rounding so GPU CompositionGeometricClip owns all corner rendering
+                // Disable Windows 11 DWM transitions & 8px corner rounding so GPU CompositionGeometricClip owns all rendering
+                int disableTransitions = 1;
+                DwmSetWindowAttribute(_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
+
                 int cornerPref = DWMWCP_DONOTROUND;
                 DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
 
-                // Suppress Windows 11 DWM outer border color completely
+                // Suppress Windows 11 DWM outer border & caption colors completely
                 uint borderColor = DWMWA_COLOR_NONE;
                 DwmSetWindowAttribute(_hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(uint));
+                uint captionColor = DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(_hwnd, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(uint));
 
                 // Extend DWM glass frame across the entire canvas so DirectComposition per-pixel alpha composes cleanly
                 var margins = new MARGINS
@@ -2940,6 +2969,7 @@ namespace IslandOS.UI
                 if (exStyleChanged)
                 {
                     SetWindowLong(_hwnd, GWL_EXSTYLE, newExStyle);
+                    StripDwmOuterFrame();
                 }
 
                 EnsureAlwaysOnTop(frameChanged: exStyleChanged);
@@ -3012,6 +3042,7 @@ namespace IslandOS.UI
             {
                 if (_hardwareMonitorsDisposed || _isHidden || _hwnd == IntPtr.Zero || hwnd == _hwnd) return;
                 if (eventType != EVENT_SYSTEM_FOREGROUND) return;
+                _autocorrectEngine?.ClearBuffer();
                 DispatcherQueue?.TryEnqueue(EnsureAlwaysOnTop);
             }
             catch (Exception ex)
@@ -3055,7 +3086,6 @@ namespace IslandOS.UI
                 }
 
                 this.SystemBackdrop = new TransparentDirectCompositionBackdrop();
-                this.ExtendsContentIntoTitleBar = true;
                 EnsureShellVisualClip();
 
                 // Dynamically hide from Alt+Tab when collapsed unless AlwaysShowInAltTab is enabled
@@ -3250,7 +3280,15 @@ namespace IslandOS.UI
         {
             try
             {
-                if (uMsg == WM_MOUSEACTIVATE)
+                if (uMsg == WM_NCCALCSIZE && wParam != IntPtr.Zero)
+                {
+                    return IntPtr.Zero;
+                }
+                else if (uMsg == WM_ERASEBKGND)
+                {
+                    return (IntPtr)1;
+                }
+                else if (uMsg == WM_MOUSEACTIVATE)
                 {
                     if (!_focusCoordinator.ShouldAllowMouseActivation())
                     {
@@ -4145,6 +4183,10 @@ namespace IslandOS.UI
                         break;
                     case CollapsedLayerKind.ScreenshotCue:
                         _targetWidth = 152;
+                        _targetHeight = 42;
+                        break;
+                    case CollapsedLayerKind.AutocorrectBar:
+                        _targetWidth = AutocorrectChip2Btn != null && AutocorrectChip2Btn.Visibility == Visibility.Visible ? 330 : 256;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.TopLine:
@@ -7884,29 +7926,75 @@ namespace IslandOS.UI
             }
         }
 
+        private void UnhookNavIndicatorLayoutUpdated()
+        {
+            if (_navIndicatorLayoutHooked && NavStack != null)
+            {
+                NavStack.LayoutUpdated -= OnNavStackLayoutUpdated;
+            }
+            _navIndicatorLayoutHooked = false;
+        }
+
+        private void OnNavStackLayoutUpdated(object sender, object e)
+        {
+            UnhookNavIndicatorLayoutUpdated();
+            if (!_navIndicatorResyncQueued)
+            {
+                return;
+            }
+            _navIndicatorResyncQueued = false;
+            _navIndicatorFallbackQueued = false;
+            if (_isExpanded &&
+                ExpandedContent?.Visibility == Visibility.Visible &&
+                !_hardwareMonitorsDisposed &&
+                !_isExiting)
+            {
+                bool animate = _navIndicatorPendingAnimate;
+                _navIndicatorPendingAnimate = false;
+                UpdateNavSelectionIndicator(_activeTab, _effectiveFoldOverflowTabs, animate: animate, allowDeferredResync: false);
+            }
+        }
+
         private void ScheduleNavIndicatorResync()
         {
-            if (_navIndicatorResyncQueued || _hardwareMonitorsDisposed || _isExiting || DispatcherQueue == null)
+            if (_navIndicatorResyncQueued || _hardwareMonitorsDisposed || _isExiting)
             {
                 return;
             }
 
             _navIndicatorResyncQueued = true;
-            DispatcherQueue.TryEnqueue(
-                Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal,
-                () =>
-                {
-                    _navIndicatorResyncQueued = false;
-                    if (_isExpanded &&
-                        ExpandedContent?.Visibility == Visibility.Visible &&
-                        !_hardwareMonitorsDisposed &&
-                        !_isExiting)
+
+            if (!_navIndicatorLayoutHooked && NavStack != null)
+            {
+                NavStack.LayoutUpdated += OnNavStackLayoutUpdated;
+                _navIndicatorLayoutHooked = true;
+            }
+
+            if (!_navIndicatorFallbackQueued && DispatcherQueue != null)
+            {
+                _navIndicatorFallbackQueued = true;
+                DispatcherQueue.TryEnqueue(
+                    Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                    () =>
                     {
-                        bool animate = _navIndicatorPendingAnimate;
-                        _navIndicatorPendingAnimate = false;
-                        UpdateNavSelectionIndicator(_activeTab, _effectiveFoldOverflowTabs, animate: animate, allowDeferredResync: false);
-                    }
-                });
+                        _navIndicatorFallbackQueued = false;
+                        UnhookNavIndicatorLayoutUpdated();
+                        if (!_navIndicatorResyncQueued)
+                        {
+                            return;
+                        }
+                        _navIndicatorResyncQueued = false;
+                        if (_isExpanded &&
+                            ExpandedContent?.Visibility == Visibility.Visible &&
+                            !_hardwareMonitorsDisposed &&
+                            !_isExiting)
+                        {
+                            bool animate = _navIndicatorPendingAnimate;
+                            _navIndicatorPendingAnimate = false;
+                            UpdateNavSelectionIndicator(_activeTab, _effectiveFoldOverflowTabs, animate: animate, allowDeferredResync: false);
+                        }
+                    });
+            }
         }
 
         private void UpdateNavSelectionIndicator(string activeTab, bool foldOverflowTabs, bool animate, bool allowDeferredResync = true)
@@ -7954,11 +8042,11 @@ namespace IslandOS.UI
                 NavSelectionIndicator.BorderThickness = new Thickness(0);
                 NavSelectionIndicator.Opacity = 1.0;
 
-                // When called synchronously during a tab switch, defer animated placement until
-                // post-layout so we never snap onto stale pre-expansion tab widths.
-                if (allowDeferredResync && effectiveAnimate)
+                // Always defer placement & sizing until post-layout so NavSelectionIndicator never reads
+                // stale pre-expansion tab offsets or widths that stretch across neighboring tabs.
+                if (allowDeferredResync)
                 {
-                    _navIndicatorPendingAnimate = true;
+                    _navIndicatorPendingAnimate |= effectiveAnimate;
                     ScheduleNavIndicatorResync();
                     return;
                 }
@@ -8031,26 +8119,21 @@ namespace IslandOS.UI
 
                     SpringScalarNaturalMotionAnimation slideSpring = compositor.CreateSpringScalarAnimation();
                     slideSpring.FinalValue = (float)targetX;
-                    slideSpring.DampingRatio = 0.82f;
-                    slideSpring.Period = TimeSpan.FromMilliseconds(170);
+                    slideSpring.DampingRatio = 0.92f;
+                    slideSpring.Period = TimeSpan.FromMilliseconds(165);
                     visual.StartAnimation("Translation.X", slideSpring);
 
                     SpringScalarNaturalMotionAnimation widthSpring = compositor.CreateSpringScalarAnimation();
                     widthSpring.InitialValue = startScaleX;
                     widthSpring.FinalValue = 1.0f;
-                    widthSpring.DampingRatio = 0.80f;
-                    widthSpring.Period = TimeSpan.FromMilliseconds(175);
+                    widthSpring.DampingRatio = 0.92f;
+                    widthSpring.Period = TimeSpan.FromMilliseconds(165);
                     visual.StartAnimation("Scale.X", widthSpring);
 
                     ScalarKeyFrameAnimation fadeIn = compositor.CreateScalarKeyFrameAnimation();
                     fadeIn.InsertKeyFrame(1.0f, 1.0f);
                     fadeIn.Duration = TimeSpan.FromMilliseconds(IslandLayoutMath.TabCrossfadeDurationMs);
                     visual.StartAnimation("Opacity", fadeIn);
-                }
-
-                if (allowDeferredResync)
-                {
-                    ScheduleNavIndicatorResync();
                 }
             }
             catch (Exception ex)
@@ -8210,6 +8293,15 @@ namespace IslandOS.UI
                 SyncHardwareSlidersFromSystem();
                 RefreshAudioDeviceAndMicUI();
                 UpdateBluetoothStatusUI(_cachedBluetoothDevices);
+            }
+            else if ((tag == "Voice" || tag == "Record") && _isExpanded)
+            {
+                _ = RefreshMicDevicePickersAsync();
+                if (tag == "Voice")
+                {
+                    EnsureAutocorrectInitialized();
+                    SyncAutocorrectUi();
+                }
             }
             else if (tag == "Clipboard" && _isExpanded)
             {
@@ -8991,6 +9083,15 @@ namespace IslandOS.UI
                             _voiceTriggerMode = parsedVoiceMode;
                         }
                         _voiceNoiseCancellationEnabled = doc.VoiceNoiseCancellationEnabled;
+                        _selectedMicDeviceId = doc.SelectedMicDeviceId ?? string.Empty;
+                        _autocorrectEnabled = doc.AutocorrectEnabled;
+                        _autocorrectShowSuggestions = doc.AutocorrectShowSuggestions;
+                        _autocorrectAutoCapitalize = doc.AutocorrectAutoCapitalize;
+                        _autocorrectDoubleSpacePeriod = doc.AutocorrectDoubleSpacePeriod;
+                        _autocorrectSkipCodeApps = doc.AutocorrectSkipCodeApps;
+                        _autocorrectIgnoredWords = doc.AutocorrectIgnoredWords != null
+                            ? doc.AutocorrectIgnoredWords.Where(static w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList()
+                            : new List<string>();
                         if (!string.IsNullOrWhiteSpace(doc.PreferredMusicApp))
                         {
                             _preferredMusicApp = doc.PreferredMusicApp;
@@ -9006,6 +9107,7 @@ namespace IslandOS.UI
                         }
                     }
 
+                    NativeInterop.SetPreferredMicDevice(_selectedMicDeviceId);
                     if (ExpandOnClickToggle != null) ExpandOnClickToggle.IsOn = _expandOnClick;
                     if (SwitchTabsOnHoverToggle != null) SwitchTabsOnHoverToggle.IsOn = _switchTabsOnHover;
                     if (AlwaysShowInAltTabToggle != null) AlwaysShowInAltTabToggle.IsOn = _alwaysShowInAltTab;
@@ -9022,6 +9124,8 @@ namespace IslandOS.UI
                     if (VoiceTriggerModeCombo != null) VoiceTriggerModeCombo.SelectedIndex = (int)_voiceTriggerMode;
                     if (_tinyAsrService != null) _tinyAsrService.NoiseCancellationEnabled = _voiceNoiseCancellationEnabled;
                     SyncVoiceNoiseCancelUi();
+                    SyncAutocorrectSettingsToEngine();
+                    SyncAutocorrectUi();
                     if (WatchDownloadsToggle != null) WatchDownloadsToggle.IsOn = _watchDownloadsFolder;
                     if (_downloadsWatcherService != null)
                     {
@@ -9118,6 +9222,15 @@ namespace IslandOS.UI
                     FocusUiMode = _focusUiMode,
                     VoiceTriggerMode = _voiceTriggerMode.ToString(),
                     VoiceNoiseCancellationEnabled = _voiceNoiseCancellationEnabled,
+                    SelectedMicDeviceId = _selectedMicDeviceId ?? string.Empty,
+                    AutocorrectEnabled = _autocorrectEnabled,
+                    AutocorrectShowSuggestions = _autocorrectShowSuggestions,
+                    AutocorrectAutoCapitalize = _autocorrectAutoCapitalize,
+                    AutocorrectDoubleSpacePeriod = _autocorrectDoubleSpacePeriod,
+                    AutocorrectSkipCodeApps = _autocorrectSkipCodeApps,
+                    AutocorrectIgnoredWords = (_autocorrectEngine != null
+                        ? _autocorrectEngine.GetPersonalIgnoredWords().ToList()
+                        : _autocorrectIgnoredWords) ?? new List<string>(),
                     PreferredMusicApp = _preferredMusicApp,
                     Hotkeys = _hotkeyManager.GetSettingsSnapshot(),
                     MutedBackgroundTrayApps = _mutedBackgroundTrayApps.OrderBy(static x => x, StringComparer.OrdinalIgnoreCase).ToList()
@@ -10975,6 +11088,26 @@ namespace IslandOS.UI
             try { _voicePollTimer?.Stop(); } catch { }
             try { _topLineContrastTimer?.Stop(); } catch { }
             try { _displayChangeDebounceTimer?.Stop(); } catch { }
+            try { _autocorrectSuggestionHideTimer?.Stop(); } catch { }
+            UnhookNavIndicatorLayoutUpdated();
+            try
+            {
+                if (_autocorrectHook != null)
+                {
+                    _autocorrectHook.Dispose();
+                    _autocorrectHook = null;
+                }
+                if (_autocorrectEngine != null)
+                {
+                    _autocorrectEngine.SuggestionsChanged -= OnAutocorrectSuggestionsChanged;
+                }
+                if (_spellCheckProvider != null)
+                {
+                    _spellCheckProvider.Dispose();
+                    _spellCheckProvider = null;
+                }
+            }
+            catch { }
             StopDisplayAreaWatcher();
             UnregisterExpandedForegroundHook();
             UnregisterTopMostForegroundHook();
@@ -16887,13 +17020,25 @@ namespace IslandOS.UI
                 // Stage 3: Finished — report exact peak or warn if mic captured 0% silence
                 if (peak < 0.01f)
                 {
-                    string warn = "No mic sound detected (0%) — check Mic Mute or Windows Mic Privacy.";
+                    string diag = NativeInterop.GetLastMicDiagnostic();
+                    bool activeMicMuted = _cachedMicDevices.Any(d =>
+                        (!string.IsNullOrEmpty(_selectedMicDeviceId)
+                            ? string.Equals(d.Id, _selectedMicDeviceId, StringComparison.OrdinalIgnoreCase)
+                            : d.IsDefault) && d.IsMuted);
+                    string muteHint = activeMicMuted
+                        ? " Selected microphone is muted in Windows."
+                        : " Try switching Microphone above or check Windows Mic Privacy.";
+                    string warn = string.IsNullOrWhiteSpace(diag)
+                        ? $"No mic sound detected (0%).{muteHint}"
+                        : $"No mic sound (0%).{muteHint} [{diag}]";
                     if (RecordMicTestDot != null)
                     {
                         RecordMicTestDot.Glyph = SemanticCuePolicy.WarningGlyph;
                         RecordMicTestDot.Foreground = GetCachedBrush(255, 245, 158, 11);
                     }
-                    if (RecordMicTestStageText != null) RecordMicTestStageText.Text = "No mic audio detected (0%)";
+                    if (RecordMicTestStageText != null) RecordMicTestStageText.Text = string.IsNullOrWhiteSpace(diag)
+                        ? "No mic audio detected (0%)"
+                        : $"0% audio · {diag}";
                     if (RecordOpenMicSettingsBtn != null) RecordOpenMicSettingsBtn.Visibility = Visibility.Visible;
                     if (RecordStatusText != null) RecordStatusText.Text = warn;
                     ScheduleMicTestBannerDismiss(4500);
@@ -19862,7 +20007,7 @@ namespace IslandOS.UI
                 RootBorder.BorderThickness = new Thickness(0);
                 if (_shellDropShadow != null)
                 {
-                    _shellDropShadow.Opacity = 1f;
+                    _shellDropShadow.Opacity = _isHidden ? 0f : 1f;
                 }
             }
         }
@@ -20509,6 +20654,341 @@ namespace IslandOS.UI
                 _tinyAsrService.NoiseCancellationEnabled = _voiceNoiseCancellationEnabled;
             }
             SyncVoiceNoiseCancelUi();
+            SaveSettings();
+        }
+
+        private async Task RefreshMicDevicePickersAsync()
+        {
+            if (_hardwareMonitorsDisposed || _isExiting) return;
+            List<AudioVolumeController.AudioCaptureDeviceInfo> devices;
+            try
+            {
+                devices = await Task.Run(AudioVolumeController.GetActiveCaptureDevices);
+            }
+            catch
+            {
+                return;
+            }
+
+            if (_hardwareMonitorsDisposed || _isExiting) return;
+            _cachedMicDevices = devices ?? new List<AudioVolumeController.AudioCaptureDeviceInfo>();
+            PopulateMicDeviceCombo(VoiceMicDeviceCombo, _cachedMicDevices);
+            PopulateMicDeviceCombo(RecordMicDeviceCombo, _cachedMicDevices);
+        }
+
+        private void PopulateMicDeviceCombo(ComboBox combo, List<AudioVolumeController.AudioCaptureDeviceInfo> devices)
+        {
+            if (combo == null) return;
+            _isUpdatingMicDeviceCombos = true;
+            try
+            {
+                combo.Items.Clear();
+                var defaultItem = new ComboBoxItem
+                {
+                    Content = "System Default",
+                    Tag = string.Empty
+                };
+                combo.Items.Add(defaultItem);
+
+                int selectedIdx = 0;
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    var dev = devices[i];
+                    string label = dev.FriendlyName;
+                    if (dev.IsDefault) label += " (Default)";
+                    if (dev.IsMuted) label += " (Muted)";
+                    combo.Items.Add(new ComboBoxItem
+                    {
+                        Content = label,
+                        Tag = dev.Id
+                    });
+
+                    if (!string.IsNullOrEmpty(_selectedMicDeviceId) &&
+                        string.Equals(dev.Id, _selectedMicDeviceId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedIdx = i + 1;
+                    }
+                }
+                combo.SelectedIndex = selectedIdx;
+            }
+            finally
+            {
+                _isUpdatingMicDeviceCombos = false;
+            }
+        }
+
+        private void MicDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isUpdatingMicDeviceCombos || _isLoadingSettings || !_isUiInitialized) return;
+            if (sender is not ComboBox combo || combo.SelectedItem is not ComboBoxItem item) return;
+            string nextId = item.Tag as string ?? string.Empty;
+            if (string.Equals(nextId, _selectedMicDeviceId, StringComparison.OrdinalIgnoreCase)) return;
+
+            _selectedMicDeviceId = nextId;
+            NativeInterop.SetPreferredMicDevice(_selectedMicDeviceId);
+
+            // Sync sibling ComboBox selection cleanly without re-entering.
+            ComboBox sibling = ReferenceEquals(combo, VoiceMicDeviceCombo) ? RecordMicDeviceCombo : VoiceMicDeviceCombo;
+            if (sibling != null)
+            {
+                _isUpdatingMicDeviceCombos = true;
+                try
+                {
+                    for (int i = 0; i < sibling.Items.Count; i++)
+                    {
+                        if (sibling.Items[i] is ComboBoxItem sItem &&
+                            string.Equals(sItem.Tag as string ?? string.Empty, _selectedMicDeviceId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            sibling.SelectedIndex = i;
+                            break;
+                        }
+                    }
+                }
+                finally
+                {
+                    _isUpdatingMicDeviceCombos = false;
+                }
+            }
+
+            SaveSettings();
+        }
+
+        private void EnsureAutocorrectInitialized()
+        {
+            if (_hardwareMonitorsDisposed || _isExiting) return;
+            if (_autocorrectEngine != null)
+            {
+                SyncAutocorrectSettingsToEngine();
+                return;
+            }
+
+            try
+            {
+                _spellCheckProvider = new WindowsSpellCheckProvider();
+                _spellCheckProvider.Initialize();
+
+                _autocorrectEngine = new AndroidAutocorrectEngine(_spellCheckProvider);
+                _autocorrectEngine.LoadPersonalIgnoredWords(_autocorrectIgnoredWords);
+                _autocorrectEngine.SuggestionsChanged += OnAutocorrectSuggestionsChanged;
+
+                _autocorrectSuggestionHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                _autocorrectSuggestionHideTimer.Tick += (_, _) =>
+                {
+                    _autocorrectSuggestionHideTimer?.Stop();
+                    if (_autocorrectBarVisible)
+                    {
+                        _autocorrectBarVisible = false;
+                        UpdateCollapsedState();
+                    }
+                };
+
+                _autocorrectHook = new AutocorrectKeyboardHook(
+                    _autocorrectEngine,
+                    _hwnd,
+                    dispatchPost: action =>
+                    {
+                        if (_hardwareMonitorsDisposed || _isExiting) return;
+                        DispatcherQueue?.TryEnqueue(() => action());
+                    },
+                    applyReplacementOverride: rep =>
+                    {
+                        if (rep == null) return;
+                        AutocorrectKeyboardHook.ApplyReplacement(rep);
+                        if (!rep.IsUndo && !rep.IsDoubleSpacePeriod)
+                        {
+                            _autocorrectFixesCount++;
+                        }
+                    });
+
+                SyncAutocorrectSettingsToEngine();
+                SyncAutocorrectUi();
+            }
+            catch (Exception ex)
+            {
+                UiExceptionGuard.LogException("MainWindow.EnsureAutocorrectInitialized failed", ex);
+            }
+        }
+
+        private void SyncAutocorrectSettingsToEngine()
+        {
+            _autocorrectEngine?.ApplySettings(new AutocorrectSettingsSnapshot(
+                Enabled: _autocorrectEnabled,
+                ShowSuggestions: _autocorrectShowSuggestions,
+                AutoCapitalize: _autocorrectAutoCapitalize,
+                DoubleSpacePeriod: _autocorrectDoubleSpacePeriod,
+                SkipCodeApps: _autocorrectSkipCodeApps));
+
+            if (_autocorrectHook != null)
+            {
+                if (_autocorrectEnabled && !_hardwareMonitorsDisposed && !_isExiting)
+                {
+                    _autocorrectHook.Start();
+                }
+                else
+                {
+                    _autocorrectHook.Stop();
+                }
+            }
+
+            if (!_autocorrectEnabled || !_autocorrectShowSuggestions)
+            {
+                _autocorrectBarVisible = false;
+                _autocorrectSuggestionHideTimer?.Stop();
+            }
+        }
+
+        private void SyncAutocorrectUi()
+        {
+            var onBg = GetCachedBrush(0x26, 0x38, 0xBD, 0xF8);
+            var offBg = GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
+            var onFg = GetCachedBrush(0xFF, 0xE0, 0xF2, 0xFE);
+            var offFg = GetCachedBrush(0xFF, 0x8E, 0x95, 0xA2);
+            var transparent = GetCachedBrush(0, 0, 0, 0);
+
+            void ApplyChip(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton btn, bool active)
+            {
+                if (btn == null) return;
+                btn.IsChecked = active;
+                btn.Background = active ? onBg : offBg;
+                btn.Foreground = active ? onFg : offFg;
+                btn.BorderBrush = transparent;
+                btn.BorderThickness = new Thickness(0);
+            }
+
+            if (AutocorrectEnabledBtn != null)
+            {
+                ApplyChip(AutocorrectEnabledBtn, _autocorrectEnabled);
+                AutocorrectEnabledBtn.Content = _autocorrectEnabled ? "On" : "Off";
+            }
+
+            ApplyChip(AutocorrectSuggestionsChipBtn, _autocorrectShowSuggestions);
+            ApplyChip(AutocorrectAutoCapChipBtn, _autocorrectAutoCapitalize);
+            ApplyChip(AutocorrectDoubleSpaceChipBtn, _autocorrectDoubleSpacePeriod);
+            ApplyChip(AutocorrectSkipCodeChipBtn, _autocorrectSkipCodeApps);
+
+            if (AutocorrectStatusText != null)
+            {
+                if (!_autocorrectEnabled)
+                {
+                    AutocorrectStatusText.Text = "Off · live typing assistant paused";
+                }
+                else
+                {
+                    string provider = _spellCheckProvider?.IsAvailable == true
+                        ? _spellCheckProvider.ProviderName
+                        : "Built-in Dictionary";
+                    AutocorrectStatusText.Text = _autocorrectFixesCount > 0
+                        ? $"On · {provider} · {_autocorrectFixesCount} fixed"
+                        : $"On · {provider}";
+                }
+            }
+        }
+
+        private void OnAutocorrectSuggestionsChanged(AutocorrectSuggestionSnapshot snapshot)
+        {
+            if (_hardwareMonitorsDisposed || _isExiting) return;
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed || _isExiting) return;
+                bool show = snapshot != null &&
+                            snapshot.Visible &&
+                            _autocorrectEnabled &&
+                            _autocorrectShowSuggestions &&
+                            snapshot.Suggestions != null &&
+                            snapshot.Suggestions.Count >= 2;
+
+                if (!show)
+                {
+                    _autocorrectSuggestionHideTimer?.Stop();
+                    if (_autocorrectBarVisible)
+                    {
+                        _autocorrectBarVisible = false;
+                        UpdateCollapsedState();
+                    }
+                    return;
+                }
+
+                if (AutocorrectChip0Text != null) AutocorrectChip0Text.Text = $"\"{snapshot.Suggestions[0]}\"";
+                if (AutocorrectChip1Text != null) AutocorrectChip1Text.Text = snapshot.Suggestions[1];
+                if (AutocorrectChip2Btn != null && AutocorrectChip2Text != null)
+                {
+                    bool hasThird = snapshot.Suggestions.Count >= 3 && !string.IsNullOrWhiteSpace(snapshot.Suggestions[2]);
+                    AutocorrectChip2Text.Text = hasThird ? snapshot.Suggestions[2] : string.Empty;
+                    AutocorrectChip2Btn.Visibility = hasThird ? Visibility.Visible : Visibility.Collapsed;
+                }
+
+                _autocorrectBarVisible = true;
+                _autocorrectSuggestionHideTimer?.Stop();
+                _autocorrectSuggestionHideTimer?.Start();
+                UpdateCollapsedState();
+            });
+        }
+
+        private void AutocorrectChip_Click(object sender, RoutedEventArgs e)
+        {
+            if (_autocorrectEngine == null) return;
+            if (sender is not Button btn || btn.Tag is not string tagStr || !int.TryParse(tagStr, out int chipIndex))
+            {
+                return;
+            }
+
+            _autocorrectSuggestionHideTimer?.Stop();
+            var replacement = _autocorrectEngine.ApplySuggestionChip(chipIndex);
+            _autocorrectBarVisible = false;
+            UpdateCollapsedState();
+
+            if (chipIndex == 0)
+            {
+                SaveSettings();
+                return;
+            }
+
+            if (replacement != null)
+            {
+                AutocorrectKeyboardHook.ApplyReplacement(replacement);
+                _autocorrectFixesCount++;
+                SyncAutocorrectUi();
+            }
+        }
+
+        private void AutocorrectEnabled_Click(object sender, RoutedEventArgs e)
+        {
+            _autocorrectEnabled = !_autocorrectEnabled;
+            EnsureAutocorrectInitialized();
+            SyncAutocorrectSettingsToEngine();
+            SyncAutocorrectUi();
+            UpdateCollapsedState();
+            SaveSettings();
+        }
+
+        private void AutocorrectOptionChip_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Microsoft.UI.Xaml.Controls.Primitives.ToggleButton btn || btn.Tag is not string tag)
+            {
+                return;
+            }
+
+            switch (tag)
+            {
+                case "Suggestions":
+                    _autocorrectShowSuggestions = !_autocorrectShowSuggestions;
+                    break;
+                case "AutoCap":
+                    _autocorrectAutoCapitalize = !_autocorrectAutoCapitalize;
+                    break;
+                case "DoubleSpace":
+                    _autocorrectDoubleSpacePeriod = !_autocorrectDoubleSpacePeriod;
+                    break;
+                case "SkipCode":
+                    _autocorrectSkipCodeApps = !_autocorrectSkipCodeApps;
+                    break;
+                default:
+                    return;
+            }
+
+            SyncAutocorrectSettingsToEngine();
+            SyncAutocorrectUi();
+            UpdateCollapsedState();
             SaveSettings();
         }
 

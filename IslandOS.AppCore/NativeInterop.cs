@@ -161,5 +161,43 @@ namespace IslandOS.UI
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
         public static extern float islandos_recorder_get_last_test_peak();
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
+        public static extern int islandos_recorder_set_mic_device(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string deviceIdUtf8);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory)]
+        private static extern UIntPtr islandos_recorder_get_last_mic_diagnostic(byte[] buf, UIntPtr maxLen);
+
+        public static bool SetPreferredMicDevice(string deviceId)
+        {
+            try
+            {
+                return islandos_recorder_set_mic_device(deviceId ?? string.Empty) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string GetLastMicDiagnostic()
+        {
+            try
+            {
+                byte[] buf = new byte[512];
+                UIntPtr len = islandos_recorder_get_last_mic_diagnostic(buf, (UIntPtr)buf.Length);
+                int count = (int)len;
+                if (count <= 0) return "";
+                if (count > buf.Length) count = buf.Length;
+                return System.Text.Encoding.UTF8.GetString(buf, 0, count);
+            }
+            catch
+            {
+                return "";
+            }
+        }
     }
 }

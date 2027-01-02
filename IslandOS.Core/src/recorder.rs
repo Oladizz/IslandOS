@@ -35,10 +35,10 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+    IMMDeviceCollection, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVE_FORMAT_PCM,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVE_FORMAT_PCM,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
@@ -72,7 +72,10 @@ use crate::ffi::{
     catch_unwind_ffi, copy_c_utf8_to_buf, copy_to_raw_buf_checked, lock_or_recover,
     slice_from_raw_parts_checked,
 };
-pub(crate) use crate::recorder_core::{reset_live_mic_level, update_live_mic_level};
+pub(crate) use crate::recorder_core::{
+    get_last_mic_diagnostic, get_preferred_mic_device_id, reset_live_mic_level,
+    set_last_mic_diagnostic, set_preferred_mic_device_id, update_live_mic_level,
+};
 use crate::recorder_core::{
     get_live_mic_level, get_mic_test_peak, set_mic_test_peak, AudioFrameScheduler,
     AudioWorkersGuard, RecorderManager, RecorderShared, WinEvent, MAX_AUDIO_QUEUE_SAMPLES,
@@ -677,10 +680,10 @@ unsafe fn wait_for_audio_or_stop(shared: &RecorderShared, audio_event: HANDLE) -
     }
     if let Some(stop_handle) = shared.stop_event_handle() {
         let handles = [stop_handle, audio_event];
-        let wait_res = WaitForMultipleObjects(&handles, false, 20);
+        let wait_res = WaitForMultipleObjects(&handles, false, 10);
         wait_res == WAIT_OBJECT_0 || shared.stop_requested.load(Ordering::Acquire)
     } else {
-        let _ = WaitForSingleObject(audio_event, 20);
+        let _ = WaitForSingleObject(audio_event, 10);
         shared.stop_requested.load(Ordering::Acquire)
     }
 }
@@ -866,6 +869,14 @@ fn run_system_audio_loop(shared: &RecorderShared) -> WinResult<()> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MicOpenMode {
+    AutoPcmPoll,
+    NativePoll,
+    AutoPcmEvent,
+    NativeEvent,
+}
+
 pub(crate) struct OpenedMicCapture {
     // Drop order matters: capture_client & audio_client must drop before sample_ready_event closes.
     pub(crate) capture_client: IAudioCaptureClient,
@@ -875,6 +886,9 @@ pub(crate) struct OpenedMicCapture {
     pub(crate) sample_rate: u32,
     pub(crate) block_align: usize,
     pub(crate) format: MicSampleFormat,
+    pub(crate) mode: MicOpenMode,
+    pub(crate) mode_label: String,
+    pub(crate) device_id: String,
 }
 
 unsafe fn detect_mic_sample_format(mix_ptr: *const WAVEFORMATEX, wf: &WAVEFORMATEX) -> MicSampleFormat {
@@ -904,160 +918,276 @@ unsafe fn detect_mic_sample_format(mix_ptr: *const WAVEFORMATEX, wf: &WAVEFORMAT
     }
 }
 
+unsafe fn get_device_id_string(device: &IMMDevice) -> String {
+    match device.GetId() {
+        Ok(pwstr) => {
+            let id = pwstr.to_string().unwrap_or_default();
+            if !pwstr.0.is_null() {
+                CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+            }
+            id
+        }
+        Err(_) => String::new(),
+    }
+}
+
+unsafe fn try_open_mic_device_with_mode(
+    device: &IMMDevice,
+    device_id: &str,
+    mode: MicOpenMode,
+) -> Result<OpenedMicCapture, String> {
+    let audio_client: IAudioClient = device
+        .Activate(CLSCTX_ALL, None)
+        .map_err(|e| format!("Mic activation error: {e}"))?;
+
+    match mode {
+        MicOpenMode::AutoPcmPoll | MicOpenMode::AutoPcmEvent => {
+            let use_event = matches!(mode, MicOpenMode::AutoPcmEvent);
+            let pcm_fmt = WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_PCM as u16,
+                nChannels: 1,
+                nSamplesPerSec: RECORDER_SAMPLE_RATE,
+                nAvgBytesPerSec: RECORDER_SAMPLE_RATE * 2,
+                nBlockAlign: 2,
+                wBitsPerSample: 16,
+                cbSize: 0,
+            };
+            let mut flags =
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            if use_event {
+                flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+            }
+
+            audio_client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &pcm_fmt, None)
+                .map_err(|e| format!("Mic AutoPCM init error: {e}"))?;
+
+            let sample_ready_event = WinEvent::new(false)
+                .map_err(|e| format!("Mic event creation error: {e}"))?;
+            if use_event {
+                audio_client
+                    .SetEventHandle(sample_ready_event.handle())
+                    .map_err(|e| format!("Mic SetEventHandle error: {e}"))?;
+            }
+
+            let capture_client: IAudioCaptureClient = audio_client
+                .GetService()
+                .map_err(|e| format!("Mic capture service error: {e}"))?;
+            audio_client
+                .Start()
+                .map_err(|e| format!("Mic start error: {e}"))?;
+
+            let mode_label = if use_event {
+                "AutoPCM-Event 48k mono".to_string()
+            } else {
+                "AutoPCM 48k mono".to_string()
+            };
+
+            Ok(OpenedMicCapture {
+                capture_client,
+                audio_client,
+                sample_ready_event,
+                channels: 1,
+                sample_rate: RECORDER_SAMPLE_RATE,
+                block_align: 2,
+                format: MicSampleFormat::Int16,
+                mode,
+                mode_label,
+                device_id: device_id.to_string(),
+            })
+        }
+        MicOpenMode::NativePoll | MicOpenMode::NativeEvent => {
+            let use_event = matches!(mode, MicOpenMode::NativeEvent);
+            let mix_ptr = audio_client
+                .GetMixFormat()
+                .map_err(|e| format!("Mic GetMixFormat error: {e}"))?;
+            if mix_ptr.is_null() {
+                return Err("Mic returned null mix format.".to_string());
+            }
+
+            let wf = std::ptr::read_unaligned(mix_ptr);
+            let channels = (wf.nChannels as usize).max(1);
+            let sample_rate = wf.nSamplesPerSec.max(8_000);
+            let block_align = (wf.nBlockAlign as usize).max(channels * 2);
+            let format = detect_mic_sample_format(mix_ptr, &wf);
+            let flags = if use_event {
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+            } else {
+                0
+            };
+
+            let init_res =
+                audio_client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, mix_ptr, None);
+            CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
+            init_res.map_err(|e| format!("Mic native init error: {e}"))?;
+
+            let sample_ready_event = WinEvent::new(false)
+                .map_err(|e| format!("Mic event creation error: {e}"))?;
+            if use_event {
+                audio_client
+                    .SetEventHandle(sample_ready_event.handle())
+                    .map_err(|e| format!("Mic SetEventHandle error: {e}"))?;
+            }
+
+            let capture_client: IAudioCaptureClient = audio_client
+                .GetService()
+                .map_err(|e| format!("Mic capture service error: {e}"))?;
+            audio_client
+                .Start()
+                .map_err(|e| format!("Mic start error: {e}"))?;
+
+            let prefix = if use_event { "Native-Event" } else { "Native" };
+            let mode_label = format!("{prefix} {sample_rate}Hz {channels}ch {format:?}");
+
+            Ok(OpenedMicCapture {
+                capture_client,
+                audio_client,
+                sample_ready_event,
+                channels,
+                sample_rate,
+                block_align,
+                format,
+                mode,
+                mode_label,
+                device_id: device_id.to_string(),
+            })
+        }
+    }
+}
+
+unsafe fn try_open_mic_device(
+    device: &IMMDevice,
+    device_id: &str,
+    preferred_order: &[MicOpenMode],
+) -> Result<OpenedMicCapture, String> {
+    let mut last_err = String::new();
+    for &mode in preferred_order {
+        match try_open_mic_device_with_mode(device, device_id, mode) {
+            Ok(opened) => return Ok(opened),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(if last_err.is_empty() {
+        "Mic initialize failed on all capture modes.".to_string()
+    } else {
+        last_err
+    })
+}
+
+unsafe fn collect_candidate_mic_devices(enumerator: &IMMDeviceEnumerator) -> Vec<(String, IMMDevice)> {
+    let mut out: Vec<(String, IMMDevice)> = Vec::new();
+    let mut push_unique = |device: IMMDevice| {
+        let id = get_device_id_string(&device);
+        if !id.is_empty()
+            && out
+                .iter()
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(&id))
+        {
+            return;
+        }
+        out.push((id, device));
+    };
+
+    let preferred_id = get_preferred_mic_device_id();
+    if !preferred_id.is_empty() {
+        let mut wide: Vec<u16> = preferred_id.encode_utf16().collect();
+        wide.push(0);
+        if let Ok(device) = enumerator.GetDevice(PCWSTR(wide.as_ptr())) {
+            push_unique(device);
+        }
+    }
+
+    for role in [eConsole, eCommunications] {
+        if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, role) {
+            push_unique(device);
+        }
+    }
+
+    let collection_res: WinResult<IMMDeviceCollection> =
+        enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE);
+    if let Ok(collection) = collection_res {
+        if let Ok(count) = collection.GetCount() {
+            for idx in 0..count {
+                if let Ok(device) = collection.Item(idx) {
+                    push_unique(device);
+                }
+            }
+        }
+    }
+
+    out
+}
+
 pub(crate) unsafe fn open_default_mic_capture_pub() -> Result<OpenedMicCapture, String> {
     open_default_mic_capture()
 }
 
-unsafe fn try_open_mic_device(device: &IMMDevice) -> Result<OpenedMicCapture, String> {
-    let mut last_err = String::new();
-
-    // Path 1 (Preferred): Native mix format + event-driven capture (avoids Win11 24H2
-    // WASAPI AUTOCONVERTPCM silent zero-buffer bug; our Rust DSP converts & resamples).
-    match device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
-        Ok(audio_client) => match audio_client.GetMixFormat() {
-            Ok(mix_ptr) if !mix_ptr.is_null() => {
-                let wf = std::ptr::read_unaligned(mix_ptr);
-                let channels = (wf.nChannels as usize).max(1);
-                let sample_rate = wf.nSamplesPerSec.max(8_000);
-                let block_align = (wf.nBlockAlign as usize).max(channels * 2);
-                let format = detect_mic_sample_format(mix_ptr, &wf);
-
-                let init_res = audio_client.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    1_000_000, // 100 ms buffer
-                    0,
-                    mix_ptr,
-                    None,
-                );
-                CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
-
-                match init_res {
-                    Ok(()) => {
-                        if let Ok(sample_ready_event) = WinEvent::new(false) {
-                            if audio_client.SetEventHandle(sample_ready_event.handle()).is_ok() {
-                                if let Ok(capture_client) =
-                                    audio_client.GetService::<IAudioCaptureClient>()
-                                {
-                                    if audio_client.Start().is_ok() {
-                                        return Ok(OpenedMicCapture {
-                                            capture_client,
-                                            audio_client,
-                                            sample_ready_event,
-                                            channels,
-                                            sample_rate,
-                                            block_align,
-                                            format,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => last_err = format!("Mic native event init error: {e}"),
-                }
-            }
-            Ok(_) => last_err = "Mic returned null mix format.".to_string(),
-            Err(e) => last_err = format!("Mic GetMixFormat error: {e}"),
-        },
-        Err(e) => last_err = format!("Mic activation error: {e}"),
+pub(crate) unsafe fn open_fallback_mic_capture_pub(
+    prev_device_id: &str,
+    prev_mode: MicOpenMode,
+) -> Result<OpenedMicCapture, String> {
+    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        .map_err(|e| format!("Audio enumerator error: {e}"))?;
+    let candidates = collect_candidate_mic_devices(&enumerator);
+    if candidates.is_empty() {
+        return Err("No active microphone found.".to_string());
     }
 
-    // Path 2 (Fallback): Native mix format with polling (flags = 0) for drivers whose
-    // event-driven capture init fails. Bounded 20 ms waits poll GetNextPacketSize().
-    if let Ok(audio_client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
-        if let Ok(mix_ptr) = audio_client.GetMixFormat() {
-            if !mix_ptr.is_null() {
-                let wf = std::ptr::read_unaligned(mix_ptr);
-                let channels = (wf.nChannels as usize).max(1);
-                let sample_rate = wf.nSamplesPerSec.max(8_000);
-                let block_align = (wf.nBlockAlign as usize).max(channels * 2);
-                let format = detect_mic_sample_format(mix_ptr, &wf);
+    let alt_modes: &[MicOpenMode] = match prev_mode {
+        MicOpenMode::AutoPcmPoll => &[
+            MicOpenMode::NativePoll,
+            MicOpenMode::AutoPcmEvent,
+            MicOpenMode::NativeEvent,
+        ],
+        MicOpenMode::NativePoll => &[
+            MicOpenMode::AutoPcmPoll,
+            MicOpenMode::NativeEvent,
+            MicOpenMode::AutoPcmEvent,
+        ],
+        MicOpenMode::AutoPcmEvent => &[
+            MicOpenMode::NativePoll,
+            MicOpenMode::AutoPcmPoll,
+            MicOpenMode::NativeEvent,
+        ],
+        MicOpenMode::NativeEvent => &[
+            MicOpenMode::AutoPcmPoll,
+            MicOpenMode::NativePoll,
+            MicOpenMode::AutoPcmEvent,
+        ],
+    };
 
-                let init_res = audio_client.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    0,
-                    1_000_000, // 100 ms buffer
-                    0,
-                    mix_ptr,
-                    None,
-                );
-                CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
+    let mut last_err = String::new();
 
-                if init_res.is_ok() {
-                    if let Ok(sample_ready_event) = WinEvent::new(false) {
-                        if let Ok(capture_client) =
-                            audio_client.GetService::<IAudioCaptureClient>()
-                        {
-                            if audio_client.Start().is_ok() {
-                                return Ok(OpenedMicCapture {
-                                    capture_client,
-                                    audio_client,
-                                    sample_ready_event,
-                                    channels,
-                                    sample_rate,
-                                    block_align,
-                                    format,
-                                });
-                            }
-                        }
-                    }
-                } else if let Err(e) = init_res {
-                    last_err = format!("Mic native poll init error: {e}");
-                }
-            }
+    // First try alternate capture mode on the same device.
+    if let Some((id, dev)) = candidates
+        .iter()
+        .find(|(id, _)| !prev_device_id.is_empty() && id.eq_ignore_ascii_case(prev_device_id))
+    {
+        match try_open_mic_device(dev, id, alt_modes) {
+            Ok(opened) => return Ok(opened),
+            Err(e) => last_err = e,
         }
     }
 
-    // Path 3 (Last resort): Ask Windows WASAPI audio engine to auto-convert & downmix
-    // into 48 kHz mono 16-bit PCM only if both native paths failed.
-    let pcm_fmt = WAVEFORMATEX {
-        wFormatTag: WAVE_FORMAT_PCM as u16,
-        nChannels: 1,
-        nSamplesPerSec: RECORDER_SAMPLE_RATE,
-        nAvgBytesPerSec: RECORDER_SAMPLE_RATE * 2,
-        nBlockAlign: 2,
-        wBitsPerSample: 16,
-        cbSize: 0,
-    };
-    let auto_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-
-    if let Ok(auto_client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
-        if auto_client
-            .Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                auto_flags,
-                1_000_000, // 100 ms buffer
-                0,
-                &pcm_fmt,
-                None,
-            )
-            .is_ok()
-        {
-            if let Ok(sample_ready_event) = WinEvent::new(false) {
-                if auto_client.SetEventHandle(sample_ready_event.handle()).is_ok() {
-                    if let Ok(capture_client) = auto_client.GetService::<IAudioCaptureClient>() {
-                        if auto_client.Start().is_ok() {
-                            return Ok(OpenedMicCapture {
-                                capture_client,
-                                audio_client: auto_client,
-                                sample_ready_event,
-                                channels: 1,
-                                sample_rate: RECORDER_SAMPLE_RATE,
-                                block_align: 2,
-                                format: MicSampleFormat::Int16,
-                            });
-                        }
-                    }
-                }
-            }
+    // Next try other active microphones (e.g. eCommunications when eConsole is silent).
+    let primary_modes = [
+        MicOpenMode::AutoPcmPoll,
+        MicOpenMode::NativePoll,
+        MicOpenMode::AutoPcmEvent,
+        MicOpenMode::NativeEvent,
+    ];
+    for (id, dev) in &candidates {
+        if !prev_device_id.is_empty() && id.eq_ignore_ascii_case(prev_device_id) {
+            continue;
+        }
+        match try_open_mic_device(dev, id, &primary_modes) {
+            Ok(opened) => return Ok(opened),
+            Err(e) => last_err = e,
         }
     }
 
     Err(if last_err.is_empty() {
-        "Mic initialize failed on native and auto-convert paths.".to_string()
+        "No fallback microphone capture mode available.".to_string()
     } else {
         last_err
     })
@@ -1067,14 +1197,24 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
     let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
         .map_err(|e| format!("Audio enumerator error: {e}"))?;
 
+    let candidates = collect_candidate_mic_devices(&enumerator);
+    if candidates.is_empty() {
+        return Err("No default microphone found.".to_string());
+    }
+
+    // Path 1 (Preferred): exact proven 62e0873 AutoPCM poll mode first, then NativePoll, then Event modes.
+    let mode_order = [
+        MicOpenMode::AutoPcmPoll,
+        MicOpenMode::NativePoll,
+        MicOpenMode::AutoPcmEvent,
+        MicOpenMode::NativeEvent,
+    ];
+
     let mut last_err = String::new();
-    for role in [eConsole, eCommunications] {
-        match enumerator.GetDefaultAudioEndpoint(eCapture, role) {
-            Ok(device) => match try_open_mic_device(&device) {
-                Ok(opened) => return Ok(opened),
-                Err(e) => last_err = e,
-            },
-            Err(e) => last_err = format!("No default microphone found: {e}"),
+    for (id, device) in &candidates {
+        match try_open_mic_device(device, id, &mode_order) {
+            Ok(opened) => return Ok(opened),
+            Err(e) => last_err = e,
         }
     }
 
@@ -1976,12 +2116,13 @@ pub extern "C" fn islandos_recorder_test_mic(
         let dur_ms = duration_ms.clamp(1000, 8000);
         let use_nc = nc_enabled != 0;
         set_mic_test_peak(0.0);
+        set_last_mic_diagnostic("");
         reset_live_mic_level();
 
         let result = (|| -> Result<(), String> {
             let _com_guard = ComGuard::new();
             let capture_res = unsafe {
-                let mic = open_default_mic_capture()?;
+                let mut mic = open_default_mic_capture()?;
                 let mut denoiser = AudioDenoiser::new();
                 let mut scratch_mono = Vec::with_capacity(4096);
                 let mut mono_48k = Vec::with_capacity(4096);
@@ -1989,27 +2130,76 @@ pub extern "C" fn islandos_recorder_test_mic(
                 let mut recorded =
                     Vec::with_capacity((RECORDER_SAMPLE_RATE as usize) * (dur_ms as usize) / 1000);
                 let mut max_level = 0.0f32;
-                let deadline = Instant::now() + Duration::from_millis(dur_ms as u64);
+                let mut raw_peak = 0.0f32;
+                let mut packets_total: u64 = 0;
+                let mut silent_packets: u64 = 0;
+                let mut non_silent_packets: u64 = 0;
+                let mut did_failover = false;
+                let mut phase_started = Instant::now();
+                let deadline = phase_started + Duration::from_millis(dur_ms as u64);
 
                 while Instant::now() < deadline {
+                    if !did_failover
+                        && non_silent_packets == 0
+                        && phase_started.elapsed() >= Duration::from_millis(500)
+                    {
+                        did_failover = true;
+                        let prev_id = mic.device_id.clone();
+                        let prev_mode = mic.mode;
+                        let _ = mic.audio_client.Stop();
+                        if let Ok(alt) = open_fallback_mic_capture_pub(&prev_id, prev_mode) {
+                            mic = alt;
+                            denoiser.clear();
+                            packets_total = 0;
+                            silent_packets = 0;
+                            non_silent_packets = 0;
+                            raw_peak = 0.0;
+                            phase_started = Instant::now();
+                            continue;
+                        } else {
+                            // Re-open default path if alternate failed so we keep recording/diagnosing.
+                            if let Ok(reopened) = open_default_mic_capture() {
+                                mic = reopened;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+
                     let mut packet_len = match mic.capture_client.GetNextPacketSize() {
                         Ok(len) => len,
                         Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => {
                             let _ = mic.audio_client.Stop();
+                            set_last_mic_diagnostic(format!(
+                                "{} | invalidated | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                                mic.mode_label,
+                                packets_total,
+                                silent_packets,
+                                non_silent_packets,
+                                raw_peak * 100.0
+                            ));
                             return Err("Microphone device was disconnected during test.".to_string());
                         }
                         Err(e) => {
                             let _ = mic.audio_client.Stop();
+                            set_last_mic_diagnostic(format!(
+                                "{} | error={e} | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                                mic.mode_label,
+                                packets_total,
+                                silent_packets,
+                                non_silent_packets,
+                                raw_peak * 100.0
+                            ));
                             return Err(format!("Microphone capture error: {e}"));
                         }
                     };
                     if packet_len == 0 {
                         let remaining = deadline.saturating_duration_since(Instant::now());
-                        let rem_ms = u32::try_from(remaining.as_millis()).unwrap_or(20);
+                        let rem_ms = u32::try_from(remaining.as_millis()).unwrap_or(10);
                         if rem_ms == 0 {
                             break;
                         }
-                        let wait_ms = rem_ms.clamp(1, 20);
+                        let wait_ms = rem_ms.clamp(1, 10);
                         let _ = WaitForSingleObject(mic.sample_ready_event.handle(), wait_ms);
                         continue;
                     }
@@ -2025,18 +2215,28 @@ pub extern "C" fn islandos_recorder_test_mic(
                         {
                             if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
                                 let _ = mic.audio_client.Stop();
+                                set_last_mic_diagnostic(format!(
+                                    "{} | invalidated | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                                    mic.mode_label,
+                                    packets_total,
+                                    silent_packets,
+                                    non_silent_packets,
+                                    raw_peak * 100.0
+                                ));
                                 return Err("Microphone device was disconnected during test.".to_string());
                             }
                             break;
                         }
 
+                        packets_total += 1;
                         let frame_count = num_frames as usize;
                         let silent = (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
                             || data_ptr.is_null();
 
                         chunk_out.clear();
-                        let mut raw_lvl = 0.0f32;
+                        let mut pkt_raw_lvl = 0.0f32;
                         if silent {
+                            silent_packets += 1;
                             let out_48k_frames =
                                 (((frame_count as u64) * (RECORDER_SAMPLE_RATE as u64))
                                     / (mic.sample_rate as u64))
@@ -2055,27 +2255,35 @@ pub extern "C" fn islandos_recorder_test_mic(
                                     &mut scratch_mono,
                                     &mut mono_48k,
                                 );
-                                raw_lvl = mono_48k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                                pkt_raw_lvl = mono_48k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                                if pkt_raw_lvl > raw_peak {
+                                    raw_peak = pkt_raw_lvl;
+                                }
+                                if pkt_raw_lvl >= 0.0005 {
+                                    non_silent_packets += 1;
+                                } else {
+                                    silent_packets += 1;
+                                }
                                 denoiser.process_chunk(&mono_48k, use_nc, &mut chunk_out);
                             }
                         }
 
                         if !chunk_out.is_empty() {
                             let denoised_lvl = update_live_mic_level(&chunk_out);
-                            let effective_lvl = if raw_lvl > denoised_lvl && denoised_lvl < 0.01 {
-                                raw_lvl
+                            let effective_lvl = if pkt_raw_lvl > denoised_lvl && denoised_lvl < 0.01 {
+                                pkt_raw_lvl
                             } else {
                                 denoised_lvl
                             };
-                            if raw_lvl > denoised_lvl && denoised_lvl < 0.01 {
+                            if pkt_raw_lvl > denoised_lvl && denoised_lvl < 0.01 {
                                 let _ = update_live_mic_level(&mono_48k);
                             }
                             if effective_lvl > max_level {
                                 max_level = effective_lvl;
                             }
                             recorded.extend_from_slice(&chunk_out);
-                        } else if raw_lvl > max_level {
-                            max_level = raw_lvl;
+                        } else if pkt_raw_lvl > max_level {
+                            max_level = pkt_raw_lvl;
                         }
 
                         let _ = mic.capture_client.ReleaseBuffer(num_frames);
@@ -2083,10 +2291,26 @@ pub extern "C" fn islandos_recorder_test_mic(
                             Ok(next_len) => next_len,
                             Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => {
                                 let _ = mic.audio_client.Stop();
+                                set_last_mic_diagnostic(format!(
+                                    "{} | invalidated | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                                    mic.mode_label,
+                                    packets_total,
+                                    silent_packets,
+                                    non_silent_packets,
+                                    raw_peak * 100.0
+                                ));
                                 return Err("Microphone device was disconnected during test.".to_string());
                             }
                             Err(e) => {
                                 let _ = mic.audio_client.Stop();
+                                set_last_mic_diagnostic(format!(
+                                    "{} | error={e} | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                                    mic.mode_label,
+                                    packets_total,
+                                    silent_packets,
+                                    non_silent_packets,
+                                    raw_peak * 100.0
+                                ));
                                 return Err(format!("Microphone capture error: {e}"));
                             }
                         };
@@ -2095,6 +2319,14 @@ pub extern "C" fn islandos_recorder_test_mic(
 
                 let _ = mic.audio_client.Stop();
                 set_mic_test_peak(max_level);
+                set_last_mic_diagnostic(format!(
+                    "{} | pkts={} (silent={}, audio={}) | raw_peak={:.0}%",
+                    mic.mode_label,
+                    packets_total,
+                    silent_packets,
+                    non_silent_packets,
+                    raw_peak * 100.0
+                ));
                 Ok::<Vec<f32>, String>(recorded)
             };
 
@@ -2115,6 +2347,36 @@ pub extern "C" fn islandos_recorder_test_mic(
                 -3
             }
         }
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn islandos_recorder_set_mic_device(device_id_utf8: *const c_char) -> i32 {
+    catch_unwind_ffi(-1, Some(set_last_error_str), || {
+        if device_id_utf8.is_null() {
+            set_preferred_mic_device_id("");
+            return 0;
+        }
+        match unsafe { CStr::from_ptr(device_id_utf8) }.to_str() {
+            Ok(s) => {
+                set_preferred_mic_device_id(s);
+                0
+            }
+            Err(_) => {
+                set_last_error("Invalid UTF-8 microphone device ID.");
+                -2
+            }
+        }
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn islandos_recorder_get_last_mic_diagnostic(buf: *mut u8, max_len: usize) -> usize {
+    catch_unwind_ffi(0, Some(set_last_error_str), || {
+        let diag = get_last_mic_diagnostic();
+        unsafe { copy_c_utf8_to_buf(&diag, buf, max_len) }
     })
 }
 

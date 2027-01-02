@@ -259,6 +259,24 @@ namespace IslandOS.UI
         }
 
         [ComImport]
+        [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceCollection
+        {
+            [PreserveSig]
+            int GetCount(out uint pcDevices);
+
+            [PreserveSig]
+            int Item(uint nDevice, out IMMDevice ppDevice);
+        }
+
+        public readonly record struct AudioCaptureDeviceInfo(
+            string Id,
+            string FriendlyName,
+            bool IsDefault,
+            bool IsMuted);
+
+        [ComImport]
         [Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0")]
         [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IMMNotificationClient
@@ -979,6 +997,7 @@ namespace IslandOS.UI
 
         private static void SafeRelease(object comObj)
         {
+            if (!OperatingSystem.IsWindows()) return;
             try
             {
                 if (comObj != null && Marshal.IsComObject(comObj))
@@ -1132,6 +1151,92 @@ namespace IslandOS.UI
         public static bool TrySetMicMute(bool mute)
         {
             return _commandQueue.TrySetMicMute(mute);
+        }
+
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IMMDeviceEnumerator))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IMMDeviceCollection))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IMMDevice))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IAudioEndpointVolume))]
+        public static List<AudioCaptureDeviceInfo> GetActiveCaptureDevices()
+        {
+            var results = new List<AudioCaptureDeviceInfo>();
+            if (!OperatingSystem.IsWindows()) return results;
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice defaultDevice = null;
+            IntPtr collectionPtr = IntPtr.Zero;
+            IMMDeviceCollection collection = null;
+            try
+            {
+                Type enumType = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
+                if (enumType == null) return results;
+                enumerator = Activator.CreateInstance(enumType) as IMMDeviceEnumerator;
+                if (enumerator == null) return results;
+
+                string defaultId = "";
+                if (enumerator.GetDefaultAudioEndpoint(eCapture, eConsole, out defaultDevice) == 0 && defaultDevice != null)
+                {
+                    if (defaultDevice.GetId(out string dId) == 0 && !string.IsNullOrWhiteSpace(dId))
+                    {
+                        defaultId = dId;
+                    }
+                }
+
+                if (enumerator.EnumAudioEndpoints(eCapture, (int)DEVICE_STATE_ACTIVE, out collectionPtr) != 0 || collectionPtr == IntPtr.Zero)
+                {
+                    return results;
+                }
+
+                collection = Marshal.GetObjectForIUnknown(collectionPtr) as IMMDeviceCollection;
+                if (collection == null || collection.GetCount(out uint count) != 0)
+                {
+                    return results;
+                }
+
+                Guid volIid = IID_IAudioEndpointVolume;
+                for (uint i = 0; i < count; i++)
+                {
+                    IMMDevice dev = null;
+                    IAudioEndpointVolume vol = null;
+                    try
+                    {
+                        if (collection.Item(i, out dev) != 0 || dev == null) continue;
+                        if (dev.GetId(out string devId) != 0 || string.IsNullOrWhiteSpace(devId)) continue;
+
+                        string name = ReadFriendlyNameWorker(dev);
+                        if (string.IsNullOrWhiteSpace(name)) name = "Microphone";
+
+                        bool isMuted = false;
+                        if (dev.Activate(ref volIid, CLSCTX_ALL, IntPtr.Zero, out object volObj) == 0 && volObj is IAudioEndpointVolume endpointVol)
+                        {
+                            vol = endpointVol;
+                            _ = vol.GetMute(out isMuted);
+                        }
+
+                        bool isDefault = !string.IsNullOrEmpty(defaultId) &&
+                                         string.Equals(devId, defaultId, StringComparison.OrdinalIgnoreCase);
+
+                        results.Add(new AudioCaptureDeviceInfo(devId, name, isDefault, isMuted));
+                    }
+                    catch { }
+                    finally
+                    {
+                        SafeRelease(vol);
+                        SafeRelease(dev);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                SafeRelease(collection);
+                if (collectionPtr != IntPtr.Zero)
+                {
+                    try { Marshal.Release(collectionPtr); } catch { }
+                }
+                SafeRelease(defaultDevice);
+                SafeRelease(enumerator);
+            }
+            return results;
         }
 
         public static void SendMediaPlayPauseKey()
