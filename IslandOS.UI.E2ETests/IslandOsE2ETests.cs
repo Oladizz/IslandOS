@@ -432,16 +432,22 @@ namespace IslandOS.UI.E2ETests
                     bool flyoutOpened = HumanInputHelper.WaitUntil(
                         () => HumanInputHelper.FindByAutomationId(automation, mainWindow, app.ProcessId, "MoreTabCalendarItem", requireVisible: true) != null,
                         TimeSpan.FromSeconds(5));
-                    Assert.True(flyoutOpened, "Expected MoreTabsFlyout to open on hover.");
+                    Assert.True(
+                        flyoutOpened,
+                        "Expected MoreTabsFlyout to open on hover. " +
+                        HumanInputHelper.DescribeUiState(automation, mainWindow, app.ProcessId));
                     HumanInputHelper.AssertProcessResponsive(process, "MoreTabs hover open");
 
-                    commandBox = HumanInputHelper.WaitForAutomationId(
-                        automation, mainWindow, app.ProcessId, "VoiceAssistantCommandBox", TimeSpan.FromSeconds(5));
-                    HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(commandBox), totalDurationMs: 140);
+                    AutomationElement dictateBtn = HumanInputHelper.WaitForAutomationId(
+                        automation, mainWindow, app.ProcessId, "VoiceDictateBtn", TimeSpan.FromSeconds(5));
+                    HumanInputHelper.SmoothMoveTo(HumanInputHelper.GetClickableCenter(dictateBtn), totalDurationMs: 140);
                     bool flyoutClosed = HumanInputHelper.WaitUntil(
                         () => HumanInputHelper.FindByAutomationId(automation, mainWindow, app.ProcessId, "MoreTabCalendarItem", requireVisible: true) == null,
                         TimeSpan.FromSeconds(5));
-                    Assert.True(flyoutClosed, "Expected MoreTabsFlyout to auto-close when cursor moved away.");
+                    Assert.True(
+                        flyoutClosed,
+                        "Expected MoreTabsFlyout to auto-close when cursor moved away. " +
+                        HumanInputHelper.DescribeUiState(automation, mainWindow, app.ProcessId));
                     HumanInputHelper.AssertProcessResponsive(process, "MoreTabs hover auto-close");
                 }
                 else
