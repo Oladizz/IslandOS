@@ -472,7 +472,9 @@ namespace IslandOS.UI.E2ETests
                     automation, mainWindow, app.ProcessId, "SettingsButton");
                 HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
                 notchBtn = HumanInputHelper.WaitForAutomationId(
-                    automation, mainWindow, app.ProcessId, "ShellStyleNotchBtn");
+                    automation, mainWindow, app.ProcessId, "ShellStyleNotchBtn", TimeSpan.FromSeconds(5), requireVisible: false);
+                HumanInputHelper.EnsureElementInView(notchBtn);
+                Thread.Sleep(150);
                 HumanInputHelper.HumanClick(notchBtn, settleAfterMs: 350);
                 closeButton = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "CloseButton");
@@ -489,7 +491,9 @@ namespace IslandOS.UI.E2ETests
                     automation, mainWindow, app.ProcessId, "SettingsButton");
                 HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
                 AutomationElement lineBtn = HumanInputHelper.WaitForAutomationId(
-                    automation, mainWindow, app.ProcessId, "ShellStyleLineBtn");
+                    automation, mainWindow, app.ProcessId, "ShellStyleLineBtn", TimeSpan.FromSeconds(5), requireVisible: false);
+                HumanInputHelper.EnsureElementInView(lineBtn);
+                Thread.Sleep(150);
                 HumanInputHelper.HumanClick(lineBtn, settleAfterMs: 350);
                 closeButton = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "CloseButton");
@@ -506,7 +510,9 @@ namespace IslandOS.UI.E2ETests
                     automation, mainWindow, app.ProcessId, "SettingsButton");
                 HumanInputHelper.HumanClick(settingsButton, settleAfterMs: 420);
                 pillBtn = HumanInputHelper.WaitForAutomationId(
-                    automation, mainWindow, app.ProcessId, "ShellStylePillBtn");
+                    automation, mainWindow, app.ProcessId, "ShellStylePillBtn", TimeSpan.FromSeconds(5), requireVisible: false);
+                HumanInputHelper.EnsureElementInView(pillBtn);
+                Thread.Sleep(150);
                 HumanInputHelper.HumanClick(pillBtn, settleAfterMs: 350);
                 SetSettingsToggle(automation, mainWindow, app.ProcessId, "Hover to Switch Tabs", desiredOn: false);
                 SetSettingsToggle(automation, mainWindow, app.ProcessId, "Click to Expand", desiredOn: true);
