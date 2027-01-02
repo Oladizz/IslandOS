@@ -102,9 +102,9 @@ namespace IslandOS.UI
             DisplayMonitorInfo monitor,
             CancellationToken cancellationToken = default)
         {
-            if (!OperatingSystem.IsWindows() || snapshot == null || monitor == null || monitor.Width <= 0 || monitor.Height <= 0)
+            if (!OperatingSystem.IsWindows() || snapshot == null || monitor.Width <= 0 || monitor.Height <= 0)
             {
-                return Task.FromResult(LiveTextDocument.Empty(monitor?.X ?? 0, monitor?.Y ?? 0, monitor?.Width ?? 0, monitor?.Height ?? 0));
+                return Task.FromResult(LiveTextDocument.Empty(monitor.X, monitor.Y, monitor.Width, monitor.Height));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
