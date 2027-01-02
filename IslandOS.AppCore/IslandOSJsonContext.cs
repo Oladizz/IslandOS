@@ -28,6 +28,7 @@ namespace IslandOS.UI
     [JsonSerializable(typeof(DataGuardSettings))]
     [JsonSerializable(typeof(DataGuardSavedApp))]
     [JsonSerializable(typeof(Dictionary<string, bool>))]
+    [JsonSerializable(typeof(Dictionary<string, string>))]
     public partial class IslandOSJsonContext : JsonSerializerContext
     {
         public static JsonTypeInfo<T> GetRequiredTypeInfo<T>(JsonSerializerContext context = null)

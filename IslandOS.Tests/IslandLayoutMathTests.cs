@@ -1085,8 +1085,17 @@ namespace IslandOS.Tests
             // Post-layout NavSelectionIndicator sync + HoverOverlay hidden when Checked
             Assert.Contains("NavStack.LayoutUpdated += OnNavStackLayoutUpdated;", codeBehind);
             Assert.Contains("UnhookNavIndicatorLayoutUpdated();", codeBehind);
+            Assert.Contains("OnNavTabSizeChanged", codeBehind);
+            Assert.Contains("_navIndicatorAnimVersion", codeBehind);
+            Assert.DoesNotContain("visual.StartAnimation(\"Scale.X\", widthSpring)", codeBehind);
             Assert.Contains("x:Name=\"HoverOverlay\"", appXaml);
             Assert.Contains("Target=\"HoverOverlay.Visibility\" Value=\"Collapsed\"", appXaml);
+            Assert.Contains("Target=\"HoverOverlay.Opacity\" Value=\"0\"", appXaml);
+
+            XDocument mainDoc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+            XElement moreTabsBtn = mainDoc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "MoreTabsButton");
+            Assert.Equal("{StaticResource IslandInteractiveSurfaceButtonStyle}", moreTabsBtn.Attribute("Style")?.Value);
         }
     }
 }

@@ -6,6 +6,19 @@ using System.Text;
 
 namespace IslandOS.UI
 {
+    public enum AutocorrectSuggestionShortcutKind
+    {
+        None = 0,
+        IgnoreBareModifier = 1,
+        NavigatePrev = 2,
+        NavigateNext = 3,
+        AcceptSelected = 4,
+        PickChip0 = 5,
+        PickChip1 = 6,
+        PickChip2 = 7,
+        Dismiss = 8
+    }
+
     /// <summary>
     /// Lightweight low-level keyboard hook for Android-style desktop autocorrect.
     /// Installed only while Autocorrect is enabled, skips injected keys, password fields,
@@ -27,12 +40,25 @@ namespace IslandOS.UI
         private const int VkRight = 0x27;
         private const int VkDown = 0x28;
         private const int VkDelete = 0x2E;
+        private const int Vk1 = 0x31;
+        private const int Vk2 = 0x32;
+        private const int Vk3 = 0x33;
+        private const int VkNumPad1 = 0x61;
+        private const int VkNumPad2 = 0x62;
+        private const int VkNumPad3 = 0x63;
         private const int VkShift = 0x10;
         private const int VkControl = 0x11;
         private const int VkMenu = 0x12;
         private const int VkCapital = 0x14;
         private const int VkLWin = 0x5B;
         private const int VkRWin = 0x5C;
+        private const int VkLShift = 0xA0;
+        private const int VkRShift = 0xA1;
+        private const int VkLControl = 0xA2;
+        private const int VkRControl = 0xA3;
+        private const int VkLMenu = 0xA4;
+        private const int VkRMenu = 0xA5;
+        private const ushort VkMenuMask = 0xE8;
 
         private const uint InputKeyboard = 1;
         private const uint KeyEventFKeyUp = 0x0002;
@@ -130,6 +156,10 @@ namespace IslandOS.UI
 
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
@@ -222,6 +252,58 @@ namespace IslandOS.UI
             }
         }
 
+        public static AutocorrectSuggestionShortcutKind EvaluateSuggestionShortcut(
+            uint vkCode,
+            bool shift,
+            bool ctrl,
+            bool alt,
+            bool win,
+            int visibleSuggestionCount)
+        {
+            if (visibleSuggestionCount < 2)
+            {
+                return AutocorrectSuggestionShortcutKind.None;
+            }
+
+            if (vkCode == VkShift || vkCode == VkLShift || vkCode == VkRShift ||
+                vkCode == VkControl || vkCode == VkLControl || vkCode == VkRControl ||
+                vkCode == VkMenu || vkCode == VkLMenu || vkCode == VkRMenu ||
+                vkCode == VkLWin || vkCode == VkRWin)
+            {
+                return AutocorrectSuggestionShortcutKind.IgnoreBareModifier;
+            }
+
+            if (alt && !ctrl && !win)
+            {
+                return vkCode switch
+                {
+                    VkLeft => AutocorrectSuggestionShortcutKind.NavigatePrev,
+                    VkRight => AutocorrectSuggestionShortcutKind.NavigateNext,
+                    Vk1 or VkNumPad1 => AutocorrectSuggestionShortcutKind.PickChip0,
+                    Vk2 or VkNumPad2 => AutocorrectSuggestionShortcutKind.PickChip1,
+                    Vk3 or VkNumPad3 => visibleSuggestionCount >= 3
+                        ? AutocorrectSuggestionShortcutKind.PickChip2
+                        : AutocorrectSuggestionShortcutKind.None,
+                    VkReturn => AutocorrectSuggestionShortcutKind.AcceptSelected,
+                    _ => AutocorrectSuggestionShortcutKind.None
+                };
+            }
+
+            if (!ctrl && !alt && !win)
+            {
+                return vkCode switch
+                {
+                    VkTab => shift
+                        ? AutocorrectSuggestionShortcutKind.NavigateNext
+                        : AutocorrectSuggestionShortcutKind.AcceptSelected,
+                    VkEscape => AutocorrectSuggestionShortcutKind.Dismiss,
+                    _ => AutocorrectSuggestionShortcutKind.None
+                };
+            }
+
+            return AutocorrectSuggestionShortcutKind.None;
+        }
+
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             try
@@ -234,7 +316,10 @@ namespace IslandOS.UI
                         var kb = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
                         if ((kb.flags & LlkhfInjected) == 0 && kb.dwExtraInfo != AutocorrectExtraInfoTag)
                         {
-                            ProcessKeyDown(kb.vkCode, kb.scanCode);
+                            if (ProcessKeyDown(kb.vkCode, kb.scanCode))
+                            {
+                                return new IntPtr(1);
+                            }
                         }
                     }
                 }
@@ -246,43 +331,105 @@ namespace IslandOS.UI
             return CallNextHookEx(_hookHandle, nCode, wParam, lParam);
         }
 
-        private void ProcessKeyDown(uint vkCode, uint scanCode)
+        private bool ProcessKeyDown(uint vkCode, uint scanCode)
         {
             IntPtr fg = GetForegroundWindow();
             if (fg == IntPtr.Zero || fg == _ownHwnd)
             {
                 _engine.ClearBuffer();
                 _lastForegroundHwnd = fg;
-                return;
+                return false;
             }
 
             if (fg != _lastForegroundHwnd)
             {
                 _lastForegroundHwnd = fg;
-                _engine.ClearBuffer();
-            }
-
-            // Skip Ctrl/Alt/Win chords cleanly and reset word buffer.
-            bool ctrl = (GetKeyState(VkControl) & 0x8000) != 0;
-            bool alt = (GetKeyState(VkMenu) & 0x8000) != 0;
-            bool win = (GetKeyState(VkLWin) & 0x8000) != 0 || (GetKeyState(VkRWin) & 0x8000) != 0;
-            if (ctrl || alt || win)
-            {
-                _engine.ClearBuffer(resetSentenceStart: false);
-                return;
+                _engine.ClearBuffer(resetSentenceStart: true, clearSessionIgnored: true);
             }
 
             uint threadId = GetWindowThreadProcessId(fg, out uint pid);
             if (_engine.SkipCodeApps && IsProcessSkipped(pid))
             {
                 _engine.ClearBuffer();
-                return;
+                return false;
             }
 
             if (IsFocusedFieldPassword(threadId))
             {
                 _engine.ClearBuffer();
-                return;
+                return false;
+            }
+
+            bool shift = (GetKeyState(VkShift) & 0x8000) != 0;
+            bool ctrl = (GetKeyState(VkControl) & 0x8000) != 0;
+            bool alt = (GetKeyState(VkMenu) & 0x8000) != 0;
+            bool win = (GetKeyState(VkLWin) & 0x8000) != 0 || (GetKeyState(VkRWin) & 0x8000) != 0;
+
+            int visibleCount = _engine.VisibleSuggestionCount;
+            AutocorrectSuggestionShortcutKind shortcut = EvaluateSuggestionShortcut(vkCode, shift, ctrl, alt, win, visibleCount);
+            if (shortcut != AutocorrectSuggestionShortcutKind.None)
+            {
+                switch (shortcut)
+                {
+                    case AutocorrectSuggestionShortcutKind.IgnoreBareModifier:
+                        return false;
+                    case AutocorrectSuggestionShortcutKind.NavigatePrev:
+                        Dispatch(() =>
+                        {
+                            if (alt) SendMenuMaskKey();
+                            _engine.NavigateSuggestions(-1);
+                        });
+                        return true;
+                    case AutocorrectSuggestionShortcutKind.NavigateNext:
+                        Dispatch(() =>
+                        {
+                            if (alt) SendMenuMaskKey();
+                            _engine.NavigateSuggestions(1);
+                        });
+                        return true;
+                    case AutocorrectSuggestionShortcutKind.AcceptSelected:
+                        Dispatch(() =>
+                        {
+                            if (alt) SendMenuMaskKey();
+                            var rep = _engine.ApplySelectedSuggestion();
+                            if (rep != null) _applyReplacementCallback(rep);
+                        });
+                        return true;
+                    case AutocorrectSuggestionShortcutKind.PickChip0:
+                        Dispatch(() =>
+                        {
+                            SendMenuMaskKey();
+                            var rep = _engine.ApplySuggestionChip(0);
+                            if (rep != null) _applyReplacementCallback(rep);
+                        });
+                        return true;
+                    case AutocorrectSuggestionShortcutKind.PickChip1:
+                        Dispatch(() =>
+                        {
+                            SendMenuMaskKey();
+                            var rep = _engine.ApplySuggestionChip(1);
+                            if (rep != null) _applyReplacementCallback(rep);
+                        });
+                        return true;
+                    case AutocorrectSuggestionShortcutKind.PickChip2:
+                        Dispatch(() =>
+                        {
+                            SendMenuMaskKey();
+                            var rep = _engine.ApplySuggestionChip(2);
+                            if (rep != null) _applyReplacementCallback(rep);
+                        });
+                        return true;
+                    case AutocorrectSuggestionShortcutKind.Dismiss:
+                        Dispatch(() => _engine.ClearBuffer(resetSentenceStart: false));
+                        return true;
+                }
+            }
+
+            // Skip Ctrl/Alt/Win chords cleanly and reset word buffer.
+            if (ctrl || alt || win)
+            {
+                _engine.ClearBuffer(resetSentenceStart: false);
+                return false;
             }
 
             if (vkCode == VkBack)
@@ -292,20 +439,20 @@ namespace IslandOS.UI
                     var undo = _engine.OnBackspace(triggerBackspaceAlreadyPassedThrough: true);
                     if (undo != null) _applyReplacementCallback(undo);
                 });
-                return;
+                return false;
             }
 
             if (vkCode == VkReturn)
             {
                 Dispatch(() => _engine.OnEnterPressed());
-                return;
+                return false;
             }
 
             if (vkCode == VkTab || vkCode == VkEscape || vkCode == VkDelete ||
                 vkCode == VkLeft || vkCode == VkRight || vkCode == VkUp || vkCode == VkDown)
             {
                 Dispatch(() => _engine.ClearBuffer(resetSentenceStart: false));
-                return;
+                return false;
             }
 
             char? translated = TryTranslateKey(vkCode, scanCode, threadId);
@@ -318,6 +465,7 @@ namespace IslandOS.UI
                     if (replacement != null) _applyReplacementCallback(replacement);
                 });
             }
+            return false;
         }
 
         private bool IsProcessSkipped(uint pid)
@@ -384,6 +532,35 @@ namespace IslandOS.UI
             }
         }
 
+        private static void SendMenuMaskKey()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
+            try
+            {
+                var inputs = new Input[]
+                {
+                    new Input
+                    {
+                        type = InputKeyboard,
+                        U = new InputUnion
+                        {
+                            ki = new KeybdInput { wVk = VkMenuMask, wScan = 0, dwFlags = 0, dwExtraInfo = AutocorrectExtraInfoTag }
+                        }
+                    },
+                    new Input
+                    {
+                        type = InputKeyboard,
+                        U = new InputUnion
+                        {
+                            ki = new KeybdInput { wVk = VkMenuMask, wScan = 0, dwFlags = KeyEventFKeyUp, dwExtraInfo = AutocorrectExtraInfoTag }
+                        }
+                    }
+                };
+                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+            }
+            catch { }
+        }
+
         public static void ApplyReplacement(AutocorrectReplacement replacement)
         {
             if (replacement == null) return;
@@ -394,7 +571,51 @@ namespace IslandOS.UI
             {
                 string text = replacement.TextToType ?? string.Empty;
                 int bs = Math.Max(0, replacement.BackspacesToSend);
-                var inputs = new List<Input>((bs + text.Length) * 2);
+                var inputs = new List<Input>((bs + text.Length) * 2 + 4);
+
+                bool leftAltDown = (GetAsyncKeyState(VkLMenu) & 0x8000) != 0;
+                bool rightAltDown = (GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
+                if (leftAltDown || rightAltDown)
+                {
+                    inputs.Add(new Input
+                    {
+                        type = InputKeyboard,
+                        U = new InputUnion
+                        {
+                            ki = new KeybdInput { wVk = VkMenuMask, wScan = 0, dwFlags = 0, dwExtraInfo = AutocorrectExtraInfoTag }
+                        }
+                    });
+                    inputs.Add(new Input
+                    {
+                        type = InputKeyboard,
+                        U = new InputUnion
+                        {
+                            ki = new KeybdInput { wVk = VkMenuMask, wScan = 0, dwFlags = KeyEventFKeyUp, dwExtraInfo = AutocorrectExtraInfoTag }
+                        }
+                    });
+                    if (leftAltDown)
+                    {
+                        inputs.Add(new Input
+                        {
+                            type = InputKeyboard,
+                            U = new InputUnion
+                            {
+                                ki = new KeybdInput { wVk = VkLMenu, wScan = 0, dwFlags = KeyEventFKeyUp, dwExtraInfo = AutocorrectExtraInfoTag }
+                            }
+                        });
+                    }
+                    if (rightAltDown)
+                    {
+                        inputs.Add(new Input
+                        {
+                            type = InputKeyboard,
+                            U = new InputUnion
+                            {
+                                ki = new KeybdInput { wVk = VkRMenu, wScan = 0, dwFlags = KeyEventFKeyUp, dwExtraInfo = AutocorrectExtraInfoTag }
+                            }
+                        });
+                    }
+                }
 
                 for (int i = 0; i < bs; i++)
                 {

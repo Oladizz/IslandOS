@@ -53,7 +53,8 @@ namespace IslandOS.UI
         Help,
         ActiveWindowAction,
         KeepAwakeControl,
-        PickColor
+        PickColor,
+        LiveTextCopy
     }
 
     public sealed class VoiceIntent
@@ -353,6 +354,16 @@ namespace IslandOS.UI
                 lower == "what color is this" || lower == "what colour is this")
             {
                 return VoiceIntent.Match(VoiceIntentKind.PickColor, raw);
+            }
+
+            // 3c. iPhone-style Live Text (copy text from any image on screen)
+            if (lower == "live text" || lower == "copy text from image" || lower == "copy text on image" ||
+                lower == "copy text from screen" || lower == "copy text on screen" ||
+                lower == "copy text" || lower == "extract text" || lower == "extract text from image" ||
+                lower == "extract text from screen" || lower == "ocr" || lower == "scan text" ||
+                lower == "read text on screen" || lower == "read text from image")
+            {
+                return VoiceIntent.Match(VoiceIntentKind.LiveTextCopy, raw);
             }
 
             // 4. Optimize RAM / Memory

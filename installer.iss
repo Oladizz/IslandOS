@@ -48,6 +48,9 @@ Type: files; Name: "{userstartup}\{#MyAppName}.lnk"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "IslandOS"; ValueData: """{app}\{#MyAppExeName}"" --startup"; Flags: uninsdeletevalue; Tasks: startupicon
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\image\shell\IslandOSCopyText"; ValueType: string; ValueName: ""; ValueData: "Copy Text from Image"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\image\shell\IslandOSCopyText"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\image\shell\IslandOSCopyText\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --ocr-image ""%1"""; Flags: uninsdeletekey
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

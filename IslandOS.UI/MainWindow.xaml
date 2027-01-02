@@ -716,6 +716,24 @@
                                 AutomationProperties.Name="Copy screenshot to clipboard">
                             <FontIcon Glyph="&#xE8C8;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                         </Button>
+                        <Button x:Name="ScreenshotCueOcrBtn"
+                                Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
+                                local:IslandStyling.SkipDepthStyling="True"
+                                Background="#222429"
+                                BorderBrush="Transparent"
+                                BorderThickness="0"
+                                CornerRadius="6"
+                                Width="24"
+                                Height="24"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="ScreenshotCueOcr_Click"
+                                ToolTipService.ToolTip="Copy text from screenshot"
+                                AutomationProperties.Name="Copy text from screenshot">
+                            <FontIcon Glyph="&#xE8C1;" FontSize="11" Foreground="#A78BFA" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Button>
                     </StackPanel>
 
                     <!-- Active Screen Recording Controls Pill (Stays compact; never expands dashboard during recording) -->
@@ -812,7 +830,7 @@
                                     VerticalAlignment="Center"
                                     HorizontalContentAlignment="Center"
                                     VerticalContentAlignment="Center"
-                                    ToolTipService.ToolTip="Keep word and add to dictionary"
+                                    ToolTipService.ToolTip="Alt+1 · Keep word &amp; learn"
                                     AutomationProperties.Name="Keep typed word">
                                 <TextBlock x:Name="AutocorrectChip0Text"
                                            Text=""
@@ -838,7 +856,7 @@
                                     VerticalAlignment="Center"
                                     HorizontalContentAlignment="Center"
                                     VerticalContentAlignment="Center"
-                                    ToolTipService.ToolTip="Apply suggestion"
+                                    ToolTipService.ToolTip="Tab or Alt+2 · Apply suggestion"
                                     AutomationProperties.Name="Primary autocorrect suggestion">
                                 <TextBlock x:Name="AutocorrectChip1Text"
                                            Text=""
@@ -865,7 +883,7 @@
                                     VerticalAlignment="Center"
                                     HorizontalContentAlignment="Center"
                                     VerticalContentAlignment="Center"
-                                    ToolTipService.ToolTip="Apply alternate suggestion"
+                                    ToolTipService.ToolTip="Alt+3 · Apply alternate suggestion"
                                     AutomationProperties.Name="Alternate autocorrect suggestion">
                                 <TextBlock x:Name="AutocorrectChip2Text"
                                            Text=""
@@ -1108,6 +1126,7 @@
 
                             <!-- Overflow menu keeps secondary modules one click away when Compact Tabs is enabled -->
                             <Button x:Name="MoreTabsButton"
+                                    Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
                                     local:IslandStyling.SkipDepthStyling="True"
                                     Visibility="Collapsed"
                                     Background="Transparent"
@@ -1117,6 +1136,8 @@
                                     MinWidth="30"
                                     Height="30"
                                     Padding="0"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
                                     HorizontalContentAlignment="Stretch"
                                     VerticalContentAlignment="Stretch"
                                     KeyDown="TopNavItem_KeyDown"
@@ -1475,6 +1496,7 @@
                                 </Grid>
 
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <controls:AccessibleIconButton x:Name="ClipboardLiveTextBtn" Click="ClipboardLiveText_Click" AccessibleName="Copy text from screen (Live Text)" Glyph="&#xE8C1;" GlyphSize="12.5" GlyphForeground="#A78BFA" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                     <controls:AccessibleIconButton x:Name="ClipboardColorPickerBtn" Click="ClipboardColorPicker_Click" AccessibleName="Pick screen color" Glyph="&#xEF3C;" GlyphSize="12.5" GlyphForeground="#38BDF8" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                     <controls:AccessibleIconButton x:Name="ClipboardSearchToggleBtn" Click="ClipboardSearchToggle_Click" AccessibleName="Search clipboard" Glyph="&#xE721;" GlyphSize="12.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="32" Height="32" Padding="0"/>
                                     <controls:AccessibleIconButton Click="ClearClipboard_Click" AccessibleName="Clear clipboard" Glyph="&#xE74D;" GlyphSize="12.5" GlyphForeground="#8E95A2" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="32" Height="32" Padding="0"/>
@@ -2768,7 +2790,10 @@
                                             <TextBlock Text="Autocorrect" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold"/>
                                             <TextBlock x:Name="AutocorrectStatusText" Text="Active · Android-style typing" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
-                                        <ToggleButton x:Name="AutocorrectEnabledBtn" Grid.Column="1" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectEnabled_Click" Height="26" Padding="9,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="11" FontWeight="SemiBold" Content="On" AutomationProperties.Name="Desktop autocorrect"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <Button x:Name="AutocorrectClearLearnedBtn" Style="{StaticResource IslandInteractiveSurfaceButtonStyle}" local:IslandStyling.SkipDepthStyling="True" Visibility="Collapsed" Click="AutocorrectClearLearned_Click" Height="26" Padding="7,0" CornerRadius="6" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" Foreground="#94A3B8" FontSize="10.5" Content="Clear" ToolTipService.ToolTip="Clear learned autocorrect words and corrections" AutomationProperties.Name="Clear learned autocorrect words"/>
+                                            <ToggleButton x:Name="AutocorrectEnabledBtn" Style="{StaticResource IslandToggleChipStyle}" IsChecked="True" Click="AutocorrectEnabled_Click" Height="26" Padding="9,0" CornerRadius="6" Background="#2638BDF8" BorderBrush="Transparent" BorderThickness="0" Foreground="#E0F2FE" FontSize="11" FontWeight="SemiBold" Content="On" AutomationProperties.Name="Desktop autocorrect"/>
+                                        </StackPanel>
                                     </Grid>
                                     <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>

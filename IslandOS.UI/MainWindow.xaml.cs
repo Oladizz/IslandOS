@@ -598,6 +598,9 @@ namespace IslandOS.UI
         private bool _autocorrectDoubleSpacePeriod = true;
         private bool _autocorrectSkipCodeApps = true;
         private List<string> _autocorrectIgnoredWords = new List<string>();
+        private Dictionary<string, string> _autocorrectLearnedPairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private LiveTextOverlaySession _activeLiveTextSession;
+        private bool _isLiveTextLaunching;
         private bool _autocorrectBarVisible = false;
         private int _autocorrectFixesCount = 0;
         private IntPtr _lastAutoTriggeredHwnd = IntPtr.Zero;
@@ -640,6 +643,7 @@ namespace IslandOS.UI
         private bool _navIndicatorFallbackQueued;
         private bool _hasPositionedNavIndicator;
         private double _lastNavIndicatorWidth = 30.0;
+        private int _navIndicatorAnimVersion;
         private bool _effectiveFoldOverflowTabs = false;
         private bool? _lastRenderedVolumeMuted;
         private bool? _lastRenderedMicMuted;
@@ -1091,6 +1095,19 @@ namespace IslandOS.UI
                 ExpandedContent.SizeChanged += ExpandedContent_SizeChanged;
                 NotificationBanner.SizeChanged += NotificationBanner_SizeChanged;
                 NavStack.SizeChanged += OnNavStackSizeChanged;
+                FrameworkElement[] navTabButtons =
+                {
+                    SpotifyTab, SystemTab, DataGuardTab, RecordTab, VoiceTab,
+                    CalendarTab, TasksTab, ClipboardTab, ShelfTab, PomodoroTab,
+                    MoreTabsButton
+                };
+                foreach (var navTabBtn in navTabButtons)
+                {
+                    if (navTabBtn != null)
+                    {
+                        navTabBtn.SizeChanged += OnNavTabSizeChanged;
+                    }
+                }
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _localAppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslandOS");
@@ -1230,6 +1247,10 @@ namespace IslandOS.UI
                     SetupWifiMonitorAsync());
                 InitializeSystemNotificationListener();
                 EnsureAutocorrectInitialized();
+                if (!Program.IsSmokeTest)
+                {
+                    _ = Task.Run(LiveTextOcrService.EnsureExplorerContextMenuRegistered);
+                }
 
                 // Wave 3: compact managed heap if still collapsed and idle without paging out hot UI code
                 await Task.Delay(8000);
@@ -3042,7 +3063,7 @@ namespace IslandOS.UI
             {
                 if (_hardwareMonitorsDisposed || _isHidden || _hwnd == IntPtr.Zero || hwnd == _hwnd) return;
                 if (eventType != EVENT_SYSTEM_FOREGROUND) return;
-                _autocorrectEngine?.ClearBuffer();
+                _autocorrectEngine?.ClearBuffer(resetSentenceStart: true, clearSessionIgnored: true);
                 DispatcherQueue?.TryEnqueue(EnsureAlwaysOnTop);
             }
             catch (Exception ex)
@@ -3345,6 +3366,11 @@ namespace IslandOS.UI
                             {
                                 _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
                                 DispatcherQueue.TryEnqueue(() => _ = LaunchColorPickerAsync());
+                            }
+                            else if (hotkeyAction == HotkeyAction.LiveTextCopy)
+                            {
+                                _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
+                                DispatcherQueue.TryEnqueue(() => _ = LaunchLiveTextAsync());
                             }
                             else if (hotkeyAction == HotkeyAction.VoiceDictate || hotkeyAction == HotkeyAction.VoiceAssistant)
                             {
@@ -4182,7 +4208,7 @@ namespace IslandOS.UI
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.ScreenshotCue:
-                        _targetWidth = 152;
+                        _targetWidth = 182;
                         _targetHeight = 42;
                         break;
                     case CollapsedLayerKind.AutocorrectBar:
@@ -7926,6 +7952,22 @@ namespace IslandOS.UI
             }
         }
 
+        private void OnNavTabSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (!_isExpanded || ExpandedContent?.Visibility != Visibility.Visible || _hardwareMonitorsDisposed || _isExiting)
+            {
+                return;
+            }
+
+            FrameworkElement activeTarget = ResolveNavIndicatorTarget(_activeTab, _effectiveFoldOverflowTabs, out _);
+            if (ReferenceEquals(sender, activeTarget) &&
+                e.NewSize.Width > 0 &&
+                Math.Abs(Math.Round(e.NewSize.Width) - _lastNavIndicatorWidth) > 0.5)
+            {
+                ScheduleNavIndicatorResync();
+            }
+        }
+
         private void UnhookNavIndicatorLayoutUpdated()
         {
             if (_navIndicatorLayoutHooked && NavStack != null)
@@ -8012,11 +8054,16 @@ namespace IslandOS.UI
 
                 if (target == null)
                 {
+                    ++_navIndicatorAnimVersion;
                     if (visual == null || compositor == null || !effectiveAnimate)
                     {
                         if (visual != null)
                         {
+                            visual.StopAnimation("Translation.X");
+                            visual.StopAnimation("Scale");
+                            visual.StopAnimation("Scale.X");
                             visual.StopAnimation("Opacity");
+                            visual.Scale = Vector3.One;
                             visual.Opacity = 0.0f;
                         }
                         NavSelectionIndicator.Opacity = 0.0;
@@ -8024,7 +8071,10 @@ namespace IslandOS.UI
                     else
                     {
                         NavSelectionIndicator.Opacity = 1.0;
+                        visual.StopAnimation("Scale");
+                        visual.StopAnimation("Scale.X");
                         visual.StopAnimation("Opacity");
+                        visual.Scale = Vector3.One;
                         ScalarKeyFrameAnimation fadeOut = compositor.CreateScalarKeyFrameAnimation();
                         fadeOut.InsertKeyFrame(1.0f, 0.0f);
                         fadeOut.Duration = TimeSpan.FromMilliseconds(IslandLayoutMath.TabCrossfadeDurationMs);
@@ -8092,9 +8142,11 @@ namespace IslandOS.UI
 
                 if (visual == null || compositor == null || !effectiveAnimate)
                 {
+                    ++_navIndicatorAnimVersion;
                     if (visual != null)
                     {
                         visual.StopAnimation("Translation.X");
+                        visual.StopAnimation("Scale");
                         visual.StopAnimation("Scale.X");
                         visual.StopAnimation("Opacity");
                         visual.Scale = Vector3.One;
@@ -8105,7 +8157,9 @@ namespace IslandOS.UI
                 }
                 else
                 {
+                    int animVersion = ++_navIndicatorAnimVersion;
                     visual.StopAnimation("Translation.X");
+                    visual.StopAnimation("Scale");
                     visual.StopAnimation("Scale.X");
                     visual.StopAnimation("Opacity");
                     visual.CenterPoint = new Vector3(0.0f, 15.0f, 0.0f);
@@ -8114,31 +8168,65 @@ namespace IslandOS.UI
                         visual.Properties.InsertVector3("Translation", new Vector3((float)targetX, 0.0f, 0.0f));
                     }
 
-                    float startScaleX = (float)Math.Clamp(prevWidth / Math.Max(1.0, newWidth), 0.35, 1.8);
-                    visual.Scale = new Vector3(startScaleX, 1.0f, 1.0f);
+                    float startScaleX = (float)Math.Clamp(prevWidth / Math.Max(1.0, newWidth), 0.45, 1.5);
+                    CubicBezierEasingFunction easeOut = compositor.CreateCubicBezierEasingFunction(
+                        new Vector2(0.22f, 1.0f),
+                        new Vector2(0.36f, 1.0f));
+                    TimeSpan duration = TimeSpan.FromMilliseconds(175);
 
-                    SpringScalarNaturalMotionAnimation slideSpring = compositor.CreateSpringScalarAnimation();
-                    slideSpring.FinalValue = (float)targetX;
-                    slideSpring.DampingRatio = 0.92f;
-                    slideSpring.Period = TimeSpan.FromMilliseconds(165);
-                    visual.StartAnimation("Translation.X", slideSpring);
+                    ScalarKeyFrameAnimation slideAnim = compositor.CreateScalarKeyFrameAnimation();
+                    slideAnim.InsertKeyFrame(1.0f, (float)targetX, easeOut);
+                    slideAnim.Duration = duration;
 
-                    SpringScalarNaturalMotionAnimation widthSpring = compositor.CreateSpringScalarAnimation();
-                    widthSpring.InitialValue = startScaleX;
-                    widthSpring.FinalValue = 1.0f;
-                    widthSpring.DampingRatio = 0.92f;
-                    widthSpring.Period = TimeSpan.FromMilliseconds(165);
-                    visual.StartAnimation("Scale.X", widthSpring);
+                    Vector3KeyFrameAnimation scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                    scaleAnim.InsertKeyFrame(0.0f, new Vector3(startScaleX, 1.0f, 1.0f));
+                    scaleAnim.InsertKeyFrame(1.0f, Vector3.One, easeOut);
+                    scaleAnim.Duration = duration;
 
                     ScalarKeyFrameAnimation fadeIn = compositor.CreateScalarKeyFrameAnimation();
-                    fadeIn.InsertKeyFrame(1.0f, 1.0f);
+                    fadeIn.InsertKeyFrame(1.0f, 1.0f, easeOut);
                     fadeIn.Duration = TimeSpan.FromMilliseconds(IslandLayoutMath.TabCrossfadeDurationMs);
+
+                    float finalX = (float)targetX;
+                    CompositionScopedBatch batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+                    visual.StartAnimation("Translation.X", slideAnim);
+                    visual.StartAnimation("Scale", scaleAnim);
                     visual.StartAnimation("Opacity", fadeIn);
+                    batch.Completed += (_, _) =>
+                    {
+                        try { batch.Dispose(); } catch { }
+                        if (_hardwareMonitorsDisposed || _isExiting || _navIndicatorAnimVersion != animVersion) return;
+                        try
+                        {
+                            visual.StopAnimation("Translation.X");
+                            visual.StopAnimation("Scale");
+                            visual.StopAnimation("Opacity");
+                            visual.Scale = Vector3.One;
+                            visual.Properties.InsertVector3("Translation", new Vector3(finalX, 0.0f, 0.0f));
+                            visual.Opacity = 1.0f;
+                        }
+                        catch { }
+                    };
+                    batch.End();
                 }
             }
             catch (Exception ex)
             {
                 ReportUiCompositionFailure("MainWindow.UpdateNavSelectionIndicator failed", ex);
+                try
+                {
+                    Visual fallbackVisual = ElementCompositionPreview.GetElementVisual(NavSelectionIndicator);
+                    if (fallbackVisual != null)
+                    {
+                        fallbackVisual.StopAnimation("Translation.X");
+                        fallbackVisual.StopAnimation("Scale");
+                        fallbackVisual.StopAnimation("Scale.X");
+                        fallbackVisual.StopAnimation("Opacity");
+                        fallbackVisual.Scale = Vector3.One;
+                        fallbackVisual.Opacity = target == null ? 0.0f : 1.0f;
+                    }
+                }
+                catch { }
             }
         }
 
@@ -8939,6 +9027,7 @@ namespace IslandOS.UI
             string pinShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PinActiveWindow);
             string awakeShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.ToggleKeepAwake);
             string pickColorShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.PickColor);
+            string liveTextShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.LiveTextCopy);
             string quickCommandShortcut = _hotkeyManager.GetActiveShortcutDisplay(HotkeyAction.QuickCommand);
 
             if (VoiceAssistantCommandBox != null)
@@ -8951,6 +9040,14 @@ namespace IslandOS.UI
                     string.IsNullOrWhiteSpace(quickCommandShortcut)
                         ? "Calculate math, convert units or timezones, or run IslandOS commands"
                         : $"Command & calculator bar ({quickCommandShortcut})");
+            }
+
+            if (ClipboardLiveTextBtn != null)
+            {
+                string liveTextTip = string.IsNullOrWhiteSpace(liveTextShortcut)
+                    ? "Copy text from screen (Live Text)"
+                    : $"Copy text from screen ({liveTextShortcut})";
+                ToolTipService.SetToolTip(ClipboardLiveTextBtn, liveTextTip);
             }
 
             if (ClipboardColorPickerBtn != null)
@@ -9090,8 +9187,13 @@ namespace IslandOS.UI
                         _autocorrectDoubleSpacePeriod = doc.AutocorrectDoubleSpacePeriod;
                         _autocorrectSkipCodeApps = doc.AutocorrectSkipCodeApps;
                         _autocorrectIgnoredWords = doc.AutocorrectIgnoredWords != null
-                            ? doc.AutocorrectIgnoredWords.Where(static w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList()
+                            ? doc.AutocorrectIgnoredWords.Where(static w => !string.IsNullOrWhiteSpace(w)).Distinct(StringComparer.OrdinalIgnoreCase).Take(AndroidAutocorrectEngine.MaxLearnedWords).ToList()
                             : new List<string>();
+                        _autocorrectLearnedPairs = doc.AutocorrectLearnedPairs != null
+                            ? new Dictionary<string, string>(
+                                doc.AutocorrectLearnedPairs.Where(static kv => !string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value)).Take(AndroidAutocorrectEngine.MaxLearnedPairs),
+                                StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                         if (!string.IsNullOrWhiteSpace(doc.PreferredMusicApp))
                         {
                             _preferredMusicApp = doc.PreferredMusicApp;
@@ -9231,6 +9333,9 @@ namespace IslandOS.UI
                     AutocorrectIgnoredWords = (_autocorrectEngine != null
                         ? _autocorrectEngine.GetPersonalIgnoredWords().ToList()
                         : _autocorrectIgnoredWords) ?? new List<string>(),
+                    AutocorrectLearnedPairs = (_autocorrectEngine != null
+                        ? new Dictionary<string, string>(_autocorrectEngine.GetLearnedPairs(), StringComparer.OrdinalIgnoreCase)
+                        : _autocorrectLearnedPairs) ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
                     PreferredMusicApp = _preferredMusicApp,
                     Hotkeys = _hotkeyManager.GetSettingsSnapshot(),
                     MutedBackgroundTrayApps = _mutedBackgroundTrayApps.OrderBy(static x => x, StringComparer.OrdinalIgnoreCase).ToList()
@@ -11100,6 +11205,12 @@ namespace IslandOS.UI
                 if (_autocorrectEngine != null)
                 {
                     _autocorrectEngine.SuggestionsChanged -= OnAutocorrectSuggestionsChanged;
+                    _autocorrectEngine.LearnedDictionaryChanged -= OnAutocorrectLearnedDictionaryChanged;
+                }
+                if (_activeLiveTextSession != null)
+                {
+                    _activeLiveTextSession.Dispose();
+                    _activeLiveTextSession = null;
                 }
                 if (_spellCheckProvider != null)
                 {
@@ -14083,6 +14194,122 @@ namespace IslandOS.UI
                 ClipboardSearchBox.Text = "";
                 _clipboardSearchDebounceTimer?.Stop();
                 RefreshClipboardFilter();
+            }
+        }
+
+        private void ClipboardLiveText_Click(object sender, RoutedEventArgs e)
+        {
+            PlayTactileButtonClick();
+            _ = LaunchLiveTextAsync();
+        }
+
+        private async Task LaunchLiveTextAsync()
+        {
+            if (_activeLiveTextSession != null)
+            {
+                try { _activeLiveTextSession.Dispose(); } catch { }
+                _activeLiveTextSession = null;
+                return;
+            }
+
+            if (_isLiveTextLaunching) return;
+            _isLiveTextLaunching = true;
+
+            ColorPickerSnapshot snapshot = null;
+            LiveTextOverlaySession session = null;
+
+            try
+            {
+                if (!_isExpanded)
+                {
+                    _focusCoordinator.CapturePreviousForegroundWindow(_hwnd);
+                }
+                else
+                {
+                    CollapseIsland(restorePreviousFocus: false);
+                    await Task.Delay(50);
+                }
+
+                var monitors = GetConnectedMonitors();
+                VirtualDesktopBounds desktopBounds = ColorPickerGeometry.ComputeVirtualDesktopBounds(monitors);
+
+                var capture = await ScreenshotService.CaptureVirtualDesktopSnapshotAsync(
+                    desktopBounds.X,
+                    desktopBounds.Y,
+                    desktopBounds.Width,
+                    desktopBounds.Height,
+                    _hwnd,
+                    _isRecordingActive);
+
+                if (!capture.Ok || capture.Snapshot == null)
+                {
+                    ShowNotificationBanner(
+                        "LIVE TEXT",
+                        "Could not capture screen",
+                        string.IsNullOrWhiteSpace(capture.Error) ? "Screen capture failed." : capture.Error,
+                        "\uE8C1",
+                        "Clipboard",
+                        isPassive: false);
+                    return;
+                }
+
+                snapshot = capture.Snapshot;
+                if (monitors == null || monitors.Count == 0)
+                {
+                    monitors = new[]
+                    {
+                        new DisplayMonitorInfo("primary", "Display 1", snapshot.OriginX, snapshot.OriginY, snapshot.Width, snapshot.Height, true)
+                    };
+                }
+
+                session = new LiveTextOverlaySession(snapshot, monitors);
+                _activeLiveTextSession = session;
+
+                LiveTextResult result = await session.RunAsync();
+
+                if (result.Copied && !string.IsNullOrWhiteSpace(result.ExtractedText))
+                {
+                    try
+                    {
+                        var dp = new DataPackage();
+                        dp.SetText(result.ExtractedText);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    }
+                    catch
+                    {
+                        LiveTextOcrService.TrySetWin32ClipboardText(result.ExtractedText);
+                    }
+
+                    _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+
+                    ShowNotificationBanner(
+                        "LIVE TEXT",
+                        result.WordCount == 1 ? "Copied 1 word" : $"Copied {result.WordCount} words",
+                        "Text copied to clipboard",
+                        "\uE8C1",
+                        "Clipboard",
+                        isPassive: false);
+                }
+                else
+                {
+                    _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("Live Text OCR failed", ex);
+                _focusCoordinator.TryRestorePreviousForegroundWindow(_hwnd, restorePreviousFocus: true);
+            }
+            finally
+            {
+                if (ReferenceEquals(_activeLiveTextSession, session))
+                {
+                    _activeLiveTextSession = null;
+                }
+                try { session?.Dispose(); } catch { }
+                try { snapshot?.Dispose(); } catch { }
+                _isLiveTextLaunching = false;
             }
         }
 
@@ -19617,6 +19844,69 @@ namespace IslandOS.UI
             });
         }
 
+        private void ScreenshotCueOcr_Click(object sender, RoutedEventArgs e)
+        {
+            RunUiAction(nameof(ScreenshotCueOcr_Click), async () =>
+            {
+                PlayTactileButtonClick();
+                string filePath = await ResolveActiveScreenshotFilePathAsync();
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    return;
+                }
+
+                var (ok, text, wordCount, error) = await LiveTextOcrService.RecognizeImageFileAsync(filePath);
+                if (!ok)
+                {
+                    ShowNotificationBanner(
+                        "LIVE TEXT",
+                        "Could not read text",
+                        string.IsNullOrWhiteSpace(error) ? "OCR failed." : error,
+                        "\uE8C1",
+                        "Clipboard",
+                        isPassive: false);
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    ShowNotificationBanner(
+                        "LIVE TEXT",
+                        "No text found",
+                        "No readable text was detected in this screenshot.",
+                        "\uE8C1",
+                        "Clipboard",
+                        isPassive: false);
+                    return;
+                }
+
+                try
+                {
+                    var dp = new DataPackage();
+                    dp.SetText(text);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                }
+                catch
+                {
+                    LiveTextOcrService.TrySetWin32ClipboardText(text);
+                }
+
+                _accessibilityAnnouncer?.AnnounceStatus($"Copied {wordCount} words from screenshot", actionCompleted: true);
+                if (_cueCoordinator?.ActiveCueKind == EphemeralCueKind.ScreenshotCue)
+                {
+                    _cueCoordinator.DismissActive(promoteNext: true);
+                }
+                ShowNotificationBanner(
+                    "LIVE TEXT",
+                    wordCount == 1 ? "Copied 1 word" : $"Copied {wordCount} words",
+                    "Extracted from screenshot",
+                    "\uE8C1",
+                    "Clipboard",
+                    isPassive: false);
+            });
+        }
+
         private void OnBrowserDownloadsSnapshotChanged(DownloadsWatcherSnapshot snapshot)
         {
             _unifiedDownloadFeed?.ReportBrowserSnapshot(snapshot);
@@ -20769,12 +21059,15 @@ namespace IslandOS.UI
 
                 _autocorrectEngine = new AndroidAutocorrectEngine(_spellCheckProvider);
                 _autocorrectEngine.LoadPersonalIgnoredWords(_autocorrectIgnoredWords);
+                _autocorrectEngine.LoadLearnedPairs(_autocorrectLearnedPairs);
                 _autocorrectEngine.SuggestionsChanged += OnAutocorrectSuggestionsChanged;
+                _autocorrectEngine.LearnedDictionaryChanged += OnAutocorrectLearnedDictionaryChanged;
 
                 _autocorrectSuggestionHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
                 _autocorrectSuggestionHideTimer.Tick += (_, _) =>
                 {
                     _autocorrectSuggestionHideTimer?.Stop();
+                    _autocorrectEngine?.DismissSuggestions();
                     if (_autocorrectBarVisible)
                     {
                         _autocorrectBarVisible = false;
@@ -20807,6 +21100,31 @@ namespace IslandOS.UI
             {
                 UiExceptionGuard.LogException("MainWindow.EnsureAutocorrectInitialized failed", ex);
             }
+        }
+
+        private void OnAutocorrectLearnedDictionaryChanged()
+        {
+            if (_hardwareMonitorsDisposed || _isExiting) return;
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (_hardwareMonitorsDisposed || _isExiting || _autocorrectEngine == null) return;
+                _autocorrectIgnoredWords = _autocorrectEngine.GetPersonalIgnoredWords().ToList();
+                _autocorrectLearnedPairs = new Dictionary<string, string>(
+                    _autocorrectEngine.GetLearnedPairs(),
+                    StringComparer.OrdinalIgnoreCase);
+                SyncAutocorrectUi();
+                SaveSettings();
+            });
+        }
+
+        private void AutocorrectClearLearned_Click(object sender, RoutedEventArgs e)
+        {
+            PlayTactileButtonClick();
+            _autocorrectIgnoredWords.Clear();
+            _autocorrectLearnedPairs.Clear();
+            _autocorrectEngine?.ClearLearnedData();
+            SyncAutocorrectUi();
+            SaveSettings();
         }
 
         private void SyncAutocorrectSettingsToEngine()
@@ -20866,6 +21184,15 @@ namespace IslandOS.UI
             ApplyChip(AutocorrectDoubleSpaceChipBtn, _autocorrectDoubleSpacePeriod);
             ApplyChip(AutocorrectSkipCodeChipBtn, _autocorrectSkipCodeApps);
 
+            int learnedCount = _autocorrectEngine != null
+                ? _autocorrectEngine.LearnedWordCount
+                : (_autocorrectIgnoredWords.Count + _autocorrectLearnedPairs.Count);
+
+            if (AutocorrectClearLearnedBtn != null)
+            {
+                AutocorrectClearLearnedBtn.Visibility = learnedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+
             if (AutocorrectStatusText != null)
             {
                 if (!_autocorrectEnabled)
@@ -20877,9 +21204,22 @@ namespace IslandOS.UI
                     string provider = _spellCheckProvider?.IsAvailable == true
                         ? _spellCheckProvider.ProviderName
                         : "Built-in Dictionary";
-                    AutocorrectStatusText.Text = _autocorrectFixesCount > 0
-                        ? $"On · {provider} · {_autocorrectFixesCount} fixed"
-                        : $"On · {provider}";
+                    if (learnedCount > 0 && _autocorrectFixesCount > 0)
+                    {
+                        AutocorrectStatusText.Text = $"On · {provider} · {learnedCount} learned · {_autocorrectFixesCount} fixed";
+                    }
+                    else if (learnedCount > 0)
+                    {
+                        AutocorrectStatusText.Text = $"On · {provider} · {learnedCount} learned";
+                    }
+                    else if (_autocorrectFixesCount > 0)
+                    {
+                        AutocorrectStatusText.Text = $"On · {provider} · {_autocorrectFixesCount} fixed";
+                    }
+                    else
+                    {
+                        AutocorrectStatusText.Text = $"On · {provider}";
+                    }
                 }
             }
         }
@@ -20916,6 +21256,36 @@ namespace IslandOS.UI
                     AutocorrectChip2Text.Text = hasThird ? snapshot.Suggestions[2] : string.Empty;
                     AutocorrectChip2Btn.Visibility = hasThird ? Visibility.Visible : Visibility.Collapsed;
                 }
+
+                int selectedIdx = (snapshot.SelectedIndex >= 0 && snapshot.SelectedIndex < snapshot.Suggestions.Count)
+                    ? snapshot.SelectedIndex
+                    : 1;
+                var activeBg = GetCachedBrush(0x36, 0x38, 0xBD, 0xF8);
+                var inactiveBg = GetCachedBrush(0x1A, 0xFF, 0xFF, 0xFF);
+                var activeFg = GetCachedBrush(0xFF, 0xF8, 0xFA, 0xFC);
+                var inactiveFg = GetCachedBrush(0xFF, 0xCB, 0xD5, 0xE1);
+                var transparent = GetCachedBrush(0, 0, 0, 0);
+
+                void StyleChip(Button btn, TextBlock tb, bool isSelected)
+                {
+                    if (btn != null)
+                    {
+                        btn.Background = isSelected ? activeBg : inactiveBg;
+                        btn.BorderBrush = transparent;
+                        btn.BorderThickness = new Thickness(0);
+                    }
+                    if (tb != null)
+                    {
+                        tb.Foreground = isSelected ? activeFg : inactiveFg;
+                        tb.FontWeight = isSelected
+                            ? Microsoft.UI.Text.FontWeights.SemiBold
+                            : Microsoft.UI.Text.FontWeights.Normal;
+                    }
+                }
+
+                StyleChip(AutocorrectChip0Btn, AutocorrectChip0Text, selectedIdx == 0);
+                StyleChip(AutocorrectChip1Btn, AutocorrectChip1Text, selectedIdx == 1);
+                StyleChip(AutocorrectChip2Btn, AutocorrectChip2Text, selectedIdx == 2);
 
                 _autocorrectBarVisible = true;
                 _autocorrectSuggestionHideTimer?.Stop();
@@ -22182,6 +22552,13 @@ namespace IslandOS.UI
                         break;
                     }
 
+                    case VoiceIntentKind.LiveTextCopy:
+                    {
+                        _ = LaunchLiveTextAsync();
+                        reply = "Opened Live Text OCR.";
+                        break;
+                    }
+
                     case VoiceIntentKind.OpenScreenshotsFolder:
                     {
                         string dir = ScreenshotPathHelper.GetDefaultScreenshotsDirectory();
@@ -22738,7 +23115,7 @@ namespace IslandOS.UI
             if (depth == 0)
             {
                 SetVoiceTranscript(finalReply);
-                if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot && intent.Kind != VoiceIntentKind.PickColor)
+                if (!_isExpanded && intent.Kind != VoiceIntentKind.TakeScreenshot && intent.Kind != VoiceIntentKind.PickColor && intent.Kind != VoiceIntentKind.LiveTextCopy)
                 {
                     ShowNotificationBanner("LOLA", rawTrimmed, finalReply, "\uE720", "Voice");
                 }

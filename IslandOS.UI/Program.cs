@@ -113,6 +113,12 @@ namespace IslandOS.UI
                 return;
             }
 
+            if (dispatchPlan.Route == StartupRouteKind.OcrImageCli)
+            {
+                Environment.ExitCode = LiveTextOcrService.RunOcrImageCli(dispatchPlan.CliCommandText);
+                return;
+            }
+
             var launchOptions = dispatchPlan.LaunchOptions;
             IsAutoStartupLaunch = launchOptions.IsAutoStartup;
             IsSmokeTest = launchOptions.IsSmokeTest;

@@ -34,6 +34,7 @@ namespace IslandOS.UI
         public bool AutocorrectDoubleSpacePeriod { get; set; } = true;
         public bool AutocorrectSkipCodeApps { get; set; } = true;
         public System.Collections.Generic.List<string> AutocorrectIgnoredWords { get; set; } = new System.Collections.Generic.List<string>();
+        public System.Collections.Generic.Dictionary<string, string> AutocorrectLearnedPairs { get; set; } = new System.Collections.Generic.Dictionary<string, string>();
         public PersistedHotkeySettings Hotkeys { get; set; }
         public System.Collections.Generic.List<string> MutedBackgroundTrayApps { get; set; } = new System.Collections.Generic.List<string>();
     }

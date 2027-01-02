@@ -19,7 +19,8 @@ namespace IslandOS.UI
         PinActiveWindow = 10,
         ToggleKeepAwake = 11,
         PickColor = 12,
-        QuickCommand = 13
+        QuickCommand = 13,
+        LiveTextCopy = 14
     }
 
     public enum HotkeyScope
@@ -252,6 +253,7 @@ namespace IslandOS.UI
             new HotkeyActionMetadata(HotkeyAction.PinActiveWindow, "Pin / Unpin Active Window", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift, 0x54),
             new HotkeyActionMetadata(HotkeyAction.ToggleKeepAwake, "Toggle Keep Awake", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift, 0x4B),
             new HotkeyActionMetadata(HotkeyAction.PickColor, "Pick Screen Color", HotkeyScope.Always, HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift, 0x43),
+            new HotkeyActionMetadata(HotkeyAction.LiveTextCopy, "Live Text (Copy Text from Image)", HotkeyScope.Always, HotkeyModifiers.Win | HotkeyModifiers.Shift, 0x54),
             new HotkeyActionMetadata(HotkeyAction.RecordPauseResume, "Pause / Resume Recording", HotkeyScope.RecordingSession, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x50),
             new HotkeyActionMetadata(HotkeyAction.RecordToggleMic, "Toggle Microphone", HotkeyScope.RecordingSession, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x4D),
             new HotkeyActionMetadata(HotkeyAction.RecordToggleNoiseCancellation, "Toggle Noise Cancellation", HotkeyScope.RecordingSession, HotkeyModifiers.Control | HotkeyModifiers.Shift, 0x4E),

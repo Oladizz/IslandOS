@@ -724,6 +724,7 @@ namespace IslandOS.UI
                 VoiceIntentKind.CheckForUpdates => "Check for IslandOS updates",
                 VoiceIntentKind.LockScreen => "Lock Windows screen",
                 VoiceIntentKind.TakeScreenshot => "Take a screenshot",
+                VoiceIntentKind.LiveTextCopy => "Copy text from screen (Live Text)",
                 VoiceIntentKind.OpenScreenshotsFolder => "Open screenshots folder",
                 VoiceIntentKind.IslandWindowControl => $"Island window: {intent.Target.Replace('_', ' ')}",
                 VoiceIntentKind.IslandSettingToggle => $"Set {intent.Target.Replace('_', ' ')} {(intent.BoolValue == true ? "on" : "off")}",

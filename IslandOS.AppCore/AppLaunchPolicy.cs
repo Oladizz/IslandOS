@@ -8,7 +8,8 @@ namespace IslandOS.UI
     {
         NormalUi,
         DataGuardHelper,
-        RecorderCliCommand
+        RecorderCliCommand,
+        OcrImageCli
     }
 
     public sealed class StartupDispatchPlan
@@ -95,6 +96,19 @@ namespace IslandOS.UI
                 {
                     Route = StartupRouteKind.RecorderCliCommand,
                     CliCommandText = string.Join(" ", args, 1, args.Length - 1)
+                };
+            }
+
+            if (args != null && args.Length >= 2 &&
+                string.Equals(args[0], LiveTextSelectionEngine.OcrImageCliFlag, StringComparison.OrdinalIgnoreCase))
+            {
+                string imagePath = args.Length == 2
+                    ? args[1]
+                    : string.Join(" ", args, 1, args.Length - 1);
+                return new StartupDispatchPlan
+                {
+                    Route = StartupRouteKind.OcrImageCli,
+                    CliCommandText = imagePath
                 };
             }
 
