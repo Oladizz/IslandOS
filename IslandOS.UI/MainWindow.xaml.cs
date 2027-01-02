@@ -612,7 +612,12 @@ namespace IslandOS.UI
         private int _tabPanelTransitionVersion;
         private FrameworkElement _activeVisiblePanel;
         private FrameworkElement _outgoingFadingPanel;
+        private readonly Dictionary<string, double> _cachedExpandedTabHeights = new(StringComparer.Ordinal);
+        private readonly HashSet<FrameworkElement> _trackedTabPanelSizeChanged = new();
         private bool _pendingExpandedResizeAfterTabFade;
+        private bool _isSwitchingTab;
+        private bool _expandedHeightSyncQueued;
+        private bool _navIndicatorResyncQueued;
         private bool _hasPositionedNavIndicator;
         private bool _effectiveFoldOverflowTabs = true;
         private bool? _lastRenderedVolumeMuted;
@@ -1059,6 +1064,8 @@ namespace IslandOS.UI
                 this.Closed += MainWindow_Closed;
                 RootGrid.Loaded += OnWindowLoaded;
                 ExpandedContent.SizeChanged += ExpandedContent_SizeChanged;
+                NotificationBanner.SizeChanged += NotificationBanner_SizeChanged;
+                NavStack.SizeChanged += OnNavStackSizeChanged;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _localAppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslandOS");
@@ -3645,47 +3652,158 @@ namespace IslandOS.UI
             PlaceCanvasWindow();
         }
 
-        private double MeasureExpandedHeight(double logicalWidth)
+        private double TryComputeActualExpandedContentHeight()
         {
-            if (ExpandedContent == null || !ExpandedContent.IsLoaded || ExpandedContent.XamlRoot == null)
+            if (ExpandedContent == null ||
+                !ExpandedContent.IsLoaded ||
+                ExpandedContent.XamlRoot == null ||
+                ExpandedContent.Visibility != Visibility.Visible)
             {
-                return IslandLayoutMath.ClampExpandedHeight(Math.Ceiling(ExpandedContent?.ActualHeight ?? 0));
+                return 0;
             }
+
             if (_outgoingFadingPanel != null &&
                 _activeVisiblePanel != null &&
                 _outgoingFadingPanel != _activeVisiblePanel &&
-                _outgoingFadingPanel.Visibility == Visibility.Visible &&
-                TopNav != null &&
-                TopCommandBarContainer != null &&
-                ContentArea != null)
+                _outgoingFadingPanel.Visibility == Visibility.Visible)
             {
-                double horizontalMargin = ExpandedContent.Margin.Left + ExpandedContent.Margin.Right;
-                double availableWidth = Math.Max(0, (logicalWidth - 4) - horizontalMargin);
-                var constraint = new Windows.Foundation.Size(availableWidth, double.PositiveInfinity);
+                if (TopNav != null &&
+                    TopCommandBarContainer != null &&
+                    ContentArea != null &&
+                    _activeVisiblePanel.Visibility == Visibility.Visible &&
+                    _activeVisiblePanel.ActualHeight > 0 &&
+                    TopNav.ActualHeight > 0)
+                {
+                    return ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom +
+                        TopNav.ActualHeight +
+                        TopCommandBarContainer.ActualHeight +
+                        ContentArea.Margin.Top + ContentArea.Margin.Bottom +
+                        _activeVisiblePanel.ActualHeight;
+                }
 
-                TopNav.Measure(constraint);
-                TopCommandBarContainer.Measure(constraint);
-                _activeVisiblePanel.Measure(constraint);
-
-                double desiredHeight =
-                    ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom +
-                    TopNav.DesiredSize.Height +
-                    TopCommandBarContainer.DesiredSize.Height +
-                    ContentArea.Margin.Top + ContentArea.Margin.Bottom +
-                    _activeVisiblePanel.DesiredSize.Height;
-
-                return IslandLayoutMath.ClampExpandedHeight(Math.Ceiling(desiredHeight));
+                return 0;
             }
 
-            ExpandedContent.Measure(new Windows.Foundation.Size(logicalWidth - 4, double.PositiveInfinity));
-            return IslandLayoutMath.ClampExpandedHeight(Math.Ceiling(ExpandedContent.DesiredSize.Height));
+            if (ExpandedContent.ActualHeight > 0)
+            {
+                return ExpandedContent.ActualHeight + ExpandedContent.Margin.Top + ExpandedContent.Margin.Bottom;
+            }
+
+            return 0;
+        }
+
+        private double MeasureExpandedHeight(double logicalWidth)
+        {
+            bool widthMatches = RootGrid != null && Math.Abs(RootGrid.Width - logicalWidth) < 1.0;
+            double measuredContentHeight = widthMatches ? TryComputeActualExpandedContentHeight() : 0;
+            double cachedHeight = 0;
+            if (!string.IsNullOrEmpty(_activeTab))
+            {
+                _cachedExpandedTabHeights.TryGetValue(_activeTab, out cachedHeight);
+            }
+
+            double resolved = IslandLayoutMath.ResolveNonMeasuringExpandedHeight(
+                measuredContentHeight,
+                cachedHeight,
+                _targetHeight,
+                _isExpanded);
+
+            if (measuredContentHeight > 0 && !string.IsNullOrEmpty(_activeTab))
+            {
+                _cachedExpandedTabHeights[_activeTab] = resolved;
+            }
+
+            SchedulePostLayoutExpandedHeightSync();
+            return resolved;
+        }
+
+        private void EnsureTabPanelSizeTracking(FrameworkElement panel)
+        {
+            if (panel != null && _trackedTabPanelSizeChanged.Add(panel))
+            {
+                panel.SizeChanged += ActiveTabPanel_SizeChanged;
+            }
+        }
+
+        private void ActiveTabPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_hardwareMonitorsDisposed || _isExiting || !_isExpanded || !ReferenceEquals(sender, _activeVisiblePanel))
+            {
+                return;
+            }
+
+            SchedulePostLayoutExpandedHeightSync();
+        }
+
+        private void SchedulePostLayoutExpandedHeightSync()
+        {
+            if (_expandedHeightSyncQueued || _hardwareMonitorsDisposed || _isExiting || DispatcherQueue == null)
+            {
+                return;
+            }
+
+            _expandedHeightSyncQueued = true;
+            DispatcherQueue.TryEnqueue(
+                Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal,
+                ApplyPostLayoutExpandedHeight);
+        }
+
+        private void ApplyPostLayoutExpandedHeight()
+        {
+            _expandedHeightSyncQueued = false;
+            if (_hardwareMonitorsDisposed ||
+                _isExiting ||
+                !_isExpanded ||
+                ExpandedContent == null ||
+                ExpandedContent.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
+            double contentH = TryComputeActualExpandedContentHeight();
+            if (contentH <= 0)
+            {
+                return;
+            }
+
+            double clamped = IslandLayoutMath.ClampExpandedHeight(Math.Ceiling(contentH));
+            if (!string.IsNullOrEmpty(_activeTab))
+            {
+                _cachedExpandedTabHeights[_activeTab] = clamped;
+            }
+
+            if (IslandLayoutMath.ShouldUpdateExpandedHeight(clamped, _targetHeight))
+            {
+                _targetHeight = Math.Round(clamped);
+                if (!IsSystemAnimationsEnabled())
+                {
+                    StopSpringAnimation();
+                    _currentHeight = _targetHeight;
+                    _velH = 0;
+                    ApplyTargetContainerLayout(forceCollapsedSync: false);
+                    ApplyPillRegionAndVisuals();
+                    UpdateCompositorPassthroughRegions();
+                }
+                else
+                {
+                    ApplyTargetContainerLayout(forceCollapsedSync: false);
+                    UpdateCompositorPassthroughRegions(useTargetBounds: true);
+                    StartSpringAnimation();
+                }
+            }
         }
 
         private void ExpandedContent_SizeChanged(object sender, SizeChangedEventArgs e)
         {
+            if (_hardwareMonitorsDisposed || _isExiting)
+            {
+                return;
+            }
+
             if (_outgoingFadingPanel != null && _outgoingFadingPanel.Visibility == Visibility.Visible)
             {
                 _pendingExpandedResizeAfterTabFade = true;
+                SchedulePostLayoutExpandedHeightSync();
                 return;
             }
 
@@ -3705,9 +3823,61 @@ namespace IslandOS.UI
                     out double newTargetHeight))
             {
                 _targetHeight = Math.Round(newTargetHeight);
-                ApplyTargetContainerLayout();
-                UpdateCompositorPassthroughRegions(useTargetBounds: true);
-                StartSpringAnimation();
+                if (!string.IsNullOrEmpty(_activeTab))
+                {
+                    _cachedExpandedTabHeights[_activeTab] = _targetHeight;
+                }
+
+                if (!IsSystemAnimationsEnabled())
+                {
+                    StopSpringAnimation();
+                    _currentHeight = _targetHeight;
+                    _velH = 0;
+                    ApplyTargetContainerLayout();
+                    ApplyPillRegionAndVisuals();
+                    UpdateCompositorPassthroughRegions();
+                }
+                else
+                {
+                    ApplyTargetContainerLayout();
+                    UpdateCompositorPassthroughRegions(useTargetBounds: true);
+                    StartSpringAnimation();
+                }
+            }
+        }
+
+        private void NotificationBanner_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_hardwareMonitorsDisposed ||
+                _isExiting ||
+                _isExpanded ||
+                !_isNotificationShowing ||
+                NotificationBanner?.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
+            double nextH = IslandLayoutMath.ComputeNotificationBannerHeight(e.NewSize.Height);
+            if (Math.Abs(nextH - _targetHeight) > IslandLayoutMath.ExpandedHeightDeltaThresholdDip)
+            {
+                _targetHeight = nextH;
+                _targetRadius = IslandLayoutMath.ComputeAdaptiveCornerRadius(false, true, false, _targetHeight);
+                if (!IsSystemAnimationsEnabled())
+                {
+                    StopSpringAnimation();
+                    _currentHeight = _targetHeight;
+                    _currentRadius = _targetRadius;
+                    _velH = _velR = 0;
+                    ApplyTargetContainerLayout();
+                    ApplyPillRegionAndVisuals();
+                    UpdateCompositorPassthroughRegions();
+                }
+                else
+                {
+                    ApplyTargetContainerLayout();
+                    UpdateCompositorPassthroughRegions(useTargetBounds: true);
+                    StartSpringAnimation();
+                }
             }
         }
 
@@ -3818,9 +3988,10 @@ namespace IslandOS.UI
             }
             else if (_isNotificationShowing)
             {
+                double bannerMaxHeight = Math.Min(IslandLayoutMath.MaxNotificationBannerHeightDip, maxHeight);
                 if (RootGrid.Width != targetW) RootGrid.Width = targetW;
-                if (RootGrid.Height != targetH) RootGrid.Height = targetH;
-                if (RootGrid.MaxHeight != maxHeight) RootGrid.MaxHeight = maxHeight;
+                if (!double.IsNaN(RootGrid.Height)) RootGrid.Height = double.NaN;
+                if (RootGrid.MaxHeight != bannerMaxHeight) RootGrid.MaxHeight = bannerMaxHeight;
                 if (RootGrid.CornerRadius != corner) RootGrid.CornerRadius = corner;
                 if (RootGrid.Margin != topMargin) RootGrid.Margin = topMargin;
             }
@@ -3904,10 +4075,8 @@ namespace IslandOS.UI
                     case CollapsedLayerKind.NotificationBanner:
                     {
                         double logicalW = _notificationAction?.Kind == NotificationActionKind.BackgroundTrayApp ? 452 : 410;
-                        NotificationBanner.Measure(new Windows.Foundation.Size(logicalW - 4, double.PositiveInfinity));
-                        double measuredH = Math.Ceiling(NotificationBanner.DesiredSize.Height) + 4;
                         _targetWidth = logicalW;
-                        _targetHeight = Math.Clamp(measuredH, 72, 115);
+                        _targetHeight = IslandLayoutMath.ComputeNotificationBannerHeight(NotificationBanner?.ActualHeight ?? 0);
                         break;
                     }
                     case CollapsedLayerKind.Recording:
@@ -6109,7 +6278,7 @@ namespace IslandOS.UI
 
             if (!wasClick)
             {
-                if (sender == CollapsedContent) _suppressNextCollapsedClick = true;
+                if (ReferenceEquals(sender, CollapsedContent)) _suppressNextCollapsedClick = true;
                 if (!string.IsNullOrWhiteSpace(_activeMonitorId))
                 {
                     _targetMonitorId = _activeMonitorId;
@@ -6127,7 +6296,7 @@ namespace IslandOS.UI
                 }
                 SaveSettings();
             }
-            else if (sender == CollapsedContent && !_isExpanded)
+            else if (ReferenceEquals(sender, CollapsedContent) && !_isExpanded)
             {
                 UpdateCompositorPassthroughRegions();
                 _suppressNextCollapsedClick = true;
@@ -6825,16 +6994,24 @@ namespace IslandOS.UI
 
         private void SwitchExpandedTab(string tag)
         {
-            if (string.IsNullOrWhiteSpace(tag))
+            if (string.IsNullOrWhiteSpace(tag) || _hardwareMonitorsDisposed || _isExiting || _isSwitchingTab)
             {
                 return;
             }
 
-            CancelPendingHoverTabSwitch();
-            _tabHoverCoordinator.RecordExplicitSwitch(Environment.TickCount64);
-            _activeTab = tag;
-            SelectTabUI(tag);
-            RecalculateTargetSize();
+            _isSwitchingTab = true;
+            try
+            {
+                CancelPendingHoverTabSwitch();
+                _tabHoverCoordinator.RecordExplicitSwitch(Environment.TickCount64);
+                _activeTab = tag;
+                SelectTabUI(tag);
+                RecalculateTargetSize();
+            }
+            finally
+            {
+                _isSwitchingTab = false;
+            }
         }
 
         private void HoverTabSwitchTimer_Tick(object sender, object e)
@@ -6843,6 +7020,11 @@ namespace IslandOS.UI
             {
                 _hoverTabSwitchTimer?.Stop();
                 _pendingHoverTabTag = null;
+
+                if (_hardwareMonitorsDisposed || _isExiting || _isSwitchingTab)
+                {
+                    return;
+                }
 
                 if (!_tabHoverCoordinator.TryConsumeElapsedSwitch(
                     _activeTab,
@@ -7409,6 +7591,11 @@ namespace IslandOS.UI
 
         private void FinalizeOutgoingTabPanelTransition()
         {
+            if (_hardwareMonitorsDisposed || _isExiting)
+            {
+                return;
+            }
+
             _tabPanelTransitionVersion++;
             bool hadPendingResize = _pendingExpandedResizeAfterTabFade;
             _pendingExpandedResizeAfterTabFade = false;
@@ -7426,7 +7613,7 @@ namespace IslandOS.UI
 
             if (hadPendingResize && _isExpanded)
             {
-                RecalculateTargetSize();
+                SchedulePostLayoutExpandedHeightSync();
             }
         }
 
@@ -7434,6 +7621,7 @@ namespace IslandOS.UI
         {
             int transitionVersion = ++_tabPanelTransitionVersion;
             FrameworkElement incomingPanel = GetRealizedTabPanel(incomingTab);
+            EnsureTabPanelSizeTracking(incomingPanel);
             FrameworkElement outgoingPanel = _activeVisiblePanel;
 
             // Cancel any previously fading panel from a rapid earlier switch immediately
@@ -7571,6 +7759,11 @@ namespace IslandOS.UI
                     try { batch.Dispose(); }
                     catch (Exception ex) { ReportUiCompositionFailure("MainWindow.TransitionModulePanels batch.Dispose failed", ex); }
 
+                    if (_hardwareMonitorsDisposed || _isExiting)
+                    {
+                        return;
+                    }
+
                     if (capturedIncoming == _activeVisiblePanel)
                     {
                         ResetTabPanelVisualImmediate(capturedIncoming);
@@ -7586,24 +7779,10 @@ namespace IslandOS.UI
                     if (_tabPanelTransitionVersion == capturedVersion && _outgoingFadingPanel == capturedOutgoing)
                     {
                         _outgoingFadingPanel = null;
-                        bool hadPendingResize = _pendingExpandedResizeAfterTabFade;
                         _pendingExpandedResizeAfterTabFade = false;
                         if (_isExpanded)
                         {
-                            RecalculateTargetSize();
-                            if (hadPendingResize)
-                            {
-                                DispatcherQueue.TryEnqueue(() =>
-                                {
-                                    if (_isExpanded &&
-                                        ExpandedContent != null &&
-                                        ExpandedContent.Visibility == Visibility.Visible &&
-                                        (_outgoingFadingPanel == null || _outgoingFadingPanel.Visibility != Visibility.Visible))
-                                    {
-                                        ApplyExpandedContentSizeChanged(ExpandedContent.ActualHeight);
-                                    }
-                                });
-                            }
+                            SchedulePostLayoutExpandedHeightSync();
                         }
                     }
                 };
@@ -7645,6 +7824,37 @@ namespace IslandOS.UI
             }
 
             return null;
+        }
+
+        private void OnNavStackSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_isExpanded && ExpandedContent?.Visibility == Visibility.Visible)
+            {
+                ScheduleNavIndicatorResync();
+            }
+        }
+
+        private void ScheduleNavIndicatorResync()
+        {
+            if (_navIndicatorResyncQueued || _hardwareMonitorsDisposed || _isExiting || DispatcherQueue == null)
+            {
+                return;
+            }
+
+            _navIndicatorResyncQueued = true;
+            DispatcherQueue.TryEnqueue(
+                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                () =>
+                {
+                    _navIndicatorResyncQueued = false;
+                    if (_isExpanded &&
+                        ExpandedContent?.Visibility == Visibility.Visible &&
+                        !_hardwareMonitorsDisposed &&
+                        !_isExiting)
+                    {
+                        UpdateNavSelectionIndicator(_activeTab, _effectiveFoldOverflowTabs, animate: false, allowDeferredResync: false);
+                    }
+                });
         }
 
         private void UpdateNavSelectionIndicator(string activeTab, bool foldOverflowTabs, bool animate, bool allowDeferredResync = true)
@@ -7694,14 +7904,13 @@ namespace IslandOS.UI
 
                 double targetX;
                 double targetWidth;
-                bool needsDeferredSync = false;
 
                 if (target.IsLoaded && NavHost.IsLoaded &&
                     target.Visibility == Visibility.Visible && NavHost.Visibility == Visibility.Visible)
                 {
                     try
                     {
-                        // Never force synchronous layout here (re-entrant layout crashed UIElement.Measure); deferred resync handles stale sizes.
+                        // Never force synchronous layout or Measure here; ScheduleNavIndicatorResync() aligns post-layout geometry.
                         if (target.ActualWidth > 0)
                         {
                             var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
@@ -7710,10 +7919,8 @@ namespace IslandOS.UI
                         }
                         else
                         {
-                            target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
                             targetX = IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(visibleIndex);
-                            targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, Math.Round(target.DesiredSize.Width));
-                            needsDeferredSync = true;
+                            targetWidth = IslandLayoutMath.TopNavTabButtonWidthDip;
                         }
                     }
                     catch (ArgumentException)
@@ -7721,14 +7928,12 @@ namespace IslandOS.UI
                         // Element is not yet connected to NavHost's visual tree; defer until layout settles.
                         targetX = IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(visibleIndex);
                         targetWidth = IslandLayoutMath.TopNavTabButtonWidthDip;
-                        needsDeferredSync = true;
                     }
                 }
                 else
                 {
                     targetX = IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(visibleIndex);
                     targetWidth = IslandLayoutMath.TopNavTabButtonWidthDip;
-                    needsDeferredSync = true;
                 }
 
                 NavSelectionIndicator.Width = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, targetWidth);
@@ -7765,20 +7970,9 @@ namespace IslandOS.UI
                     visual.StartAnimation("Opacity", fadeIn);
                 }
 
-                if (needsDeferredSync && allowDeferredResync)
+                if (allowDeferredResync)
                 {
-                    string capturedTab = activeTab;
-                    bool capturedFold = foldOverflowTabs;
-                    DispatcherQueue.TryEnqueue(
-                        Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                        () =>
-                        {
-                            if (string.Equals(_activeTab, capturedTab, StringComparison.Ordinal) &&
-                                _effectiveFoldOverflowTabs == capturedFold)
-                            {
-                                UpdateNavSelectionIndicator(capturedTab, capturedFold, animate: false, allowDeferredResync: false);
-                            }
-                        });
+                    ScheduleNavIndicatorResync();
                 }
             }
             catch (Exception ex)
@@ -17291,9 +17485,12 @@ namespace IslandOS.UI
                 return;
             }
 
-            if (DataGuardAppsListView != null && targetIndex >= 0 && targetIndex < _dataGuardVisibleApps.Count)
+            if (DataGuardAppsListView != null &&
+                DataGuardAppsListView.IsLoaded &&
+                DataGuardAppsListView.XamlRoot != null &&
+                targetIndex >= 0 &&
+                targetIndex < _dataGuardVisibleApps.Count)
             {
-                DataGuardAppsListView.UpdateLayout();
                 if (DataGuardAppsListView.ContainerFromIndex(targetIndex) is DependencyObject container)
                 {
                     var targetButton = FindFocusableButtonInRow(container, preferRemoveButton);

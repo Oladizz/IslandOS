@@ -416,11 +416,17 @@ namespace IslandOS.UI.E2ETests
                 _output.WriteLine("Step 5b.1: Hover-to-expand (Floating Pill)...");
                 HoverToExpand(automation, mainWindow, app.ProcessId, process, "Floating Pill", requireVisibleCollapsed: true);
 
-                // 5b.2 Hover-to-Switch-Tabs (NO CLICK, with ToolTip dwell)
-                _output.WriteLine("Step 5b.2: Hover-to-switch-tabs with ToolTip dwell...");
-                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "SystemTab", "SysCpuText", dwellMs: 500);
-                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "DataGuardTab", "DataGuardMasterToggle", dwellMs: 500);
-                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "VoiceTab", "VoiceDictateBtn", dwellMs: 650);
+                // 5b.2 Hover-to-Switch-Tabs (NO CLICK, with rapid repeated switches & ToolTip dwell)
+                _output.WriteLine("Step 5b.2: Hover-to-switch-tabs rapid stress with ToolTip dwell...");
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "SystemTab", "SysCpuText", dwellMs: 420);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "DataGuardTab", "DataGuardMasterToggle", dwellMs: 450);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "RecordTab", "RecordStartBtn", dwellMs: 400);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "VoiceTab", "VoiceDictateBtn", dwellMs: 400);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "SpotifyTab", "MediaTitleText", dwellMs: 380);
+                // Revisit DataGuardTab after async app discovery populates _dataGuardVisibleApps
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "DataGuardTab", "DataGuardMasterToggle", dwellMs: 450);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "SystemTab", "SysCpuText", dwellMs: 380);
+                HoverTabAndVerify(automation, mainWindow, app.ProcessId, process, "VoiceTab", "VoiceDictateBtn", dwellMs: 550);
 
                 // 5b.3 MoreTabs Hover-Open & Auto-Close (NO CLICK)
                 _output.WriteLine("Step 5b.3: MoreTabs hover-open and auto-close...");

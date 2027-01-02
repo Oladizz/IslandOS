@@ -251,6 +251,10 @@ namespace IslandOS.UI
         public const double ExpandedHeightPaddingDip = 4;
         public const double MinExpandedHeightDip = 120;
         public const double MaxExpandedHeightDip = 455;
+        public const double DefaultExpandedEstimateHeightDip = 290;
+        public const double DefaultNotificationBannerHeightDip = 84;
+        public const double MinNotificationBannerHeightDip = 72;
+        public const double MaxNotificationBannerHeightDip = 115;
         public const double ExpandedHeightDeltaThresholdDip = 0.5;
 
         private const float QuarterCircleBezierKappa = 0.55228475f;
@@ -1134,6 +1138,52 @@ namespace IslandOS.UI
                 contentHeightWithMargin + ExpandedHeightPaddingDip,
                 MinExpandedHeightDip,
                 MaxExpandedHeightDip);
+        }
+
+        public static double ResolveNonMeasuringExpandedHeight(
+            double measuredActiveContentHeight,
+            double cachedTabHeight,
+            double currentTargetHeight,
+            bool isCurrentlyExpanded)
+        {
+            if (measuredActiveContentHeight > 0
+                && !double.IsNaN(measuredActiveContentHeight)
+                && !double.IsInfinity(measuredActiveContentHeight))
+            {
+                return ClampExpandedHeight(Math.Ceiling(measuredActiveContentHeight));
+            }
+
+            if (cachedTabHeight > 0
+                && !double.IsNaN(cachedTabHeight)
+                && !double.IsInfinity(cachedTabHeight))
+            {
+                return Math.Clamp(Math.Ceiling(cachedTabHeight), MinExpandedHeightDip, MaxExpandedHeightDip);
+            }
+
+            if (isCurrentlyExpanded
+                && currentTargetHeight >= MinExpandedHeightDip
+                && !double.IsNaN(currentTargetHeight)
+                && !double.IsInfinity(currentTargetHeight))
+            {
+                return Math.Clamp(Math.Ceiling(currentTargetHeight), MinExpandedHeightDip, MaxExpandedHeightDip);
+            }
+
+            return DefaultExpandedEstimateHeightDip;
+        }
+
+        public static double ComputeNotificationBannerHeight(double actualBannerHeight)
+        {
+            if (actualBannerHeight > 0
+                && !double.IsNaN(actualBannerHeight)
+                && !double.IsInfinity(actualBannerHeight))
+            {
+                return Math.Clamp(
+                    Math.Ceiling(actualBannerHeight) + ExpandedHeightPaddingDip,
+                    MinNotificationBannerHeightDip,
+                    MaxNotificationBannerHeightDip);
+            }
+
+            return DefaultNotificationBannerHeightDip;
         }
 
         public static bool ShouldUpdateExpandedHeight(

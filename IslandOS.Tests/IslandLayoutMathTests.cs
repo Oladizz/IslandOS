@@ -1014,9 +1014,55 @@ namespace IslandOS.Tests
             Assert.Contains("IslandLayoutMath.ResolveExpandedTabLayout(", codeBehind);
             Assert.Contains("TransitionModulePanels(previousTab, tag);", codeBehind);
             Assert.Contains("UpdateNavSelectionIndicator(", codeBehind);
+            Assert.Contains("ScheduleNavIndicatorResync(", codeBehind);
             Assert.DoesNotContain("NavHost.UpdateLayout();", codeBehind);
             Assert.DoesNotContain("NavStack_SizeChanged", codeBehind);
             Assert.DoesNotContain("tab.Padding = new Thickness(10, 0, 10, 0);", codeBehind);
+        }
+
+        [Fact]
+        public void ResolveNonMeasuringExpandedHeight_PrefersLiveThenCachedThenCurrentThenDefault()
+        {
+            // Live height takes precedence and is clamped with ExpandedHeightPaddingDip.
+            Assert.Equal(324, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(319.2, 250, 280, isCurrentlyExpanded: true));
+            Assert.Equal(IslandLayoutMath.MaxExpandedHeightDip, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(600, 250, 280, isCurrentlyExpanded: true));
+            Assert.Equal(IslandLayoutMath.MinExpandedHeightDip, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(40, 250, 280, isCurrentlyExpanded: true));
+
+            // Cached tab height is used when live height is unavailable (0 / NaN / Infinity).
+            Assert.Equal(250, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(0, 249.2, 280, isCurrentlyExpanded: true));
+            Assert.Equal(250, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(double.NaN, 250, 280, isCurrentlyExpanded: true));
+            Assert.Equal(250, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(double.PositiveInfinity, 250, 280, isCurrentlyExpanded: true));
+
+            // Current expanded target height is preserved on first visit before layout settles.
+            Assert.Equal(280, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(0, 0, 279.1, isCurrentlyExpanded: true));
+
+            // Cold-start default estimate is used when not yet expanded and no height is known.
+            Assert.Equal(IslandLayoutMath.DefaultExpandedEstimateHeightDip, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(0, 0, 42, isCurrentlyExpanded: false));
+            Assert.Equal(IslandLayoutMath.DefaultExpandedEstimateHeightDip, IslandLayoutMath.ResolveNonMeasuringExpandedHeight(0, double.NaN, double.PositiveInfinity, isCurrentlyExpanded: true));
+        }
+
+        [Fact]
+        public void ComputeNotificationBannerHeight_ClampsAndFallsBackSafely()
+        {
+            Assert.Equal(IslandLayoutMath.DefaultNotificationBannerHeightDip, IslandLayoutMath.ComputeNotificationBannerHeight(0));
+            Assert.Equal(IslandLayoutMath.DefaultNotificationBannerHeightDip, IslandLayoutMath.ComputeNotificationBannerHeight(double.NaN));
+            Assert.Equal(IslandLayoutMath.DefaultNotificationBannerHeightDip, IslandLayoutMath.ComputeNotificationBannerHeight(double.PositiveInfinity));
+            Assert.Equal(IslandLayoutMath.MinNotificationBannerHeightDip, IslandLayoutMath.ComputeNotificationBannerHeight(20));
+            Assert.Equal(94, IslandLayoutMath.ComputeNotificationBannerHeight(89.2));
+            Assert.Equal(IslandLayoutMath.MaxNotificationBannerHeightDip, IslandLayoutMath.ComputeNotificationBannerHeight(180));
+        }
+
+        [Fact]
+        public void MainWindowCodeBehind_AvoidsImperativeMeasureAndUpdateLayoutCalls()
+        {
+            string repoRoot = FindRepoRoot();
+            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+
+            Assert.DoesNotContain(".Measure(", codeBehind);
+            Assert.DoesNotContain(".UpdateLayout()", codeBehind);
+            Assert.Contains("SchedulePostLayoutExpandedHeightSync(", codeBehind);
+            Assert.Contains("ScheduleNavIndicatorResync(", codeBehind);
+            Assert.Contains("_isSwitchingTab", codeBehind);
         }
     }
 }
