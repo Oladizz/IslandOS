@@ -1014,8 +1014,8 @@ namespace IslandOS.Tests
             Assert.Contains("IslandLayoutMath.ResolveExpandedTabLayout(", codeBehind);
             Assert.Contains("TransitionModulePanels(previousTab, tag);", codeBehind);
             Assert.Contains("UpdateNavSelectionIndicator(", codeBehind);
-            Assert.Contains("NavHost.UpdateLayout();", codeBehind);
-            Assert.Contains("NavStack.SizeChanged += NavStack_SizeChanged;", codeBehind);
+            Assert.DoesNotContain("NavHost.UpdateLayout();", codeBehind);
+            Assert.DoesNotContain("NavStack_SizeChanged", codeBehind);
             Assert.DoesNotContain("tab.Padding = new Thickness(10, 0, 10, 0);", codeBehind);
         }
     }

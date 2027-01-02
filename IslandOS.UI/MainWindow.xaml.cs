@@ -1059,7 +1059,6 @@ namespace IslandOS.UI
                 this.Closed += MainWindow_Closed;
                 RootGrid.Loaded += OnWindowLoaded;
                 ExpandedContent.SizeChanged += ExpandedContent_SizeChanged;
-                NavStack.SizeChanged += NavStack_SizeChanged;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _localAppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslandOS");
@@ -3648,6 +3647,10 @@ namespace IslandOS.UI
 
         private double MeasureExpandedHeight(double logicalWidth)
         {
+            if (ExpandedContent == null || !ExpandedContent.IsLoaded || ExpandedContent.XamlRoot == null)
+            {
+                return IslandLayoutMath.ClampExpandedHeight(Math.Ceiling(ExpandedContent?.ActualHeight ?? 0));
+            }
             if (_outgoingFadingPanel != null &&
                 _activeVisiblePanel != null &&
                 _outgoingFadingPanel != _activeVisiblePanel &&
@@ -7644,14 +7647,6 @@ namespace IslandOS.UI
             return null;
         }
 
-        private void NavStack_SizeChanged(object sender, SizeChangedEventArgs e)
-        {
-            if (_isExpanded && ExpandedContent?.Visibility == Visibility.Visible)
-            {
-                UpdateNavSelectionIndicator(_activeTab, _effectiveFoldOverflowTabs, animate: false, allowDeferredResync: false);
-            }
-        }
-
         private void UpdateNavSelectionIndicator(string activeTab, bool foldOverflowTabs, bool animate, bool allowDeferredResync = true)
         {
             if (NavSelectionIndicator == null || NavHost == null) return;
@@ -7706,8 +7701,7 @@ namespace IslandOS.UI
                 {
                     try
                     {
-                        // Flush layout so sibling offsets and ActualWidth reflect the newly toggled selected label.
-                        NavHost.UpdateLayout();
+                        // Never force synchronous layout here (re-entrant layout crashed UIElement.Measure); deferred resync handles stale sizes.
                         if (target.ActualWidth > 0)
                         {
                             var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
