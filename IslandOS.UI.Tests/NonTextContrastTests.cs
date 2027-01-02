@@ -199,6 +199,8 @@ namespace IslandOS.UI.Tests
             Assert.DoesNotContain("#CCFFFFFF", appRaw, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("#D0FFFFFF", appRaw, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("#E6FFFFFF", appRaw, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ActiveIndicatorBar", appRaw, StringComparison.Ordinal);
+            Assert.DoesNotContain("SelectedIndicatorBar", appRaw, StringComparison.Ordinal);
 
             foreach (string styleKey in new[] { "IslandToggleChipStyle", "IslandSegmentedRadioStyle" })
             {
@@ -207,6 +209,23 @@ namespace IslandOS.UI.Tests
                     .Where(e => e.Name.LocalName == "Setter")
                     .ToDictionary(e => e.Attribute("Property")?.Value ?? string.Empty, e => e.Attribute("Value")?.Value ?? string.Empty, StringComparer.Ordinal);
                 Assert.Equal("0", setters.GetValueOrDefault("BorderThickness"));
+            }
+
+            var mainWindowDoc = LoadUiXaml("MainWindow.xaml");
+            foreach (string controlName in new[]
+            {
+                "RecordOptMicGroup",
+                "RecordOptNcBtn",
+                "RecordOptSysAudioBtn",
+                "RecordOptCamBtn",
+                "RecordOptCcBtn",
+                "VoiceNoiseCancelBtn",
+                "HotkeyStatusBanner"
+            })
+            {
+                var el = mainWindowDoc.Descendants().First(e => e.Attribute(XamlNs + "Name")?.Value == controlName);
+                Assert.Equal("0", el.Attribute("BorderThickness")?.Value);
+                Assert.Equal("Transparent", el.Attribute("BorderBrush")?.Value);
             }
 
             string mainWindowCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));

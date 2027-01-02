@@ -167,8 +167,8 @@ namespace IslandOS.UI.Tests
             var scalarTransitions = doc.Descendants(DefaultXamlNs + "ScalarTransition").ToList();
             var brushTransitions = doc.Descendants(DefaultXamlNs + "BrushTransition").ToList();
 
-            // 6 RootBorder OpacityTransitions + 2 IndicatorBar OpacityTransitions = 8 ScalarTransitions
-            Assert.True(scalarTransitions.Count >= 8, $"Expected >= 8 ScalarTransition elements, found {scalarTransitions.Count}");
+            // 6 RootBorder OpacityTransitions = 6 ScalarTransitions (indicator bars removed for borderless flat UI)
+            Assert.True(scalarTransitions.Count >= 6, $"Expected >= 6 ScalarTransition elements, found {scalarTransitions.Count}");
             // 6 RootBorder BackgroundTransitions = 6 BrushTransitions
             Assert.True(brushTransitions.Count >= 6, $"Expected >= 6 BrushTransition elements, found {brushTransitions.Count}");
         }

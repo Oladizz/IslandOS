@@ -463,31 +463,20 @@
                                                 <Setter Target="RootBorder.Opacity" Value="0.45" />
                                             </VisualState.Setters>
                                         </VisualState>
-                                        <VisualState x:Name="Checked">
-                                            <VisualState.Setters>
-                                                <Setter Target="RootBorder.Background" Value="#242730" />
-                                                <Setter Target="ActiveIndicatorBar.Opacity" Value="1" />
-                                            </VisualState.Setters>
-                                        </VisualState>
+                                        <VisualState x:Name="Checked" />
                                         <VisualState x:Name="CheckedPointerOver">
                                             <VisualState.Setters>
-                                                <Setter Target="RootBorder.Background" Value="#242730" />
                                                 <Setter Target="RootBorder.Opacity" Value="0.94" />
-                                                <Setter Target="ActiveIndicatorBar.Opacity" Value="1" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="CheckedPressed">
                                             <VisualState.Setters>
-                                                <Setter Target="RootBorder.Background" Value="#242730" />
                                                 <Setter Target="RootBorder.Opacity" Value="0.84" />
-                                                <Setter Target="ActiveIndicatorBar.Opacity" Value="1" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="CheckedDisabled">
                                             <VisualState.Setters>
-                                                <Setter Target="RootBorder.Background" Value="#242730" />
                                                 <Setter Target="RootBorder.Opacity" Value="0.45" />
-                                                <Setter Target="ActiveIndicatorBar.Opacity" Value="0.6" />
                                             </VisualState.Setters>
                                         </VisualState>
                                     </VisualStateGroup>
@@ -509,20 +498,6 @@
                                                       ContentTemplate="{TemplateBinding ContentTemplate}"
                                                       HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
-                                </Border>
-                                <Border x:Name="ActiveIndicatorBar"
-                                        Height="2"
-                                        CornerRadius="1"
-                                        HorizontalAlignment="Stretch"
-                                        VerticalAlignment="Bottom"
-                                        Margin="5,0,5,2"
-                                        Background="#F8FAFC"
-                                        Opacity="0"
-                                        IsHitTestVisible="False"
-                                        AutomationProperties.AccessibilityView="Raw">
-                                    <Border.OpacityTransition>
-                                        <ScalarTransition Duration="0:0:0.16" />
-                                    </Border.OpacityTransition>
                                 </Border>
                             </Grid>
                         </ControlTemplate>
@@ -573,10 +548,9 @@
                                     <VisualStateGroup x:Name="CheckStates">
                                         <VisualState x:Name="Checked">
                                             <VisualState.Setters>
-                                                <Setter Target="RootBorder.Background" Value="#282C35" />
+                                                <Setter Target="RootBorder.Background" Value="#2E3340" />
                                                 <Setter Target="ContentPresenter.Foreground" Value="#F8FAFC" />
                                                 <Setter Target="ContentPresenter.FontWeight" Value="SemiBold" />
-                                                <Setter Target="SelectedIndicatorBar.Opacity" Value="1" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Unchecked" />
@@ -601,20 +575,6 @@
                                                       Foreground="{TemplateBinding Foreground}"
                                                       HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
-                                </Border>
-                                <Border x:Name="SelectedIndicatorBar"
-                                        Height="2.5"
-                                        CornerRadius="1.25"
-                                        HorizontalAlignment="Stretch"
-                                        VerticalAlignment="Bottom"
-                                        Margin="6,0,6,2"
-                                        Background="#F8FAFC"
-                                        Opacity="0"
-                                        IsHitTestVisible="False"
-                                        AutomationProperties.AccessibilityView="Raw">
-                                    <Border.OpacityTransition>
-                                        <ScalarTransition Duration="0:0:0.16" />
-                                    </Border.OpacityTransition>
                                 </Border>
                             </Grid>
                         </ControlTemplate>

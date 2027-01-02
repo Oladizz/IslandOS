@@ -1059,6 +1059,7 @@ namespace IslandOS.UI
                 this.Closed += MainWindow_Closed;
                 RootGrid.Loaded += OnWindowLoaded;
                 ExpandedContent.SizeChanged += ExpandedContent_SizeChanged;
+                NavStack.SizeChanged += NavStack_SizeChanged;
 
                 _appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandOS");
                 _localAppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslandOS");
@@ -1426,7 +1427,7 @@ namespace IslandOS.UI
                 bool critical = ramSeverity.Tier == RamSeverityTier.Critical;
                 var (_, ramState) = SemanticCuePolicy.ResolveRamCue(_latestRamPercent);
                 CollapsedRamIndicator.Background = critical ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
-                CollapsedRamIndicator.BorderBrush = critical ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
+                CollapsedRamIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 if (CollapsedRamCue != null)
                 {
                     CollapsedRamCue.Glyph = ramSeverity.CollapsedPillIconGlyph;
@@ -1452,7 +1453,7 @@ namespace IslandOS.UI
                     }
                     bool criticalBattery = _latestBatteryPercent <= BatteryCuePolicy.CriticalLowBatteryThresholdPercent;
                     CollapsedLowBatteryIndicator.Background = criticalBattery ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
-                    CollapsedLowBatteryIndicator.BorderBrush = criticalBattery ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
+                    CollapsedLowBatteryIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                     if (CollapsedLowBatteryIcon != null)
                     {
                         CollapsedLowBatteryIcon.Foreground = criticalBattery ? _brushRamCritical : _brushRamWarning;
@@ -2257,7 +2258,7 @@ namespace IslandOS.UI
                         ? "blocked app"
                         : resolvedAction.BlockedAppName;
                     NotifBannerSecondaryActionButton.Background = GetCachedBrush(0x26, 0x14, 0xB8, 0xA6);
-                    NotifBannerSecondaryActionButton.BorderBrush = GetCachedBrush(0xFF, 0x2D, 0xD4, 0xBF);
+                    NotifBannerSecondaryActionButton.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                     if (NotifBannerSecondaryActionText != null)
                     {
                         NotifBannerSecondaryActionText.Text = "Allow";
@@ -2271,7 +2272,7 @@ namespace IslandOS.UI
                         ? resolvedAction.TargetExecutableName
                         : resolvedAction.TargetAppDisplayName;
                     NotifBannerSecondaryActionButton.Background = GetCachedBrush(0x22, 0xFF, 0xFF, 0xFF);
-                    NotifBannerSecondaryActionButton.BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder);
+                    NotifBannerSecondaryActionButton.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                     if (NotifBannerSecondaryActionText != null)
                     {
                         NotifBannerSecondaryActionText.Text = "Mute";
@@ -6183,7 +6184,7 @@ namespace IslandOS.UI
             {
                 SysRamSnoozeBtn.Visibility = _ramAlertEnabled ? Visibility.Visible : Visibility.Collapsed;
                 SysRamSnoozeBtn.Background = snoozed ? _brushCollapsedRamBgWarning : GetCachedBrush(0xFF, 0x1E, 0x20, 0x26);
-                SysRamSnoozeBtn.BorderBrush = snoozed ? _brushRamWarningBorder : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                SysRamSnoozeBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 string tooltip = snoozed
                     ? "RAM alert popups snoozed for this session — click to resume"
                     : "Snooze RAM alert popups for this session";
@@ -7643,6 +7644,14 @@ namespace IslandOS.UI
             return null;
         }
 
+        private void NavStack_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_isExpanded && ExpandedContent?.Visibility == Visibility.Visible)
+            {
+                UpdateNavSelectionIndicator(_activeTab, _effectiveFoldOverflowTabs, animate: false, allowDeferredResync: false);
+            }
+        }
+
         private void UpdateNavSelectionIndicator(string activeTab, bool foldOverflowTabs, bool animate, bool allowDeferredResync = true)
         {
             if (NavSelectionIndicator == null || NavHost == null) return;
@@ -7693,23 +7702,23 @@ namespace IslandOS.UI
                 bool needsDeferredSync = false;
 
                 if (target.IsLoaded && NavHost.IsLoaded &&
-                    target.Visibility == Visibility.Visible && NavHost.Visibility == Visibility.Visible &&
-                    target.ActualWidth > 0)
+                    target.Visibility == Visibility.Visible && NavHost.Visibility == Visibility.Visible)
                 {
                     try
                     {
-                        var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
-                        targetX = Math.Round(pt.X);
-                        targetWidth = Math.Round(target.ActualWidth);
-                        target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
-                        if (Math.Abs(target.DesiredSize.Width - targetWidth) > 0.5)
+                        // Flush layout so sibling offsets and ActualWidth reflect the newly toggled selected label.
+                        NavHost.UpdateLayout();
+                        if (target.ActualWidth > 0)
                         {
-                            targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, Math.Round(target.DesiredSize.Width));
-                            needsDeferredSync = true;
+                            var pt = target.TransformToVisual(NavHost).TransformPoint(new Windows.Foundation.Point(0, 0));
+                            targetX = Math.Round(pt.X);
+                            targetWidth = Math.Round(target.ActualWidth);
                         }
-                        else if (allowDeferredResync)
+                        else
                         {
-                            // Selected tab label visibility changes sibling offsets on the next layout pass.
+                            target.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
+                            targetX = IslandLayoutMath.ComputeFallbackNavIndicatorOffsetX(visibleIndex);
+                            targetWidth = Math.Max(IslandLayoutMath.TopNavTabButtonWidthDip, Math.Round(target.DesiredSize.Width));
                             needsDeferredSync = true;
                         }
                     }
@@ -7766,14 +7775,16 @@ namespace IslandOS.UI
                 {
                     string capturedTab = activeTab;
                     bool capturedFold = foldOverflowTabs;
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (string.Equals(_activeTab, capturedTab, StringComparison.Ordinal) &&
-                            _effectiveFoldOverflowTabs == capturedFold)
+                    DispatcherQueue.TryEnqueue(
+                        Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                        () =>
                         {
-                            UpdateNavSelectionIndicator(capturedTab, capturedFold, animate: false, allowDeferredResync: false);
-                        }
-                    });
+                            if (string.Equals(_activeTab, capturedTab, StringComparison.Ordinal) &&
+                                _effectiveFoldOverflowTabs == capturedFold)
+                            {
+                                UpdateNavSelectionIndicator(capturedTab, capturedFold, animate: false, allowDeferredResync: false);
+                            }
+                        });
                 }
             }
             catch (Exception ex)
@@ -8120,8 +8131,8 @@ namespace IslandOS.UI
                 var rowBorder = new Border
                 {
                     Background = GetCachedBrush(0xFF, 0x1A, 0x1C, 0x22),
-                    BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder),
-                    BorderThickness = new Thickness(1),
+                    BorderBrush = GetCachedBrush(0, 0, 0, 0),
+                    BorderThickness = new Thickness(0),
                     CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(10, 7, 10, 7)
                 };
@@ -8148,8 +8159,8 @@ namespace IslandOS.UI
                     var scopePill = new Border
                     {
                         Background = GetCachedBrush(0x22, 0x38, 0xBD, 0xF8),
-                        BorderBrush = GetCachedBrush(IslandContrastTokens.AccentSkyBorder),
-                        BorderThickness = new Thickness(1),
+                        BorderBrush = GetCachedBrush(0, 0, 0, 0),
+                        BorderThickness = new Thickness(0),
                         CornerRadius = new CornerRadius(4),
                         Padding = new Thickness(5, 1, 5, 1),
                         VerticalAlignment = VerticalAlignment.Center
@@ -8177,8 +8188,8 @@ namespace IslandOS.UI
                 {
                     Visibility = Visibility.Collapsed,
                     Background = GetCachedBrush(0x26, 0xEF, 0x44, 0x44),
-                    BorderBrush = GetCachedBrush(IslandContrastTokens.AccentRedBorder),
-                    BorderThickness = new Thickness(1),
+                    BorderBrush = GetCachedBrush(0, 0, 0, 0),
+                    BorderThickness = new Thickness(0),
                     CornerRadius = new CornerRadius(4),
                     Padding = new Thickness(6, 1, 6, 1),
                     HorizontalAlignment = HorizontalAlignment.Left,
@@ -8192,8 +8203,8 @@ namespace IslandOS.UI
                 {
                     Content = _hotkeyManager.GetConfiguredShortcutDisplay(action),
                     Background = GetCachedBrush(0xFF, 0x22, 0x25, 0x2D),
-                    BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder),
-                    BorderThickness = new Thickness(1),
+                    BorderBrush = GetCachedBrush(0, 0, 0, 0),
+                    BorderThickness = new Thickness(0),
                     Foreground = GetCachedBrush(255, 244, 244, 246),
                     CornerRadius = new CornerRadius(6),
                     Height = 28,
@@ -8476,9 +8487,7 @@ namespace IslandOS.UI
                         controls.CaptureButton.Content = isCapturing
                             ? "Press keys..."
                             : binding.FormatDisplayString();
-                        controls.CaptureButton.BorderBrush = isCapturing
-                            ? GetCachedBrush(IslandContrastTokens.AccentSkyBorder)
-                            : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                        controls.CaptureButton.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                         controls.CaptureButton.Opacity = masterEnabled && binding.Enabled ? 1.0 : 0.6;
                     }
 
@@ -9681,21 +9690,18 @@ namespace IslandOS.UI
                 SolidColorBrush ramBrush = ramCrit
                     ? _brushRamCritical
                     : (ramWarn ? _brushRamWarning : _brushRamNormal);
-                SolidColorBrush ramBorderBrush = ramCrit
-                    ? _brushRamCriticalBorderWarn
-                    : (ramWarn ? _brushRamWarningBorder : _brushRamNormalBorder);
                 SysRamBar.Foreground = ramBrush;
                 AutomationHelper.SetProgressAccessibility(SysRamBar, ramSeverity.GaugeAccessibleName);
                 SysRamIcon.Glyph = ramSeverity.CardIconGlyph;
                 SysRamIcon.Foreground = ramBrush;
-                SysRamCard.BorderBrush = ramBorderBrush;
+                SysRamCard.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 if (SysRamSeverityBadge != null && SysRamSeverityBadgeText != null)
                 {
                     if (ramSeverity.ShowCardBadge)
                     {
                         SysRamSeverityBadge.Visibility = Visibility.Visible;
                         SysRamSeverityBadge.Background = ramCrit ? _brushCollapsedRamBgCritical : _brushCollapsedRamBgWarning;
-                        SysRamSeverityBadge.BorderBrush = ramCrit ? _brushRamCriticalBorderWarn : _brushRamWarningBorder;
+                        SysRamSeverityBadge.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                         SysRamSeverityBadgeText.Text = ramSeverity.CardBadgeText;
                         SysRamSeverityBadgeText.Foreground = ramCrit ? _brushCollapsedRamTextCritical : _brushCollapsedRamTextWarning;
                     }
@@ -9804,7 +9810,7 @@ namespace IslandOS.UI
             if (SysMicMuteBtn != null)
             {
                 SysMicMuteBtn.Background = isMuted ? GetCachedBrush(0x26, 0xEF, 0x44, 0x44) : GetCachedBrush(0xFF, 0x1E, 0x20, 0x26);
-                SysMicMuteBtn.BorderBrush = isMuted ? GetCachedBrush(IslandContrastTokens.AccentRedBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                SysMicMuteBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 AutomationProperties.SetName(SysMicMuteBtn, isMuted ? "Unmute microphone" : "Mute microphone");
             }
         }
@@ -10049,6 +10055,7 @@ namespace IslandOS.UI
             int pinnedCount = _desktopUtilityController.PinnedWindowCount;
 
             SysPinWindowBtn.IsChecked = isTargetPinned;
+            SysPinWindowBtn.Background = isTargetPinned ? GetCachedBrush(0x22, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
             if (SysPinWindowText != null)
             {
                 SysPinWindowText.Text = isTargetPinned
@@ -10065,6 +10072,7 @@ namespace IslandOS.UI
 
             var awakeSnap = _desktopUtilityController.GetKeepAwakeSnapshot();
             SysKeepAwakeBtn.IsChecked = awakeSnap.IsActive;
+            SysKeepAwakeBtn.Background = awakeSnap.IsActive ? GetCachedBrush(0x22, 0xF5, 0x9E, 0x0B) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
             if (SysKeepAwakeText != null)
             {
                 SysKeepAwakeText.Text = awakeSnap.IsActive
@@ -13462,7 +13470,7 @@ namespace IslandOS.UI
             if (ClipboardSearchToggleBtn != null)
             {
                 ClipboardSearchToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                ClipboardSearchToggleBtn.BorderBrush = open ? GetCachedBrush(IslandContrastTokens.ControlBorderActive) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                ClipboardSearchToggleBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
             if (open)
             {
@@ -14458,9 +14466,6 @@ namespace IslandOS.UI
             var accentText = _isBreakPhase
                 ? GetCachedBrush(255, 110, 231, 183)
                 : GetCachedBrush(255, 251, 191, 36);
-            var accentBorder = _isBreakPhase
-                ? GetCachedBrush(IslandContrastTokens.AccentEmeraldBorder)
-                : GetCachedBrush(IslandContrastTokens.AccentAmberBorder);
 
             if (FocusProgressRing != null)
             {
@@ -14535,7 +14540,7 @@ namespace IslandOS.UI
             {
                 bool active = !_isBreakPhase;
                 FocusModeBtn.Background = active ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0, 0, 0, 0);
-                FocusModeBtn.BorderBrush = active ? GetCachedBrush(IslandContrastTokens.ControlBorderActive) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                FocusModeBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 FocusModeBtn.Foreground = active ? GetCachedBrush(255, 251, 191, 36) : GetCachedBrush(255, 142, 149, 162);
             }
 
@@ -14543,7 +14548,7 @@ namespace IslandOS.UI
             {
                 bool active = _isBreakPhase;
                 BreakModeBtn.Background = active ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0, 0, 0, 0);
-                BreakModeBtn.BorderBrush = active ? GetCachedBrush(IslandContrastTokens.ControlBorderActive) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                BreakModeBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 BreakModeBtn.Foreground = active ? GetCachedBrush(255, 110, 231, 183) : GetCachedBrush(255, 142, 149, 162);
             }
 
@@ -14558,7 +14563,7 @@ namespace IslandOS.UI
                 btn.Content = $"{p}m";
                 bool selected = activeMins == p;
                 btn.Background = selected ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x1E, 0x20, 0x26);
-                btn.BorderBrush = selected ? accentBorder : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                btn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 btn.Foreground = selected ? accentText : GetCachedBrush(255, 203, 213, 225);
             }
 
@@ -16130,7 +16135,7 @@ namespace IslandOS.UI
             if (RecordOptMicGroup != null)
             {
                 RecordOptMicGroup.Background = s.MicEnabled ? GetCachedBrush(0x22, 0x10, 0xB9, 0x81) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                RecordOptMicGroup.BorderBrush = s.MicEnabled ? GetCachedBrush(IslandContrastTokens.AccentEmeraldBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                RecordOptMicGroup.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
             if (RecordOptMicBtn != null)
             {
@@ -16164,7 +16169,7 @@ namespace IslandOS.UI
             {
                 RecordOptNcBtn.IsChecked = s.NoiseCancellationEnabled;
                 RecordOptNcBtn.Background = s.NoiseCancellationEnabled ? GetCachedBrush(0x22, 0x06, 0xB6, 0xD4) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                RecordOptNcBtn.BorderBrush = s.NoiseCancellationEnabled ? GetCachedBrush(IslandContrastTokens.AccentCyanBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                RecordOptNcBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 RecordOptNcIcon.Foreground = s.NoiseCancellationEnabled ? GetCachedBrush(255, 34, 211, 238) : GetCachedBrush(255, 142, 149, 162);
                 if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecNcEnabled, s.NoiseCancellationEnabled, RecordOptNcIcon.IsLoaded, animationsEnabled: true))
                 {
@@ -16187,7 +16192,7 @@ namespace IslandOS.UI
             {
                 RecordOptSysAudioBtn.IsChecked = s.SystemAudioEnabled;
                 RecordOptSysAudioBtn.Background = s.SystemAudioEnabled ? GetCachedBrush(0x22, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                RecordOptSysAudioBtn.BorderBrush = s.SystemAudioEnabled ? GetCachedBrush(IslandContrastTokens.AccentSkyBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                RecordOptSysAudioBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 string nextSysAudioGlyph = s.SystemAudioEnabled ? "\uE767" : "\uE74F";
                 if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecSysAudioEnabled, s.SystemAudioEnabled, RecordOptSysAudioIcon.IsLoaded, animationsEnabled: true))
                 {
@@ -16213,7 +16218,7 @@ namespace IslandOS.UI
             {
                 RecordOptCamBtn.IsChecked = s.CameraEnabled;
                 RecordOptCamBtn.Background = s.CameraEnabled ? GetCachedBrush(0x22, 0xEC, 0x48, 0x99) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                RecordOptCamBtn.BorderBrush = s.CameraEnabled ? GetCachedBrush(IslandContrastTokens.AccentPinkBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                RecordOptCamBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 RecordOptCamIcon.Foreground = s.CameraEnabled ? GetCachedBrush(255, 244, 114, 182) : GetCachedBrush(255, 142, 149, 162);
                 if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecCamEnabled, s.CameraEnabled, RecordOptCamIcon.IsLoaded, animationsEnabled: true))
                 {
@@ -16247,7 +16252,7 @@ namespace IslandOS.UI
             {
                 RecordOptCcBtn.IsChecked = s.CaptionsEnabled;
                 RecordOptCcBtn.Background = s.CaptionsEnabled ? GetCachedBrush(0x22, 0x22, 0xD3, 0xEE) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                RecordOptCcBtn.BorderBrush = s.CaptionsEnabled ? GetCachedBrush(IslandContrastTokens.AccentCyanBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                RecordOptCcBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
                 RecordOptCcIcon.Foreground = s.CaptionsEnabled ? GetCachedBrush(255, 103, 232, 249) : GetCachedBrush(255, 142, 149, 162);
                 if (KineticIconPolicy.ShouldAnimateStateChange(wasInitialized, _lastRecCcEnabled, s.CaptionsEnabled, RecordOptCcIcon.IsLoaded, animationsEnabled: true))
                 {
@@ -18089,7 +18094,7 @@ namespace IslandOS.UI
             if (DataGuardSearchToggleBtn != null)
             {
                 DataGuardSearchToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                DataGuardSearchToggleBtn.BorderBrush = open ? GetCachedBrush(IslandContrastTokens.ControlBorderActive) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                DataGuardSearchToggleBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
             if (open)
             {
@@ -19043,17 +19048,17 @@ namespace IslandOS.UI
             if (isFailed)
             {
                 CollapsedDownloadIndicator.Background = GetCachedBrush(0x33, 0xEF, 0x44, 0x44);
-                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0xFF, 0xF8, 0x71, 0x71);
+                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
             else if (isCompleted)
             {
                 CollapsedDownloadIndicator.Background = GetCachedBrush(0x33, 0x10, 0xB9, 0x81);
-                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0xFF, 0x2D, 0xD4, 0x82);
+                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
             else
             {
                 CollapsedDownloadIndicator.Background = GetCachedBrush(0x33, 0x38, 0xBD, 0xF8);
-                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0xFF, 0x38, 0xBD, 0xF8);
+                CollapsedDownloadIndicator.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
 
             SyncDownloadActionFlyoutItems(item);
@@ -19972,7 +19977,7 @@ namespace IslandOS.UI
             bool on = _voiceNoiseCancellationEnabled;
             VoiceNoiseCancelBtn.IsChecked = on;
             VoiceNoiseCancelBtn.Background = on ? GetCachedBrush(0x26, 0x38, 0xBD, 0xF8) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-            VoiceNoiseCancelBtn.BorderBrush = on ? GetCachedBrush(IslandContrastTokens.AccentSkyBorder) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+            VoiceNoiseCancelBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             if (VoiceNoiseCancelIcon != null) VoiceNoiseCancelIcon.Foreground = on ? GetCachedBrush(255, 56, 189, 248) : GetCachedBrush(255, 142, 149, 162);
             if (VoiceNoiseCancelText != null) VoiceNoiseCancelText.Foreground = on ? GetCachedBrush(255, 224, 242, 254) : GetCachedBrush(255, 142, 149, 162);
             AutomationHelper.UpdateVoiceNoiseCancellationButton(VoiceNoiseCancelBtn, on);
@@ -20084,7 +20089,7 @@ namespace IslandOS.UI
             if (VoicePersonalizeToggleBtn != null)
             {
                 VoicePersonalizeToggleBtn.Background = open ? GetCachedBrush(0xFF, 0x24, 0x26, 0x2C) : GetCachedBrush(0xFF, 0x18, 0x1A, 0x1F);
-                VoicePersonalizeToggleBtn.BorderBrush = open ? GetCachedBrush(IslandContrastTokens.ControlBorderActive) : GetCachedBrush(IslandContrastTokens.ControlBorder);
+                VoicePersonalizeToggleBtn.BorderBrush = GetCachedBrush(0, 0, 0, 0);
             }
             if (open)
             {
@@ -20164,8 +20169,8 @@ namespace IslandOS.UI
                 {
                     Content = removeIcon,
                     Background = GetCachedBrush(0xFF, 0x1E, 0x20, 0x26),
-                    BorderBrush = GetCachedBrush(IslandContrastTokens.ControlBorder),
-                    BorderThickness = new Thickness(1),
+                    BorderBrush = GetCachedBrush(0, 0, 0, 0),
+                    BorderThickness = new Thickness(0),
                     CornerRadius = new CornerRadius(6),
                     Width = 22,
                     Height = 22,
