@@ -136,7 +136,7 @@ namespace IslandOS.Tests
             XElement topNav = RepoTestHelper.RequireByXName(doc, "TopNav");
             RepoTestHelper.AssertAttributeEquals(topNav, "PointerExited", "TopNav_PointerExited");
 
-            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             Assert.Contains("private readonly TabHoverSwitchCoordinator _tabHoverCoordinator = new TabHoverSwitchCoordinator();", codeBehind);
             Assert.Contains("_tabHoverCoordinator.TryScheduleHoverSwitch(", codeBehind);
             Assert.Contains("_tabHoverCoordinator.TryConsumeElapsedSwitch(", codeBehind);

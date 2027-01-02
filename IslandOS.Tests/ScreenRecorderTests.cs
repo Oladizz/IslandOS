@@ -417,7 +417,7 @@ namespace IslandOS.Tests
             string root = RepoTestHelper.GetRepoRoot();
             string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
             string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             // CameraOverlayWindow exposes nudge/reset APIs, focusable ContentControl, and arrow/Home key handling
             Assert.Contains("public void NudgePosition(int dxLogical, int dyLogical)", camCs);
@@ -515,7 +515,7 @@ namespace IslandOS.Tests
         {
             string root = RepoTestHelper.GetRepoRoot();
             string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "ScreenRecorderController.cs"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             // ScreenRecorderController uses lightweight Win32 process image lookup + PID cache + cancellation
             Assert.DoesNotContain("Process.GetProcessById", controllerCs);
@@ -698,7 +698,7 @@ namespace IslandOS.Tests
         {
             string root = RepoTestHelper.GetRepoRoot();
             string camCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "CameraOverlayWindow.cs"));
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             string recorderRs = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "src", "recorder.rs"));
 
             // CameraOverlayWindow rechecks _disposed after FindAllAsync and InitializeAsync
@@ -857,7 +857,7 @@ namespace IslandOS.Tests
         public void ShutdownHooksAndStopGating_AreWiredInMainWindowAppAndRecorderCore()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             string appCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "App.xaml.cs"));
             string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "ScreenRecorderController.cs"));
             string recorderRs = File.ReadAllText(Path.Combine(root, "IslandOS.Core", "src", "recorder.rs"));

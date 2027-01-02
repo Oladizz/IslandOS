@@ -108,7 +108,7 @@ namespace IslandOS.UI.Tests
         [InlineData("AppUpdateService.cs")]
         public void FireAndForgetLaunchers_DoNotCallProcessStartDirectly(string fileName)
         {
-            string source = File.ReadAllText(LocateSourceFile(fileName));
+            string source = string.Equals(fileName, "MainWindow.xaml.cs", StringComparison.Ordinal) ? MainWindowSourceHelper.ReadAllMainWindowSources() : File.ReadAllText(LocateSourceFile(fileName));
             Assert.DoesNotMatch(@"Process\.Start\s*\(", source);
         }
 
@@ -138,7 +138,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindow_UnsubscribesClipboardAndDisposesShutdownResourcesAfterFlush()
         {
-            string source = File.ReadAllText(Path.Combine(LocateUiDirectory(), "MainWindow.xaml.cs"));
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
             Assert.Contains("Clipboard.ContentChanged += OnClipboardContentChanged;", source, StringComparison.Ordinal);
             Assert.Contains("Clipboard.ContentChanged -= OnClipboardContentChanged;", source, StringComparison.Ordinal);
             Assert.DoesNotMatch(@"Clipboard\.ContentChanged\s*\+=\s*\(", source);

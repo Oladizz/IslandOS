@@ -822,7 +822,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowCodeBehind_ChecksTinyAsrServiceActivityAndTouchesAllLoadPaths()
         {
-            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             Assert.Contains("_tinyAsrService.IsIdlePastThreshold(nowTick, TinyAsrService.DefaultIdleUnloadMs, _lastVoiceActiveTick)", codeBehind);
             Assert.Contains("private void TouchVoiceModelActivity()", codeBehind);
@@ -1150,7 +1150,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowCodeBehind_UsesStopListeningAsyncInsteadOfSynchronousStopListening()
         {
-            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             Assert.Contains("_tinyAsrService.StopListeningAsync()", codeBehind);
             Assert.DoesNotContain("_tinyAsrService.StopListening()", codeBehind);
@@ -1164,7 +1164,7 @@ namespace IslandOS.Tests
         public void CollapsedShellAndIcons_HaveZeroOutlineStrokesAndIntegerPixelAlignedGeometry()
         {
             XDocument doc = RepoTestHelper.LoadXml("IslandOS.UI", "MainWindow.xaml");
-            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             string semanticCueSource = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "Controls", "SemanticCueView.cs"));
 
             // Zero 1px rim stroke on collapsed shell and no dead rim brush helper in code-behind
@@ -1244,7 +1244,7 @@ namespace IslandOS.Tests
             XElement commandBox = RepoTestHelper.RequireByXName(doc, "VoiceAssistantCommandBox", "TextBox");
             RepoTestHelper.AssertAttributeEquals(commandBox, "PreviewKeyDown", "VoiceAssistantCommandBox_PreviewKeyDown");
 
-            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             Assert.Contains("EnsureVoiceServiceInitialized()", codeBehind, StringComparison.Ordinal);
             Assert.Contains("FindEditableTextInputAtScreenPoint(", codeBehind, StringComparison.Ordinal);
             Assert.Contains("VoiceAssistantCommandBox_PreviewKeyDown(", codeBehind, StringComparison.Ordinal);

@@ -620,7 +620,7 @@ namespace IslandOS.UI.Tests
             Assert.Equal(dllImportCount, searchPathCount);
 
             // MainWindow disposes BackgroundTrayTransitionMonitor alongside UnregisterTopLineWinEventHooks.
-            string mainWindowSource = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string mainWindowSource = MainWindowSourceHelper.ReadAllMainWindowSources();
             Assert.Contains("UnregisterTopLineWinEventHooks();\n            DisposeBackgroundTrayMonitor();", mainWindowSource.Replace("\r\n", "\n"));
         }
     }

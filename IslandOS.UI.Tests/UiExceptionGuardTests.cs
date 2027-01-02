@@ -232,7 +232,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void StaticReliabilityAudit_MainWindowHasZeroUnguardedAsyncVoidMethods_AndGuardedWindowProc()
         {
-            string mainWindowSource = File.ReadAllText(LocateUiSourceFile("MainWindow.xaml.cs"));
+            string mainWindowSource = MainWindowSourceHelper.ReadAllMainWindowSources();
             string appSource = File.ReadAllText(LocateUiSourceFile("App.xaml.cs"));
             string monitorsSource = File.ReadAllText(LocateUiSourceFile("SystemMonitors.cs"));
 

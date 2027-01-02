@@ -930,7 +930,7 @@ namespace IslandOS.Tests
             Assert.Contains(setters, s => s.Attribute("Property")?.Value == "UseSystemFocusVisuals" && s.Attribute("Value")?.Value == "True");
 
             // SelectTabUI shows text label on selected tab and collapses it on unselected tabs
-            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             Assert.Contains("tb.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;", codeBehind);
             Assert.Contains("tab.Padding = isSelected ? new Thickness(8, 0, 8, 0) : new Thickness(0);", codeBehind);
             Assert.Contains("tab.BorderThickness = new Thickness(0);", codeBehind);
@@ -1012,7 +1012,7 @@ namespace IslandOS.Tests
                 Assert.Equal("CharacterEllipsis", tb.Attribute("TextTrimming")?.Value);
             }
 
-            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             Assert.Contains("EnsureTabPanelRealized(tag);", codeBehind);
             Assert.Contains("IslandLayoutMath.ResolveExpandedTabLayout(", codeBehind);
             Assert.Contains("TransitionModulePanels(previousTab, tag);", codeBehind);
@@ -1059,7 +1059,7 @@ namespace IslandOS.Tests
         public void MainWindowCodeBehind_AvoidsImperativeMeasureAndUpdateLayoutCalls()
         {
             string repoRoot = FindRepoRoot();
-            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             Assert.DoesNotContain(".Measure(", codeBehind);
             Assert.DoesNotContain(".UpdateLayout()", codeBehind);
@@ -1072,15 +1072,17 @@ namespace IslandOS.Tests
         public void MainWindowAndAppXaml_PreventInvisibleOverlayTracesAndStretchedTabHighlight()
         {
             string repoRoot = FindRepoRoot();
-            string codeBehind = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
             string appXaml = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "App.xaml"));
 
-            // Invisible 600x520 overlay DWM trace fixes
+            // Invisible 600x520 overlay DWM trace & click-through fixes
             Assert.DoesNotContain("this.ExtendsContentIntoTitleBar = true;", codeBehind);
             Assert.Contains("WM_NCCALCSIZE", codeBehind);
             Assert.Contains("WM_ERASEBKGND", codeBehind);
             Assert.Contains("DWMWA_TRANSITIONS_FORCEDISABLED", codeBehind);
             Assert.Contains("DWMWA_CAPTION_COLOR", codeBehind);
+            Assert.Contains("SetWindowRgn", codeBehind);
+            Assert.Contains("CreateRectRgn", codeBehind);
 
             // Post-layout NavSelectionIndicator sync + HoverOverlay hidden when Checked
             Assert.Contains("NavStack.LayoutUpdated += OnNavStackLayoutUpdated;", codeBehind);
@@ -1094,6 +1096,8 @@ namespace IslandOS.Tests
 
             XDocument mainDoc = XDocument.Load(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
             XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+            XElement rootLayout = mainDoc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "RootLayout");
+            Assert.Equal("Hidden", rootLayout.Attribute("KeyboardAcceleratorPlacementMode")?.Value);
             XElement moreTabsBtn = mainDoc.Descendants().First(e => e.Attribute(x + "Name")?.Value == "MoreTabsButton");
             Assert.Equal("{StaticResource IslandInteractiveSurfaceButtonStyle}", moreTabsBtn.Attribute("Style")?.Value);
         }

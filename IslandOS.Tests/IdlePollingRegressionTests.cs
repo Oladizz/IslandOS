@@ -205,7 +205,7 @@ namespace IslandOS.Tests
         {
             string root = RepoTestHelper.GetRepoRoot();
             string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             // 1. BrandSlide ("Oladizz") is preserved in collapsed IdleCarousel and registered for layer animation.
             Assert.Contains("x:Name=\"BrandSlide\"", mainWindowXaml, StringComparison.Ordinal);
@@ -573,7 +573,7 @@ namespace IslandOS.Tests
         public void MainWindow_IdleMemoryHygiene_WiresShelfEvictionNotificationReconciliationWeakButtonsAndMediaArtPruning()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             // 1. Shelf idle eviction & reload on reopen
             Assert.Contains("ReleaseHiddenShelfThumbnails();", mainWindowCs);

@@ -157,7 +157,7 @@ namespace IslandOS.Tests
         {
             string root = RepoTestHelper.GetRepoRoot();
             string mainWindowXaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             // XAML wires ContainerContentChanging on ClipboardListView
             Assert.Contains("x:Name=\"ClipboardListView\"", mainWindowXaml);
@@ -186,13 +186,29 @@ namespace IslandOS.Tests
         public void MediaHistoryUI_OffloadsDiskChecksAndAvoidsDuplicateRecalculateOnTabSwitch()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             // SelectTabUI avoids duplicate RecalculateTargetSize pass on Media switch
             int selectTabStart = mainWindowCs.IndexOf("private void SelectTabUI(string tag)", StringComparison.Ordinal);
             Assert.True(selectTabStart >= 0, "Could not locate SelectTabUI.");
-            int selectTabEnd = mainWindowCs.IndexOf("private void SwitchTabsOnHoverToggle_Toggled", selectTabStart, StringComparison.Ordinal);
-            Assert.True(selectTabEnd > selectTabStart, "Could not locate end of SelectTabUI.");
+            int braceOpen = mainWindowCs.IndexOf('{', selectTabStart);
+            Assert.True(braceOpen > selectTabStart, "Could not locate opening brace of SelectTabUI.");
+            int depth = 0;
+            int selectTabEnd = -1;
+            for (int i = braceOpen; i < mainWindowCs.Length; i++)
+            {
+                if (mainWindowCs[i] == '{') depth++;
+                else if (mainWindowCs[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        selectTabEnd = i + 1;
+                        break;
+                    }
+                }
+            }
+            Assert.True(selectTabEnd > braceOpen, "Could not locate closing brace of SelectTabUI.");
             string selectTabBody = mainWindowCs.Substring(selectTabStart, selectTabEnd - selectTabStart);
 
             Assert.Contains("RefreshMediaHistoryUI(recalculateSize: false);", selectTabBody);
@@ -258,10 +274,10 @@ namespace IslandOS.Tests
                 (Path.Combine("IslandOS.UI", "App.xaml.cs"), "public partial class App : Application"),
                 (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public sealed partial class MainWindow : Window"),
                 (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "internal sealed partial class TransparentDirectCompositionBackdrop : SystemBackdrop"),
-                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public sealed partial class ShelfItemTemplateSelector : DataTemplateSelector"),
-                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public partial class CalendarEventItem"),
-                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public partial class ShelfCardItem : INotifyPropertyChanged"),
-                (Path.Combine("IslandOS.UI", "MainWindow.xaml.cs"), "public partial class RelayCommand : System.Windows.Input.ICommand"),
+                (Path.Combine("IslandOS.UI", "MainWindowModels.cs"), "public sealed partial class ShelfItemTemplateSelector : DataTemplateSelector"),
+                (Path.Combine("IslandOS.UI", "MainWindowModels.cs"), "public partial class CalendarEventItem"),
+                (Path.Combine("IslandOS.UI", "MainWindowModels.cs"), "public partial class ShelfCardItem : INotifyPropertyChanged"),
+                (Path.Combine("IslandOS.UI", "MainWindowModels.cs"), "public partial class RelayCommand : System.Windows.Input.ICommand"),
                 (Path.Combine("IslandOS.UI", "ClipboardItem.cs"), "public partial class ClipboardItem : INotifyPropertyChanged, IClipboardFilterable"),
                 (Path.Combine("IslandOS.UI", "TaskItem.cs"), "public partial class TaskItem : INotifyPropertyChanged"),
                 (Path.Combine("IslandOS.UI", "BezelNotchPathBuilder.cs"), "internal sealed partial class BezelNotchPathBuilder : IDisposable"),
@@ -271,6 +287,7 @@ namespace IslandOS.Tests
                 (Path.Combine("IslandOS.UI", "ColorPickerLogic.cs"), "public sealed partial class ColorPickerSnapshot : IDisposable"),
                 (Path.Combine("IslandOS.UI", "SystemMonitors.cs"), "public sealed partial class MemoryPressureMonitor : IDisposable"),
                 (Path.Combine("IslandOS.UI", "SystemMonitors.cs"), "public sealed partial class PrivacyIndicatorMonitor : IDisposable"),
+                (Path.Combine("IslandOS.UI", "GlobalFileDragMonitor.cs"), "public sealed partial class GlobalFileDragMonitor : IDisposable"),
                 (Path.Combine("IslandOS.AppCore", "WifiSessionModels.cs"), "public sealed partial class WifiSessionAppUsage : INotifyPropertyChanged"),
                 (Path.Combine("IslandOS.AppCore", "DataGuardModels.cs"), "public partial class DataGuardAppEntry : INotifyPropertyChanged"),
                 (Path.Combine("IslandOS.AppCore", "DataGuardModels.cs"), "public partial class DataGuardStatus : INotifyPropertyChanged"),
@@ -349,7 +366,7 @@ namespace IslandOS.Tests
         public void MainWindow_OnlyAllowsWorkingSetEvictionForExplicitOptimizeMemoryIntent()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             var trimCalls = mainWindowCs
                 .Split(new[] { "\r\n", "\n" }, StringSplitOptions.None)

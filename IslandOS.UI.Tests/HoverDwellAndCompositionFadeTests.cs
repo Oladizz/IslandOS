@@ -296,8 +296,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_UsesCompositionFadesHoverCoordinatorAndPreservesGuardrails()
         {
-            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string source = File.ReadAllText(csPath);
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             // Composition animations & scoped batch guarded by _contentTransitionVersion
             Assert.Contains("ElementCompositionPreview.SetIsTranslationEnabled", source);
@@ -352,8 +351,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void Popups_FilterPassiveToolTipsAndResumeHoverCollapseOnClose()
         {
-            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string source = File.ReadAllText(csPath);
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             string isInteractivePopup = ExtractMethodBody(source, "private static bool IsInteractivePopup(");
             Assert.Contains("popup.Child is ToolTip", isInteractivePopup);
@@ -375,8 +373,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void WinEventCallbacksRenderLoopAndHoverHandlers_HaveExceptionBoundariesAndAsyncForegroundCollapse()
         {
-            string mainWindowPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string mainWindowSource = File.ReadAllText(mainWindowPath);
+            string mainWindowSource = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             string expandedFgHook = ExtractMethodBody(mainWindowSource, "private void OnExpandedForegroundWinEvent(");
             Assert.Contains("try", expandedFgHook);
@@ -423,8 +420,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void CaptionAndActivePillHoverTracking_AndPartialMonitorsAreConfigured()
         {
-            string mainWindowPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string mainWindowSource = File.ReadAllText(mainWindowPath);
+            string mainWindowSource = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             string ensureNc = ExtractMethodBody(mainWindowSource, "private void EnsureNonClientInputSource()");
             Assert.Contains("ClearRegionRects(NonClientRegionKind.Caption);", ensureNc);

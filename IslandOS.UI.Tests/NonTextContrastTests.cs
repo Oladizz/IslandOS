@@ -228,7 +228,7 @@ namespace IslandOS.UI.Tests
                 Assert.Equal("Transparent", el.Attribute("BorderBrush")?.Value);
             }
 
-            string mainWindowCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = MainWindowSourceHelper.ReadAllMainWindowSources();
             Assert.Contains("btn.BorderThickness = new Thickness(0);", mainWindowCs);
         }
 

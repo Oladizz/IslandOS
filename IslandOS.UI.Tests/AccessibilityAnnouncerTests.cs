@@ -223,7 +223,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void AdvanceIdleCarousel_ProducesZeroAccessibilityAnnouncements()
         {
-            string mainCs = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string mainCs = MainWindowSourceHelper.ReadAllMainWindowSources();
             var match = Regex.Match(
                 mainCs,
                 @"private\s+void\s+AdvanceIdleCarousel\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n\s*\}",

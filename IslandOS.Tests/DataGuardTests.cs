@@ -2267,7 +2267,7 @@ namespace IslandOS.Tests
         {
             string root = RepoTestHelper.GetRepoRoot();
             string xaml = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml"));
-            string cs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string cs = RepoTestHelper.ReadAllMainWindowSources();
 
             // Req 1: Status formatter surfaces status.Message
             Assert.Contains("DataGuardStatusFormatter.FormatStatusText", cs);
@@ -2541,7 +2541,7 @@ namespace IslandOS.Tests
 
             // Verify MainWindow.xaml.cs never passes _dataGuardAllApps directly to EnableAsync or SyncAllowedAppsAsync.
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             Assert.DoesNotContain("EnableAsync(_dataGuardAllApps", mainWindowCs);
             Assert.DoesNotContain("SyncAllowedAppsAsync(_dataGuardAllApps", mainWindowCs);
             Assert.Contains("SnapshotDataGuardApps()", mainWindowCs);

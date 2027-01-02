@@ -535,7 +535,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_HidesAllDynamicDecorativeIconsAndImages()
         {
-            string[] lines = File.ReadAllLines(LocateUiFile("MainWindow.xaml.cs"));
+            string[] lines = MainWindowSourceHelper.ReadAllMainWindowSourceLines();
             var instantiationRegex = new Regex(@"\bnew\s+(FontIcon|Image)\b", RegexOptions.Compiled);
             var localVarRegex = new Regex(@"\b(?:var|FontIcon|Image)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+(?:FontIcon|Image)\b", RegexOptions.Compiled);
 
@@ -739,7 +739,7 @@ namespace IslandOS.UI.Tests
             string helperCs = File.ReadAllText(LocateUiFile("Accessibility", "AutomationHelper.cs"));
             Assert.Contains("public static void SetProgressAccessibility(", helperCs, StringComparison.Ordinal);
 
-            string mainCs = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string mainCs = MainWindowSourceHelper.ReadAllMainWindowSources();
             Assert.Contains("RamSeverityPresentation.Resolve(", mainCs, StringComparison.Ordinal);
             Assert.Contains("AutomationHelper.SetProgressAccessibility(", mainCs, StringComparison.Ordinal);
             Assert.Contains("Break timer progress", mainCs, StringComparison.Ordinal);

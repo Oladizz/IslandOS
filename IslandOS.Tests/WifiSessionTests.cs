@@ -268,7 +268,7 @@ namespace IslandOS.Tests
         public void WifiSessionSampling_OffloadedDeduplicatedAndDiffUpdated()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string codeBehind = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             // 1. SampleAndRenderWifiSession runs off the UI thread with single-flight coalescing
             var sampleMethodMatch = Regex.Match(

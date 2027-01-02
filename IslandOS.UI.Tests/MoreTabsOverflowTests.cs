@@ -167,7 +167,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_FixesFocusActiveTabAndRemovesZeroMsHoverRaceAndStickyFallback()
         {
-            string code = File.ReadAllText(FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs"));
+            string code = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             // FocusActiveTabButton checks visibility before focusing and falls back to MoreTabsButton / SpotifyTab
             string focusMethod = ExtractMethodBody(code, "private void FocusActiveTabButton()");

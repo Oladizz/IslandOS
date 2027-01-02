@@ -235,7 +235,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_WiresQuickCommandHotkeyAndPreservesHoverFocusSafety()
         {
-            string source = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             Assert.Contains("hotkeyAction == HotkeyAction.QuickCommand", source, StringComparison.Ordinal);
             Assert.Contains("OpenQuickCommandBarFromHotkey", source, StringComparison.Ordinal);

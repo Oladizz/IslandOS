@@ -43,6 +43,47 @@ namespace IslandOS.Tests
             throw new DirectoryNotFoundException("Could not locate repository root containing IslandOS.UI.");
         }
 
+        public static IReadOnlyList<string> GetMainWindowSourceFiles(string repoRoot = null)
+        {
+            string root = repoRoot ?? GetRepoRoot();
+            string uiDir = Path.Combine(root, "IslandOS.UI");
+            var files = new List<string>();
+
+            string corePath = Path.Combine(uiDir, "MainWindow.xaml.cs");
+            if (File.Exists(corePath))
+            {
+                files.Add(corePath);
+            }
+
+            string modelsPath = Path.Combine(uiDir, "MainWindowModels.cs");
+            if (File.Exists(modelsPath))
+            {
+                files.Add(modelsPath);
+            }
+
+            string featuresDir = Path.Combine(uiDir, "Features");
+            if (Directory.Exists(featuresDir))
+            {
+                string[] featureFiles = Directory.GetFiles(featuresDir, "MainWindow.*.cs", SearchOption.TopDirectoryOnly);
+                Array.Sort(featureFiles, StringComparer.OrdinalIgnoreCase);
+                files.AddRange(featureFiles);
+            }
+
+            return files;
+        }
+
+        public static string ReadAllMainWindowSources(string repoRoot = null)
+        {
+            IReadOnlyList<string> files = GetMainWindowSourceFiles(repoRoot);
+            return string.Join(Environment.NewLine, files.Select(File.ReadAllText));
+        }
+
+        public static string[] ReadAllMainWindowSourceLines(string repoRoot = null)
+        {
+            IReadOnlyList<string> files = GetMainWindowSourceFiles(repoRoot);
+            return files.SelectMany(File.ReadAllLines).ToArray();
+        }
+
         // ====================================================================
         // XML / XAML / MSBUILD STRUCTURAL QUERIES (System.Xml.Linq.XDocument)
         // ====================================================================

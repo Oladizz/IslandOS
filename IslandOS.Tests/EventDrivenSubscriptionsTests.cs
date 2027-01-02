@@ -233,7 +233,7 @@ namespace IslandOS.Tests
         public void MainWindowAndDataGuard_RemovedAllFivePeriodicPollingLoops()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             string controllerCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardController.cs"));
 
             // 1. No 450 ms text-focus polling timer
@@ -259,7 +259,7 @@ namespace IslandOS.Tests
         public void NativeEventSubscriptionsAndCleanups_AreWiredAcrossProductionFiles()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             string tinyAsrCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "TinyAsrService.cs"));
             string sysMonitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "SystemMonitors.cs"));
             string helperHostCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "DataGuardHelperHost.cs"));
@@ -292,10 +292,12 @@ namespace IslandOS.Tests
             Assert.Contains("RegisterExpandedEscapeRawInput", mainWindowCs);
             Assert.Contains("UnregisterExpandedEscapeRawInput", mainWindowCs);
 
-            // Compositor passthrough regions replace global mouse raw input and WS_EX_TRANSPARENT toggling
+            // Kernel-level Win32 SetWindowRgn enforces true cross-process click-through outside the active pill
             Assert.Contains("InputNonClientPointerSource.GetForWindowId", mainWindowCs);
-            Assert.Contains("NonClientRegionKind.Passthrough", mainWindowCs);
-            Assert.Contains("ComputePassthroughRects", mainWindowCs);
+            Assert.Contains("ClearRegionRects(NonClientRegionKind.Passthrough)", mainWindowCs);
+            Assert.Contains("SetWindowRgn", mainWindowCs);
+            Assert.Contains("CreateRectRgn", mainWindowCs);
+            Assert.Contains("DeleteObject", mainWindowCs);
             Assert.DoesNotContain("RegisterMouseClickThroughRawInput", mainWindowCs);
             Assert.DoesNotContain("UnregisterMouseClickThroughRawInput", mainWindowCs);
             Assert.DoesNotContain("RIM_TYPEMOUSE", mainWindowCs);

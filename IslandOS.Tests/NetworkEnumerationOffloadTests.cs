@@ -272,7 +272,7 @@ namespace IslandOS.Tests
         public void MainWindowAndSystemMonitors_OffloadAllNetworkEnumerationOffUiThread()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             string systemMonitorsCs = File.ReadAllText(Path.Combine(root, "IslandOS.AppCore", "SystemMetricsCollector.cs"));
 
             // 1. SystemMetricsCollector uses a private lock and dedicated ReadRamMetricsSnapshot helper.

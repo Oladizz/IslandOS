@@ -365,7 +365,7 @@ namespace IslandOS.UI.Tests
             Assert.True(HasNamedElement("ScreenshotCueCopyBtn"));
 
             // 2. TakeScreenshot suppresses clipboard self-capture and passes DispatcherQueue.
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = MainWindowSourceHelper.ReadAllMainWindowSources();
             int takeShotIdx = mainWindowCs.IndexOf("case VoiceIntentKind.TakeScreenshot:", StringComparison.Ordinal);
             int pickColorIdx = mainWindowCs.IndexOf("case VoiceIntentKind.PickColor:", takeShotIdx, StringComparison.Ordinal);
             Assert.True(takeShotIdx > 0 && pickColorIdx > takeShotIdx);

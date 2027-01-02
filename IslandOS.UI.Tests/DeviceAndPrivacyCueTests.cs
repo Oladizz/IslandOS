@@ -285,7 +285,7 @@ namespace IslandOS.UI.Tests
             Assert.NotNull(micPrivacyDot);
             Assert.NotNull(camPrivacyDot);
 
-            string mainWindowCs = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string mainWindowCs = MainWindowSourceHelper.ReadAllMainWindowSources();
             Assert.Contains("OnCoreAudioMicMuteChanged", mainWindowCs);
             Assert.Contains("OnCoreAudioOutputDeviceChanged", mainWindowCs);
             Assert.Contains("OnCoreAudioEndpointChanged", mainWindowCs);

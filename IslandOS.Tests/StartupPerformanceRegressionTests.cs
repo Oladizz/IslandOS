@@ -254,8 +254,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowStartup_DoesNotEagerlyLoadSecondaryStoresOrRunSyncUiDiskChecks()
         {
-            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
-            string code = File.ReadAllText(mainWindowPath);
+            string code = RepoTestHelper.ReadAllMainWindowSources();
 
             // Wave 2 InitializeSecondaryPersistenceAsync must not eagerly load any of the 6 secondary JSON stores.
             var secondaryMatch = Regex.Match(
@@ -284,8 +283,7 @@ namespace IslandOS.Tests
         [Fact]
         public void LoadSettingsAsync_GatesWindowPlacementAndShellUpdatesOnSettingDiffs()
         {
-            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
-            string code = File.ReadAllText(mainWindowPath);
+            string code = RepoTestHelper.ReadAllMainWindowSources();
 
             var loadMatch = Regex.Match(
                 code,
@@ -322,8 +320,7 @@ namespace IslandOS.Tests
         [Fact]
         public void SyncHardwareSlidersFromSystem_UsesCachedBrightnessAndOffloadsColdProbeOffUiThread()
         {
-            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
-            string code = File.ReadAllText(mainWindowPath);
+            string code = RepoTestHelper.ReadAllMainWindowSources();
 
             var syncMatch = Regex.Match(
                 code,
@@ -352,8 +349,7 @@ namespace IslandOS.Tests
         [Fact]
         public void HydrateTabPanelOnFirstRealization_RecordTab_OffloadsFileExistsOffUiThread()
         {
-            string mainWindowPath = Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
-            string code = File.ReadAllText(mainWindowPath);
+            string code = RepoTestHelper.ReadAllMainWindowSources();
 
             var recordMatch = Regex.Match(
                 code,

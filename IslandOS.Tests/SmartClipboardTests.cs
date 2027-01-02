@@ -280,7 +280,7 @@ namespace IslandOS.Tests
         public void MainWindow_UsesNativeClipboardFormatListener_AndHasNoClipboardPollingInIdleMaintenance()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             // Native Win32 clipboard format listener wired in setup and teardown
             Assert.Contains("AddClipboardFormatListener", mainWindowCs);
@@ -374,7 +374,7 @@ namespace IslandOS.Tests
         public void MainWindow_WiresClipboardChipRecopyRoutingTopLineAndAsyncEncryptedSave()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             // UpsertClipboardItemOnUI triggers chip unconditionally (both new and recopied items).
             int upsertIdx = mainWindowCs.IndexOf("private void UpsertClipboardItemOnUI(", StringComparison.Ordinal);

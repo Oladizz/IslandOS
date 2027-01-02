@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using FlaUI.Core;
@@ -82,6 +83,7 @@ namespace IslandOS.UI.E2ETests
                 _output.WriteLine($"Collapsed button rect: {collapsedRect}");
                 Assert.True(collapsedRect.Width > 20 && collapsedRect.Height > 16,
                     $"Expected valid collapsed pill bounds, got {collapsedRect}.");
+                AssertClickThroughOutsideCollapsedPill(collapsedRect, app.ProcessId, "initial collapsed startup");
 
                 // Pause briefly so the initial collapsed state is clearly visible in the recording
                 Thread.Sleep(500);
@@ -383,6 +385,11 @@ namespace IslandOS.UI.E2ETests
                 Assert.True(collapsedCleanly, "Expected IslandOS to transition cleanly back to collapsed state.");
 
                 Thread.Sleep(500);
+
+                // Re-verify kernel-level click-through after collapse spring settles
+                collapsedExpandBtn = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "CollapsedExpandButton", TimeSpan.FromSeconds(5));
+                AssertClickThroughOutsideCollapsedPill(collapsedExpandBtn.BoundingRectangle, app.ProcessId, "post-collapse");
 
                 // Re-expand
                 collapsedExpandBtn = HumanInputHelper.WaitForAutomationId(
@@ -991,6 +998,55 @@ namespace IslandOS.UI.E2ETests
             finally
             {
                 app.Dispose();
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(NativePoint point);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        private void AssertClickThroughOutsideCollapsedPill(Rectangle collapsedRect, int islandProcessId, string phase)
+        {
+            if (collapsedRect.Width <= 0 || collapsedRect.Height <= 0)
+            {
+                return;
+            }
+
+            // Inside the collapsed pill MUST belong to IslandOS.
+            var insidePt = new NativePoint
+            {
+                X = collapsedRect.Left + (collapsedRect.Width / 2),
+                Y = collapsedRect.Top + (collapsedRect.Height / 2)
+            };
+            IntPtr insideHwnd = WindowFromPoint(insidePt);
+            GetWindowThreadProcessId(insideHwnd, out uint insidePid);
+            _output.WriteLine($"Click-through probe ({phase}) inside ({insidePt.X},{insidePt.Y}) -> hwnd=0x{insideHwnd:X}, pid={insidePid} (expected {islandProcessId})");
+            Assert.Equal((uint)islandProcessId, insidePid);
+
+            // Points outside the collapsed pill (inside the old 600x520 canvas) MUST pass through to another window/desktop.
+            var outsideProbes = new (string Label, NativePoint Pt)[]
+            {
+                ("below", new NativePoint { X = collapsedRect.Left + (collapsedRect.Width / 2), Y = collapsedRect.Bottom + 48 }),
+                ("left", new NativePoint { X = Math.Max(4, collapsedRect.Left - 48), Y = collapsedRect.Top + (collapsedRect.Height / 2) })
+            };
+
+            foreach (var probe in outsideProbes)
+            {
+                IntPtr hitHwnd = WindowFromPoint(probe.Pt);
+                GetWindowThreadProcessId(hitHwnd, out uint hitPid);
+                _output.WriteLine($"Click-through probe ({phase}) outside-{probe.Label} ({probe.Pt.X},{probe.Pt.Y}) -> hwnd=0x{hitHwnd:X}, pid={hitPid}");
+                Assert.True(
+                    hitPid != (uint)islandProcessId,
+                    $"Invisible overlay blocked click-through ({phase}) at {probe.Label} ({probe.Pt.X},{probe.Pt.Y}): hit hwnd=0x{hitHwnd:X} owned by IslandOS pid={hitPid}.");
             }
         }
 

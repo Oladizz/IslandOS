@@ -148,7 +148,7 @@ namespace IslandOS.Tests
         [Fact]
         public void MainWindowCodeBehind_WiresAlwaysOnTopEnforcementAndRecovery()
         {
-            string codeBehind = File.ReadAllText(Path.Combine(RepoTestHelper.GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs"));
+            string codeBehind = RepoTestHelper.ReadAllMainWindowSources();
 
             Assert.Contains("private readonly IslandTopMostCoordinator _topMostCoordinator = new IslandTopMostCoordinator();", codeBehind);
             Assert.Contains("_topMostCoordinator.EnsureTopMost(_hwnd, _isHidden, _hardwareMonitorsDisposed, HasOpenPopups(), frameChanged);", codeBehind);

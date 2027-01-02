@@ -763,8 +763,7 @@ namespace IslandOS.UI.Tests
         {
             string xamlPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml");
             string xaml = File.ReadAllText(xamlPath);
-            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string source = File.ReadAllText(csPath);
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             // Collapsed RAM context flyout and CollapsedDownloadActionFlyout wire Opening and Closed
             Assert.Contains("<MenuFlyout Opening=\"WindowPopup_Opened\" Closed=\"WindowPopup_Closed\">", xaml);
@@ -815,8 +814,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_RoutesAllFiveCuesThroughCoordinatorAndEliminatesHotPathAllocations()
         {
-            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string source = File.ReadAllText(csPath);
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             // All five entry points submit to _cueCoordinator
             string showNotif = ExtractMethodBody(source, "public void ShowNotificationBanner(");
@@ -863,8 +861,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_UnifiesCollapsedEntryRoutingForClipboardRecordErrorTrayAndVoice()
         {
-            string csPath = FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs");
-            string source = File.ReadAllText(csPath);
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             // ResolveCollapsedTargetTab passes _isClipboardChipActive
             string resolveTargetTab = ExtractMethodBody(source, "private string ResolveCollapsedTargetTab()");

@@ -255,7 +255,7 @@ namespace IslandOS.Tests
         public void MainWindowSource_CalendarModule_DeferStartupCachesWinRtPoolsGridAndAvoidsUncachedBrushes()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             int calStart = mainWindowCs.IndexOf("// 10. CALENDAR MODULE", StringComparison.Ordinal);
             int calEnd = mainWindowCs.IndexOf("// 11. POMODORO / FOCUS MODULE", StringComparison.Ordinal);

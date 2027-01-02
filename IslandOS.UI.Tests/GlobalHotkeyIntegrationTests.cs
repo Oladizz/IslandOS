@@ -51,7 +51,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_DelegatesAllHotkeyRegistrationToGlobalHotkeyManager()
         {
-            string source = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             Assert.DoesNotContain("extern bool RegisterHotKey", source, StringComparison.Ordinal);
             Assert.DoesNotContain("extern bool UnregisterHotKey", source, StringComparison.Ordinal);
@@ -101,7 +101,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_ScopesCaptureHookAndKeepsCaptureActiveOnValidationError()
         {
-            string source = File.ReadAllText(LocateUiFile("MainWindow.xaml.cs"));
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             Assert.Contains("_hotkeyCaptureHook = new HotkeyCaptureHook(OnHotkeyCaptureHookEvent", source, StringComparison.Ordinal);
             Assert.Contains("_hotkeyCaptureHook.Start();", source, StringComparison.Ordinal);

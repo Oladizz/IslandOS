@@ -370,7 +370,7 @@ namespace IslandOS.Tests
         public void MainWindowSource_GuardsBatteryAlertsSubscribesPowerEventsAndRemoves45sRamLoop()
         {
             string repoRoot = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             string mainWindowXaml = File.ReadAllText(Path.Combine(repoRoot, "IslandOS.UI", "MainWindow.xaml"));
 
             Assert.Contains("if (_hardwareMonitorsDisposed || !_showSystemHuds || _isExpanded || _isHidden)", mainWindowCs);

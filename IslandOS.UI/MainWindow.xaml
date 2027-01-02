@@ -13,13 +13,16 @@
     <Grid x:Name="RootLayout"
           UseLayoutRounding="True"
           Background="Transparent"
+          KeyboardAcceleratorPlacementMode="Hidden"
           PointerEntered="Island_PointerEntered"
           PointerMoved="Island_PointerMoved"
           PointerExited="Island_PointerExited"
           PreviewKeyDown="RootLayout_PreviewKeyDown"
           AllowDrop="True"
           DragEnter="Island_DragEnter"
-          DragLeave="Island_DragLeave">
+          DragOver="RootLayout_DragOver"
+          DragLeave="Island_DragLeave"
+          Drop="RootLayout_Drop">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Escape" Invoked="RootLayout_EscapeAcceleratorInvoked"/>
         </Grid.KeyboardAccelerators>

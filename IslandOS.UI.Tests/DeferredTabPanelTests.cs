@@ -88,8 +88,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindowCodeBehind_StylesTopNavAndPerPanelInsteadOfWholeExpandedContent()
         {
-            string csPath = Path.Combine(GetRepoRoot(), "IslandOS.UI", "MainWindow.xaml.cs");
-            string code = File.ReadAllText(csPath);
+            string code = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             Assert.DoesNotContain("ApplyDepthAndNoiseToTree(ExpandedContent)", code);
             Assert.Contains("ApplyDepthAndNoiseToTree(TopNav)", code);

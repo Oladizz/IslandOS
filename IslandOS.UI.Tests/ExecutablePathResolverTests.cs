@@ -266,7 +266,7 @@ namespace IslandOS.UI.Tests
         [Fact]
         public void MainWindow_ResolvesAbsolutePathsForTaskManagerAndVlc()
         {
-            string source = File.ReadAllText(Path.Combine(LocateUiDirectory(), "MainWindow.xaml.cs"));
+            string source = MainWindowSourceHelper.ReadAllMainWindowSources();
 
             Assert.DoesNotContain("ProcessLauncher.TryStartShell(\"taskmgr.exe\")", source, StringComparison.Ordinal);
             Assert.DoesNotContain("ProcessLauncher.TryStartShell(\"vlc.exe\")", source, StringComparison.Ordinal);

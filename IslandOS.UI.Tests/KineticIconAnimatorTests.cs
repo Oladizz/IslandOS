@@ -220,7 +220,7 @@ namespace IslandOS.UI.Tests
             Assert.Contains("AccessibilityView.Raw", cueSource);
             Assert.Contains("AutomationProperties.SetName", cueSource);
 
-            string mainSource = File.ReadAllText(FindRepoFile("IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainSource = MainWindowSourceHelper.ReadAllMainWindowSources();
             Assert.Contains("KineticIconAnimator.PlayScaleSpringPop(icon)", mainSource);
             Assert.Contains("KineticIconAnimator.PlayRotationNudge(DeviceAlertIcon", mainSource);
             Assert.Contains("KineticIconAnimator.PlayScaleSpringPop(SysBtIcon)", mainSource);

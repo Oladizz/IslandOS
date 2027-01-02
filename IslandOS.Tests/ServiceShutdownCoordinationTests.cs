@@ -502,7 +502,7 @@ namespace IslandOS.Tests
         public void MainWindow_ShutdownWiring_GuardsCheckUpdateClickAndDisposesJsonStoreAndShelfThumbnailLoader()
         {
             string root = RepoTestHelper.GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             Match checkUpdateMatch = Regex.Match(
                 mainWindowCs,

@@ -49,7 +49,7 @@ namespace IslandOS.Tests
         public void TryHandleEscapeDismissal_DismissesActiveTabInlinePanelsBeforeCollapsingIsland()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
             string body = ExtractMethodBody(mainWindowCs, "private bool TryHandleEscapeDismissal()");
 
             int popupCheckIdx = body.IndexOf("HasOpenPopups()", StringComparison.Ordinal);
@@ -85,7 +85,7 @@ namespace IslandOS.Tests
         public void ChildTextBoxEscapeHandlers_RemainPresentAsFallbacks()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             Assert.Contains("private void ClipboardSearchBox_KeyDown(", mainWindowCs);
             Assert.Contains("private void DataGuardSearchBox_KeyDown(", mainWindowCs);
@@ -96,7 +96,7 @@ namespace IslandOS.Tests
         public void SwitchExpandedTab_SynchronizesActiveTabAndIsUsedByExpandedTabSwitchers()
         {
             string root = GetRepoRoot();
-            string mainWindowCs = File.ReadAllText(Path.Combine(root, "IslandOS.UI", "MainWindow.xaml.cs"));
+            string mainWindowCs = RepoTestHelper.ReadAllMainWindowSources();
 
             string switchHelper = ExtractMethodBody(mainWindowCs, "private void SwitchExpandedTab(string tag)");
             int cancelIdx = switchHelper.IndexOf("CancelPendingHoverTabSwitch();", StringComparison.Ordinal);
