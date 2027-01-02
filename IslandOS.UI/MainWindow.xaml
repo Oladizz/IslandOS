@@ -969,46 +969,55 @@
                                 </StackPanel>
                             </RadioButton>
 
-                            <RadioButton x:Name="CalendarTab" Visibility="Collapsed" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" AutomationProperties.Name="Calendar" ToolTipService.ToolTip="Calendar">
+                            <Rectangle x:Name="TopNavGroupDivider"
+                                       Width="1"
+                                       Height="14"
+                                       Fill="#26FFFFFF"
+                                       Margin="2,0"
+                                       VerticalAlignment="Center"
+                                       IsHitTestVisible="False"
+                                       AutomationProperties.AccessibilityView="Raw"/>
+
+                            <RadioButton x:Name="CalendarTab" Visibility="Visible" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Calendar" AutomationProperties.Name="Calendar" ToolTipService.ToolTip="Calendar">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE787;" FontSize="14" Foreground="#60A5FA" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="CalendarTabText" Text="Calendar" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
-                            <RadioButton x:Name="TasksTab" Visibility="Collapsed" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Tasks" AutomationProperties.Name="Tasks" ToolTipService.ToolTip="Tasks">
+                            <RadioButton x:Name="TasksTab" Visibility="Visible" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Tasks" AutomationProperties.Name="Tasks" ToolTipService.ToolTip="Tasks">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE73A;" FontSize="14" Foreground="#A855F7" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="TasksTabText" Text="Tasks" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
-                            <RadioButton x:Name="ClipboardTab" Visibility="Collapsed" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Clipboard" AutomationProperties.Name="Clipboard" ToolTipService.ToolTip="Clipboard">
+                            <RadioButton x:Name="ClipboardTab" Visibility="Visible" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Clipboard" AutomationProperties.Name="Clipboard" ToolTipService.ToolTip="Clipboard">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE8C8;" FontSize="14" Foreground="#06B6D4" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="ClipboardTabText" Text="Clipboard" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
-                            <RadioButton x:Name="ShelfTab" Visibility="Collapsed" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Shelf" AutomationProperties.Name="Shelf" ToolTipService.ToolTip="Shelf">
+                            <RadioButton x:Name="ShelfTab" Visibility="Visible" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Shelf" AutomationProperties.Name="Shelf" ToolTipService.ToolTip="Shelf">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE8F1;" FontSize="14" Foreground="#EC4899" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="ShelfTabText" Text="Shelf" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
-                            <RadioButton x:Name="PomodoroTab" Visibility="Collapsed" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Pomodoro" AutomationProperties.Name="Focus" ToolTipService.ToolTip="Focus">
+                            <RadioButton x:Name="PomodoroTab" Visibility="Visible" GroupName="ModuleTabs" Style="{StaticResource IslandTabButtonStyle}" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Padding="0" Height="30" MinWidth="30" Click="Tab_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited" Tag="Pomodoro" AutomationProperties.Name="Focus" ToolTipService.ToolTip="Focus">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE916;" FontSize="14" Foreground="#F59E0B" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                     <TextBlock x:Name="PomodoroTabText" Text="Focus" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </RadioButton>
 
-                            <!-- Overflow menu keeps secondary modules one click away without crowding the header -->
+                            <!-- Overflow menu keeps secondary modules one click away when Compact Tabs is enabled -->
                             <Button x:Name="MoreTabsButton"
                                     local:IslandStyling.SkipDepthStyling="True"
-                                    Visibility="Visible"
-                                    Background="#181A1F"
+                                    Visibility="Collapsed"
+                                    Background="Transparent"
                                     BorderBrush="Transparent"
                                     BorderThickness="0"
                                     CornerRadius="6"
@@ -1040,19 +1049,22 @@
                                               AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
                                 <Button.Flyout>
-                                    <MenuFlyout x:Name="MoreTabsFlyout" Opening="MoreTabsFlyout_Opening" Closed="MoreTabsFlyout_Closed">
-                                        <ToggleMenuFlyoutItem x:Name="MoreTabCalendarItem" Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
-                                        <ToggleMenuFlyoutItem x:Name="MoreTabTasksItem" Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
-                                        <ToggleMenuFlyoutItem x:Name="MoreTabClipboardItem" Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
-                                        <ToggleMenuFlyoutItem x:Name="MoreTabShelfItem" Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
-                                        <ToggleMenuFlyoutItem x:Name="MoreTabPomodoroItem" Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
+                                    <MenuFlyout x:Name="MoreTabsFlyout"
+                                                MenuFlyoutPresenterStyle="{StaticResource IslandCompactMenuFlyoutPresenterStyle}"
+                                                Opening="MoreTabsFlyout_Opening"
+                                                Closed="MoreTabsFlyout_Closed">
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabCalendarItem" Style="{StaticResource IslandCompactMenuItemStyle}" Text="Calendar" Tag="Calendar" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabTasksItem" Style="{StaticResource IslandCompactMenuItemStyle}" Text="Tasks" Tag="Tasks" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabClipboardItem" Style="{StaticResource IslandCompactMenuItemStyle}" Text="Clipboard" Tag="Clipboard" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabShelfItem" Style="{StaticResource IslandCompactMenuItemStyle}" Text="Shelf" Tag="Shelf" Click="MoreTabMenuItem_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="MoreTabPomodoroItem" Style="{StaticResource IslandCompactMenuItemStyle}" Text="Focus Timer" Tag="Pomodoro" Click="MoreTabMenuItem_Click"/>
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
                             </StackPanel>
                         </Grid>
 
-                        <!-- Right Utility Buttons (Unlocked Drag Badge, Settings & Collapse) -->
+                        <!-- Right Utility Buttons (Unlocked Drag Badge, Command Toggle, Settings & Collapse) -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,0,0">
                             <Button x:Name="DragUnlockBadge" Click="QuickLockPosition_Click" KeyDown="DragUnlockBadge_KeyDown" Visibility="Collapsed" Background="#26F59E0B" BorderThickness="0" BorderBrush="Transparent" CornerRadius="6" Height="28" Padding="8,0" ToolTipService.ToolTip="Position unlocked — drag bar or use Ctrl+Arrow keys to move, click to lock" AutomationProperties.Name="Position unlocked. Use Ctrl+Arrow keys to move island, or press Enter to lock">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
@@ -1060,13 +1072,14 @@
                                     <TextBlock Text="Move" Foreground="#FDE68A" FontSize="11" FontWeight="SemiBold"/>
                                 </StackPanel>
                             </Button>
+                            <controls:AccessibleIconButton x:Name="TopCommandToggleBtn" local:IslandStyling.SkipDepthStyling="True" Click="TopCommandToggleBtn_Click" KeyDown="TopNavItem_KeyDown" AccessibleName="Command &amp; calculator bar" Glyph="&#xE721;" GlyphSize="13" GlyphForeground="#94A3B8" Background="Transparent" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                             <controls:AccessibleIconButton x:Name="SettingsButton" local:IslandStyling.SkipDepthStyling="True" Click="SettingsButton_Click" KeyDown="TopNavItem_KeyDown" PointerEntered="SettingsButton_PointerEntered" PointerExited="SettingsButton_PointerExited" AccessibleName="Settings" Glyph="&#xE713;" GlyphSize="14" GlyphForeground="#818CF8" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="30" Height="30" Padding="0"/>
                             <controls:AccessibleIconButton x:Name="CloseButton" local:IslandStyling.SkipDepthStyling="True" Click="CloseButton_Click" KeyDown="TopNavItem_KeyDown" AccessibleName="Collapse Island" Glyph="&#xE711;" GlyphSize="10" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="30" Height="30" Padding="0"/>
                         </StackPanel>
                     </Grid>
 
-                    <!-- PERSISTENT TOP COMMAND & CALCULATOR BAR (Available from every expanded tab) -->
-                    <StackPanel x:Name="TopCommandBarContainer" Grid.Row="1" Spacing="4" Margin="0,2,0,4">
+                    <!-- COMMAND & CALCULATOR BAR (Shown on Lola tab or toggled via TopCommandToggleBtn / shortcut) -->
+                    <StackPanel x:Name="TopCommandBarContainer" Grid.Row="1" Visibility="Collapsed" Spacing="4" Margin="0,2,0,4">
                         <TextBox x:Name="VoiceAssistantCommandBox"
                                  Style="{StaticResource IslandHighContrastTextBoxStyle}"
                                  Height="32"
@@ -1129,7 +1142,7 @@
 
                                 <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center" Spacing="2">
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <FontIcon x:Name="MediaSourceDot" Glyph="&#xE768;" FontSize="9" Foreground="#1DB954" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+                                        <FontIcon x:Name="MediaSourceDot" Glyph="&#xE915;" FontSize="7" Foreground="#1DB954" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
                                         <TextBlock x:Name="MediaSourceStatusText" Text="" Foreground="#8E95A2" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock x:Name="MediaTitleText" Text="No Track" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="17" FontWeight="Bold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" AutomationProperties.HeadingLevel="Level2"/>
@@ -1168,7 +1181,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
                                 <controls:AccessibleIconToggleButton x:Name="MediaShuffleBtn" Click="MediaShuffle_Click" IsChecked="False" AccessibleName="Shuffle off" Glyph="&#xE8B1;" GlyphSize="14" GlyphForeground="#8E95A2" Background="Transparent" BorderThickness="0" BorderBrush="Transparent" CornerRadius="6" Width="34" Height="34" Padding="0" VerticalAlignment="Center"/>
                                 <controls:AccessibleIconButton Click="MediaPrev_Click" AccessibleName="Previous track" Glyph="&#xE892;" GlyphSize="14" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="38" Height="36" Padding="0" VerticalAlignment="Center"/>
-                                <controls:AccessibleIconButton x:Name="MediaPlayPauseBtn" Click="MediaPlayPause_Click" AccessibleName="Play" Glyph="&#xE768;" GlyphSize="16" GlyphForeground="#09090B" Background="#1DB954" BorderThickness="0" CornerRadius="6" Width="56" Height="38" Padding="0" VerticalAlignment="Center"/>
+                                <controls:AccessibleIconButton x:Name="MediaPlayPauseBtn" Style="{StaticResource IslandMediaPlayButtonStyle}" local:IslandStyling.SkipDepthStyling="True" Click="MediaPlayPause_Click" AccessibleName="Play" Glyph="&#xF5B0;" GlyphSize="16" GlyphForeground="#09090B" Background="#1DB954" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Width="56" Height="38" Padding="0" VerticalAlignment="Center"/>
                                 <controls:AccessibleIconButton Click="MediaNext_Click" AccessibleName="Next track" Glyph="&#xE893;" GlyphSize="14" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="38" Height="36" Padding="0" VerticalAlignment="Center"/>
                                 <controls:AccessibleIconToggleButton x:Name="MediaRepeatBtn" Click="MediaRepeat_Click" IsThreeState="True" IsChecked="False" AccessibleName="Repeat off" UncheckedGlyph="&#xE8EE;" CheckedGlyph="&#xE8EE;" IndeterminateGlyph="&#xE8ED;" GlyphSize="14" GlyphForeground="#8E95A2" Background="Transparent" BorderThickness="0" BorderBrush="Transparent" CornerRadius="6" Width="34" Height="34" Padding="0" VerticalAlignment="Center"/>
                             </StackPanel>
@@ -1781,7 +1794,7 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <controls:AccessibleIconButton x:Name="PomodoroPlayPauseBtn" Grid.Column="0" Click="StartTimer_Click" AccessibleName="Start focus timer" Glyph="&#xE768;" GlyphSize="15" GlyphForeground="#0B0C0F" Background="#F59E0B" BorderThickness="0" CornerRadius="6" HorizontalAlignment="Stretch" Height="34" Padding="0"/>
+                                                <controls:AccessibleIconButton x:Name="PomodoroPlayPauseBtn" Grid.Column="0" Click="StartTimer_Click" AccessibleName="Start focus timer" Glyph="&#xF5B0;" GlyphSize="15" GlyphForeground="#0B0C0F" Background="#F59E0B" BorderThickness="0" CornerRadius="6" HorizontalAlignment="Stretch" Height="34" Padding="0"/>
                                                 <controls:AccessibleIconButton Grid.Column="1" Click="ResetTimer_Click" AccessibleName="Reset to custom time" Glyph="&#xE72C;" GlyphSize="13.5" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                                                 <controls:AccessibleIconButton Grid.Column="2" Click="SkipTimer_Click" AccessibleName="Skip phase" Glyph="&#xE893;" GlyphSize="13.5" GlyphForeground="#F4F4F6" Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="34" Height="34" Padding="0"/>
                                             </Grid>
@@ -1794,30 +1807,30 @@
                         </StackPanel>
 
                         <!-- 7. SYSTEM & LIVE METRICS PANEL (Interactive) -->
-                        <StackPanel x:Name="SystemPanel" Visibility="Collapsed" Spacing="10"
+                        <StackPanel x:Name="SystemPanel" Visibility="Collapsed" Spacing="7"
                                     AutomationProperties.LandmarkType="Custom"
                                     AutomationProperties.LocalizedLandmarkType="Panel"
                                     AutomationProperties.Name="System">
-                            <!-- Live Metrics Row: CPU, RAM, Network -->
-                            <Grid ColumnSpacing="8">
+                            <!-- Live Metrics Row: CPU, RAM, and Network (hidden when offline) -->
+                            <Grid x:Name="SysMetricsGrid">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition x:Name="SysCpuCol" Width="*"/>
+                                    <ColumnDefinition x:Name="SysRamCol" Width="*"/>
+                                    <ColumnDefinition x:Name="SysNetCol" Width="0"/>
                                 </Grid.ColumnDefinitions>
 
                                 <!-- CPU Card (Circular Radial Gauge) -->
-                                <Border Grid.Column="0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,9">
-                                    <Grid ColumnSpacing="9">
+                                <Border Grid.Column="0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,7" Margin="0,0,7,0">
+                                    <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <Grid Grid.Column="0" Width="50" Height="50" VerticalAlignment="Center">
-                                            <ProgressRing x:Name="SysCpuBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="50" Height="50" Foreground="#22D3EE" AutomationProperties.Name="CPU usage"/>
-                                            <TextBlock x:Name="SysCpuText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Grid Grid.Column="0" Width="44" Height="44" VerticalAlignment="Center">
+                                            <ProgressRing x:Name="SysCpuBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="44" Height="44" Foreground="#22D3EE" AutomationProperties.Name="CPU usage"/>
+                                            <TextBlock x:Name="SysCpuText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                                 <FontIcon Glyph="&#xE950;" FontSize="11" Foreground="#22D3EE" AutomationProperties.AccessibilityView="Raw"/>
                                                 <TextBlock Text="CPU" Foreground="#F4F4F6" FontSize="11.5" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
@@ -1828,17 +1841,17 @@
                                 </Border>
 
                                 <!-- RAM Card (Circular Radial Gauge) -->
-                                <Border x:Name="SysRamCard" Grid.Column="1" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,9">
-                                    <Grid ColumnSpacing="9">
+                                <Border x:Name="SysRamCard" Grid.Column="1" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,7">
+                                    <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <Grid Grid.Column="0" Width="50" Height="50" VerticalAlignment="Center">
-                                            <ProgressRing x:Name="SysRamBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="50" Height="50" Foreground="#A855F7" AutomationProperties.Name="RAM usage"/>
-                                            <TextBlock x:Name="SysRamPercentText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Grid Grid.Column="0" Width="44" Height="44" VerticalAlignment="Center">
+                                            <ProgressRing x:Name="SysRamBar" Style="{StaticResource IslandProgressRingTrackStyle}" IsIndeterminate="False" Minimum="0" Maximum="100" Value="0" Width="44" Height="44" Foreground="#A855F7" AutomationProperties.Name="RAM usage"/>
+                                            <TextBlock x:Name="SysRamPercentText" Text="0%" Foreground="#F4F4F6" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                             <Grid ColumnSpacing="4">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -1855,13 +1868,13 @@
                                                         BorderBrush="Transparent"
                                                         BorderThickness="0"
                                                         CornerRadius="5"
-                                                        Width="22"
-                                                        Height="22"
+                                                        Width="20"
+                                                        Height="20"
                                                         Padding="0"
                                                         VerticalAlignment="Center"
                                                         ToolTipService.ToolTip="Snooze RAM alert popups for this session"
                                                         AutomationProperties.Name="Snooze RAM alert popups for this session">
-                                                    <FontIcon x:Name="SysRamSnoozeIcon" Glyph="&#xEA8F;" FontSize="10" Foreground="#94A3B8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                    <FontIcon x:Name="SysRamSnoozeIcon" Glyph="&#xEA8F;" FontSize="9.5" Foreground="#94A3B8" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                                 </Button>
                                             </Grid>
                                             <TextBlock x:Name="SysRamDetailText" Text="0.0 / 0.0 GB" Foreground="#8E95A2" FontSize="10.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
@@ -1884,8 +1897,11 @@
                                     </Grid>
                                 </Border>
 
-                                <!-- Network Throughput + Wi-Fi Session Card (click to inspect Wi-Fi session usage) -->
-                                <Button Grid.Column="2"
+                                <!-- Network Throughput + Wi-Fi Session Card (only visible when connected) -->
+                                <Button x:Name="SysNetworkCard"
+                                        Grid.Column="2"
+                                        Visibility="Collapsed"
+                                        Margin="7,0,0,0"
                                         Click="SystemNetworkCard_Click"
                                         Style="{StaticResource IslandInteractiveSurfaceButtonStyle}"
                                         local:IslandStyling.SkipDepthStyling="True"
@@ -1897,23 +1913,23 @@
                                         CornerRadius="6"
                                         ToolTipService.ToolTip="Open Wi-Fi Session Data Usage &amp; Top Apps"
                                         AutomationProperties.Name="Open Wi-Fi session data usage">
-                                    <Border Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="11,8">
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                                <FontIcon Glyph="&#xE774;" FontSize="11.5" Foreground="#10B981" AutomationProperties.AccessibilityView="Raw"/>
+                                    <Border Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,6">
+                                        <StackPanel Spacing="1" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                <FontIcon Glyph="&#xE774;" FontSize="11" Foreground="#10B981" AutomationProperties.AccessibilityView="Raw"/>
                                                 <TextBlock Text="Network" Foreground="#F4F4F6" FontSize="11" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level3"/>
                                             </StackPanel>
-                                            <TextBlock x:Name="SysNetDownText" Text="↓ 0 KB/s" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="12" FontWeight="Bold"/>
-                                            <TextBlock x:Name="SysNetUpText" Text="↑ 0 KB/s" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="SemiBold"/>
-                                            <TextBlock x:Name="SysWifiSessionSummaryText" Text="Session: 0 B" Foreground="#8E95A2" FontSize="10" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                            <TextBlock x:Name="SysNetDownText" Text="↓ 0 B/s" Foreground="#34D399" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="11.5" FontWeight="Bold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                            <TextBlock x:Name="SysNetUpText" Text="↑ 0 B/s" Foreground="#38BDF8" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                            <TextBlock x:Name="SysWifiSessionSummaryText" Text="Session: 0 B" Foreground="#8E95A2" FontSize="9.5" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
                                     </Border>
                                 </Button>
                             </Grid>
 
-                            <!-- Interactive Volume & Brightness Controls -->
-                            <Border Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="12,9">
-                                <StackPanel Spacing="7">
+                            <!-- Side-by-Side Volume & Brightness Controls -->
+                            <Border Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,7">
+                                <StackPanel Spacing="5">
                                     <!-- Active Audio Output Device & 1-Click Mic Mute -->
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
@@ -1921,75 +1937,99 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                            <FontIcon Glyph="&#xE7F6;" FontSize="11.5" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                            <TextBlock x:Name="SysAudioDeviceText" Text="Default Audio Output" Foreground="#8E95A2" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
+                                            <FontIcon Glyph="&#xE7F6;" FontSize="11" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                            <TextBlock x:Name="SysAudioDeviceText" Text="Default Audio Output" Foreground="#8E95A2" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
                                         </StackPanel>
-                                        <Button x:Name="SysMicMuteBtn" Grid.Column="1" Click="SysMicMuteBtn_Click" Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="Mute / Unmute Mic" AutomationProperties.Name="Mute microphone">
-                                            <FontIcon x:Name="SysMicMuteIcon" Glyph="&#xE720;" FontSize="12" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <Button x:Name="SysMicMuteBtn" Grid.Column="1" Click="SysMicMuteBtn_Click" Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="24" Height="24" Padding="0" ToolTipService.ToolTip="Mute / Unmute Mic" AutomationProperties.Name="Mute microphone">
+                                            <FontIcon x:Name="SysMicMuteIcon" Glyph="&#xE720;" FontSize="11" Foreground="#34D399" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                                         </Button>
                                     </Grid>
 
-                                    <!-- Volume Slider -->
+                                    <!-- 2-Column Side-by-Side Sliders -->
                                     <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="38"/>
+                                            <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <controls:AccessibleIconButton x:Name="SysMuteBtn" Click="SysMuteBtn_Click" AccessibleName="Mute audio" Glyph="&#xE767;" GlyphSize="13" GlyphForeground="#38BDF8" Background="#1E2026" BorderThickness="0" CornerRadius="6" Width="30" Height="28" Padding="0"/>
-                                        <Slider x:Name="SysVolumeSlider" Grid.Column="1" AutomationProperties.Name="System volume" AutomationProperties.HelpText="Adjust system audio volume from 0 to 100 percent" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="SysVolumeSlider_ValueChanged"/>
-                                        <TextBlock x:Name="SysVolumeText" Grid.Column="2" Text="50%" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" TextAlignment="Right"/>
-                                    </Grid>
 
-                                    <!-- Brightness Slider -->
-                                    <Grid ColumnSpacing="10">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="38"/>
-                                        </Grid.ColumnDefinitions>
-                                        <Border Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Width="30" Height="28">
-                                            <FontIcon Glyph="&#xE706;" FontSize="13" Foreground="#FBBF24" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                        </Border>
-                                        <Slider x:Name="SysBrightnessSlider" Grid.Column="1" AutomationProperties.Name="Screen brightness" AutomationProperties.HelpText="Adjust display brightness from 0 to 100 percent" Minimum="0" Maximum="100" Value="80" VerticalAlignment="Center" ValueChanged="SysBrightnessSlider_ValueChanged"/>
-                                        <TextBlock x:Name="SysBrightnessText" Grid.Column="2" Text="80%" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" TextAlignment="Right"/>
+                                        <!-- Volume Slider -->
+                                        <Grid Grid.Column="0" ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="32"/>
+                                            </Grid.ColumnDefinitions>
+                                            <controls:AccessibleIconButton x:Name="SysMuteBtn" Click="SysMuteBtn_Click" AccessibleName="Mute audio" Glyph="&#xE767;" GlyphSize="12" GlyphForeground="#38BDF8" Background="#1E2026" BorderThickness="0" CornerRadius="6" Width="26" Height="26" Padding="0"/>
+                                            <Slider x:Name="SysVolumeSlider" Grid.Column="1" MinWidth="52" AutomationProperties.Name="System volume" AutomationProperties.HelpText="Adjust system audio volume from 0 to 100 percent" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="SysVolumeSlider_ValueChanged"/>
+                                            <TextBlock x:Name="SysVolumeText" Grid.Column="2" Text="50%" Foreground="#F4F4F6" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" TextAlignment="Right"/>
+                                        </Grid>
+
+                                        <!-- Brightness Slider -->
+                                        <Grid Grid.Column="1" ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="32"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Border Background="#1E2026" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="26" Height="26">
+                                                <FontIcon Glyph="&#xE706;" FontSize="12" Foreground="#FBBF24" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                            </Border>
+                                            <Slider x:Name="SysBrightnessSlider" Grid.Column="1" MinWidth="52" AutomationProperties.Name="Screen brightness" AutomationProperties.HelpText="Adjust display brightness from 0 to 100 percent" Minimum="0" Maximum="100" Value="80" VerticalAlignment="Center" ValueChanged="SysBrightnessSlider_ValueChanged"/>
+                                            <TextBlock x:Name="SysBrightnessText" Grid.Column="2" Text="80%" Foreground="#F4F4F6" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" TextAlignment="Right"/>
+                                        </Grid>
                                     </Grid>
                                 </StackPanel>
                             </Border>
 
-                            <!-- Connectivity Status Chips: Wi-Fi, Ethernet, Bluetooth -->
-                            <Grid ColumnSpacing="6">
+                            <!-- Smart Status & Hardware Chips: Wi-Fi, Ethernet (only when on), Bluetooth, Battery (if present), Disk -->
+                            <Grid x:Name="SysStatusChipsGrid">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition x:Name="SysWifiCol" Width="*"/>
+                                    <ColumnDefinition x:Name="SysEthCol" Width="0"/>
+                                    <ColumnDefinition x:Name="SysBtCol" Width="*"/>
+                                    <ColumnDefinition x:Name="SysBatteryCol" Width="0"/>
+                                    <ColumnDefinition x:Name="SysDiskCol" Width="*"/>
                                 </Grid.ColumnDefinitions>
 
-                                <Border Grid.Column="0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,6">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon x:Name="SysWifiIcon" Glyph="&#xE701;" FontSize="12" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="SysWifiStatusText" Text="Wi-Fi Off" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                <Border x:Name="SysWifiChip" Grid.Column="0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="7" Padding="7,5">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="SysWifiIcon" Glyph="&#xE701;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="SysWifiStatusText" Text="Wi-Fi Off" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Grid.Column="1" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,6">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon x:Name="SysEthIcon" Glyph="&#xE839;" FontSize="12" Foreground="#64748B" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="SysEthernetStatusText" Text="Ethernet Off" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                <Border x:Name="SysEthernetChip" Grid.Column="1" Visibility="Collapsed" Margin="5,0,0,0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="7" Padding="7,5">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="SysEthIcon" Glyph="&#xE839;" FontSize="11" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="SysEthernetStatusText" Text="Ethernet" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Grid.Column="2" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,6">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon x:Name="SysBtIcon" Glyph="&#xE702;" FontSize="12" Foreground="#818CF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                        <TextBlock x:Name="SysBluetoothStatusText" Text="BT Idle" Foreground="#CBD5E1" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                <Border x:Name="SysBtChip" Grid.Column="2" Margin="5,0,0,0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="7" Padding="7,5">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="SysBtIcon" Glyph="&#xE702;" FontSize="11" Foreground="#818CF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="SysBluetoothStatusText" Text="BT Idle" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border x:Name="SysBatteryChip" Grid.Column="3" Visibility="Collapsed" Margin="5,0,0,0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="7" Padding="7,5">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="SysBatteryIcon" Glyph="&#xE850;" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="SysBatteryText" Text="--%" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border x:Name="SysDiskChip" Grid.Column="4" Margin="5,0,0,0" Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="7" Padding="7,5">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="SysDiskIcon" Glyph="&#xEDA2;" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="SysDiskText" Text="C: --" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
                             </Grid>
 
                             <!-- Desktop Utilities: Pin Active Window & Keep Awake -->
-                            <Border Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,8">
-                                <StackPanel Spacing="6">
+                            <Border Background="#14161A" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" Padding="9,7">
+                                <StackPanel Spacing="5">
                                     <Grid ColumnSpacing="6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -2003,7 +2043,7 @@
                                                       Click="SysPinWindowBtn_Click"
                                                       HorizontalAlignment="Stretch"
                                                       HorizontalContentAlignment="Center"
-                                                      Height="30"
+                                                      Height="28"
                                                       Padding="8,0"
                                                       CornerRadius="6"
                                                       Background="#181A1F"
@@ -2012,8 +2052,8 @@
                                                       ToolTipService.ToolTip="Pin or unpin the previous active window on top"
                                                       AutomationProperties.Name="Pin active window on top">
                                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                <FontIcon x:Name="SysPinWindowIcon" Glyph="&#xE718;" FontSize="12" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                                <TextBlock x:Name="SysPinWindowText" Text="Pin Window" Foreground="#E2E8F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                                <FontIcon x:Name="SysPinWindowIcon" Glyph="&#xE718;" FontSize="11.5" Foreground="#38BDF8" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock x:Name="SysPinWindowText" Text="Pin Window" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </ToggleButton>
 
@@ -2024,7 +2064,7 @@
                                                       Click="SysKeepAwakeBtn_Click"
                                                       HorizontalAlignment="Stretch"
                                                       HorizontalContentAlignment="Center"
-                                                      Height="30"
+                                                      Height="28"
                                                       Padding="8,0"
                                                       CornerRadius="6"
                                                       Background="#181A1F"
@@ -2033,8 +2073,8 @@
                                                       ToolTipService.ToolTip="Prevent display and system sleep"
                                                       AutomationProperties.Name="Toggle Keep Awake">
                                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                <FontIcon x:Name="SysKeepAwakeIcon" Glyph="&#xE706;" FontSize="12" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                                <TextBlock x:Name="SysKeepAwakeText" Text="Keep Awake" Foreground="#E2E8F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
+                                                <FontIcon x:Name="SysKeepAwakeIcon" Glyph="&#xE706;" FontSize="11.5" Foreground="#FBBF24" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                <TextBlock x:Name="SysKeepAwakeText" Text="Keep Awake" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </ToggleButton>
                                     </Grid>
@@ -2049,7 +2089,7 @@
                                                    Grid.Column="0"
                                                    Text="Pin keeps a window on top; Awake prevents sleep"
                                                    Foreground="#8E95A2"
-                                                   FontSize="10.5"
+                                                   FontSize="10"
                                                    TextTrimming="CharacterEllipsis"
                                                    MaxLines="1"
                                                    VerticalAlignment="Center"
@@ -2066,12 +2106,22 @@
                             </Border>
 
                             <!-- Quick System Actions -->
-                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                                <Button Click="QuickAction_TaskMgr_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="10,0" FontSize="11.5" Foreground="#CBD5E1" Content="Task Manager"/>
-                                <Button Click="QuickAction_Sound_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="10,0" FontSize="11.5" Foreground="#CBD5E1" Content="Sound"/>
-                                <Button Click="QuickAction_Bluetooth_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="10,0" FontSize="11.5" Foreground="#CBD5E1" Content="Bluetooth"/>
-                                <Button Click="QuickAction_Network_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="10,0" FontSize="11.5" Foreground="#CBD5E1" Content="Network"/>
-                            </StackPanel>
+                            <Grid ColumnSpacing="5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Click="QuickAction_TaskMgr_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="4,0" FontSize="10.5" Foreground="#CBD5E1" HorizontalAlignment="Stretch" Content="Task Mgr" ToolTipService.ToolTip="Open Task Manager" AutomationProperties.Name="Open Task Manager"/>
+                                <Button Grid.Column="1" Click="QuickAction_Sound_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="4,0" FontSize="10.5" Foreground="#CBD5E1" HorizontalAlignment="Stretch" Content="Sound" ToolTipService.ToolTip="Open Sound settings"/>
+                                <Button Grid.Column="2" Click="QuickAction_Bluetooth_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="4,0" FontSize="10.5" Foreground="#CBD5E1" HorizontalAlignment="Stretch" Content="Bluetooth" ToolTipService.ToolTip="Open Bluetooth settings"/>
+                                <Button Grid.Column="3" Click="QuickAction_Network_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="4,0" FontSize="10.5" Foreground="#CBD5E1" HorizontalAlignment="Stretch" Content="Network" ToolTipService.ToolTip="Open Network settings"/>
+                                <Button Grid.Column="4" Click="QuickAction_Display_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="4,0" FontSize="10.5" Foreground="#CBD5E1" HorizontalAlignment="Stretch" Content="Display" ToolTipService.ToolTip="Open Display settings"/>
+                                <Button Grid.Column="5" Click="QuickAction_Lock_Click" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Height="28" Padding="4,0" FontSize="10.5" Foreground="#CBD5E1" HorizontalAlignment="Stretch" Content="Lock" ToolTipService.ToolTip="Lock screen" AutomationProperties.Name="Lock screen"/>
+                            </Grid>
                         </StackPanel>
 
                         <!-- 7B. DATA GUARD PANEL (Simple App Allowlist Firewall) -->
@@ -2492,7 +2542,7 @@
                                         <TextBlock x:Name="RecordLastFileNameText" Text="" Foreground="#F4F4F6" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                        <controls:AccessibleIconButton Click="RecordOpenLastVideo_Click" AccessibleName="Play last recording" Glyph="&#xE768;" GlyphSize="11.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0"/>
+                                        <controls:AccessibleIconButton Click="RecordOpenLastVideo_Click" AccessibleName="Play last recording" Glyph="&#xF5B0;" GlyphSize="11.5" GlyphForeground="#F4F4F6" Background="#24262C" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                         <controls:AccessibleIconButton Click="RecordOpenFolder_Click" AccessibleName="Open recordings folder" Glyph="&#xE8B7;" GlyphSize="11.5" GlyphForeground="#CBD5E1" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                         <controls:AccessibleIconButton Click="RecordAddToShelf_Click" AccessibleName="Add last recording to Shelf" Glyph="&#xE8F1;" GlyphSize="11.5" GlyphForeground="#EC4899" Background="#181A1F" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0"/>
                                         <Button x:Name="RecordDeleteLastVideoBtn" Click="RecordDeleteLastVideo_Click" Background="#26EF4444" BorderBrush="Transparent" BorderThickness="0" CornerRadius="6" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="Delete last recording" AutomationProperties.Name="Delete last recording">
@@ -2674,10 +2724,10 @@
                                         </controls:SettingsToggleCard.FooterContent>
                                     </controls:SettingsToggleCard>
 
-                                    <!-- Focus Mode (Minimal Icons) -->
+                                    <!-- Focus Mode (Fold secondary tabs into overflow menu) -->
                                     <controls:SettingsToggleCard x:Name="FocusUiModeToggle"
                                                                  Title="Compact Tabs"
-                                                                 IsOn="True"
+                                                                 IsOn="False"
                                                                  CardPadding="14,9"
                                                                  Toggled="FocusUiModeToggle_Toggled"/>
 

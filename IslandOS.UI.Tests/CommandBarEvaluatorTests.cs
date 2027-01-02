@@ -220,6 +220,8 @@ namespace IslandOS.UI.Tests
             Assert.Equal(expandedContent, topBarContainer.Parent);
             Assert.Equal("1", topBarContainer.Attribute("Grid.Row")?.Value);
             Assert.Equal("2", contentArea.Attribute("Grid.Row")?.Value);
+            Assert.Equal("Collapsed", topBarContainer.Attribute("Visibility")?.Value);
+            Assert.Contains(doc.Descendants(), e => e.Attribute(XamlNs + "Name")?.Value == "TopCommandToggleBtn");
 
             // Accessibility labels and live region settings
             var commandBox = commandBoxes[0];

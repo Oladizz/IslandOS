@@ -70,7 +70,7 @@ namespace IslandOS.Tests
             Assert.True(defaults.AutoUpdateEnabled);
             Assert.Equal("Spotify", defaults.PreferredMusicApp);
             Assert.Equal("FloatingPill", defaults.CollapsedShellStyle);
-            Assert.True(defaults.FocusUiMode);
+            Assert.False(defaults.FocusUiMode);
             Assert.Equal("HotkeyOnly", defaults.VoiceTriggerMode);
             Assert.True(defaults.VoiceNoiseCancellationEnabled);
 
@@ -94,7 +94,7 @@ namespace IslandOS.Tests
                 AutoUpdateEnabled = false,
                 PreferredMusicApp = "Apple Music",
                 CollapsedShellStyle = "TopEdgeLine",
-                FocusUiMode = false,
+                FocusUiMode = true,
                 VoiceTriggerMode = "SmartPillPrompt",
                 VoiceNoiseCancellationEnabled = false
             };

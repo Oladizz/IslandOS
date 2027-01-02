@@ -20,6 +20,20 @@ namespace IslandOS.UI
         public bool IsWifiConnected { get; set; }
         public string WifiName { get; set; } = "";
         public TimeSpan Uptime { get; set; }
+        public bool HasDiskMetrics { get; set; }
+        public string DiskLabel { get; set; } = "";
+        public double DiskFreeGb { get; set; }
+        public double DiskTotalGb { get; set; }
+        public int DiskUsedPercent { get; set; }
+    }
+
+    public readonly struct DiskMetricsSnapshot
+    {
+        public bool Available { get; init; }
+        public string DriveLabel { get; init; }
+        public double FreeGb { get; init; }
+        public double TotalGb { get; init; }
+        public int UsedPercent { get; init; }
     }
 
     public readonly struct RamMetricsSnapshot
@@ -85,6 +99,7 @@ namespace IslandOS.UI
         private readonly Func<SystemCpuTimes?> _readCpuTimes;
         private readonly Func<long> _getTickCount64;
         private readonly Func<IEnumerable<NetworkInterfaceSample>> _getNetworkInterfaces;
+        private readonly Func<DiskMetricsSnapshot> _readDisk;
 
         private readonly object _sampleLock = new object();
         private int _sampleEpoch;
@@ -110,7 +125,8 @@ namespace IslandOS.UI
                 ReadRamMetricsSnapshot,
                 ReadCpuTimesNative,
                 () => Environment.TickCount64,
-                ReadNetworkInterfacesNative)
+                ReadNetworkInterfacesNative,
+                ReadSystemDriveSnapshot)
         {
         }
 
@@ -118,12 +134,14 @@ namespace IslandOS.UI
             Func<RamMetricsSnapshot> readRam,
             Func<SystemCpuTimes?> readCpuTimes,
             Func<long> getTickCount64,
-            Func<IEnumerable<NetworkInterfaceSample>> getNetworkInterfaces)
+            Func<IEnumerable<NetworkInterfaceSample>> getNetworkInterfaces,
+            Func<DiskMetricsSnapshot> readDisk = null)
         {
             _readRam = readRam ?? throw new ArgumentNullException(nameof(readRam));
             _readCpuTimes = readCpuTimes ?? throw new ArgumentNullException(nameof(readCpuTimes));
             _getTickCount64 = getTickCount64 ?? throw new ArgumentNullException(nameof(getTickCount64));
             _getNetworkInterfaces = getNetworkInterfaces ?? throw new ArgumentNullException(nameof(getNetworkInterfaces));
+            _readDisk = readDisk ?? (() => default);
         }
 
         public void ResetSamples()
@@ -355,7 +373,61 @@ namespace IslandOS.UI
             }
             catch { }
 
+            // 4. System Drive Storage
+            try
+            {
+                DiskMetricsSnapshot disk = _readDisk();
+                if (disk.Available && disk.TotalGb > 0)
+                {
+                    snap.HasDiskMetrics = true;
+                    snap.DiskLabel = string.IsNullOrWhiteSpace(disk.DriveLabel) ? "C:" : disk.DriveLabel;
+                    snap.DiskFreeGb = disk.FreeGb;
+                    snap.DiskTotalGb = disk.TotalGb;
+                    snap.DiskUsedPercent = Math.Clamp(disk.UsedPercent, 0, 100);
+                }
+            }
+            catch { }
+
             return snap;
+        }
+
+        private static DiskMetricsSnapshot ReadSystemDriveSnapshot()
+        {
+            try
+            {
+                string root = System.IO.Path.GetPathRoot(Environment.SystemDirectory);
+                if (string.IsNullOrWhiteSpace(root)) root = "C:\\";
+                var drive = new System.IO.DriveInfo(root);
+                if (!drive.IsReady || drive.TotalSize <= 0) return default;
+
+                double totalGb = drive.TotalSize / (1024.0 * 1024.0 * 1024.0);
+                double freeGb = drive.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                int usedPct = (int)Math.Clamp(Math.Round((totalGb - freeGb) / totalGb * 100.0), 0, 100);
+                string label = root.TrimEnd('\\', '/');
+                if (string.IsNullOrWhiteSpace(label)) label = "OS";
+
+                return new DiskMetricsSnapshot
+                {
+                    Available = true,
+                    DriveLabel = label,
+                    FreeGb = freeGb,
+                    TotalGb = totalGb,
+                    UsedPercent = usedPct
+                };
+            }
+            catch
+            {
+                return default;
+            }
+        }
+
+        public static string FormatStorageGb(double gb)
+        {
+            if (gb >= 1000.0)
+                return $"{gb / 1024.0:F1} TB";
+            if (gb >= 100.0)
+                return $"{gb:F0} GB";
+            return $"{Math.Max(0.0, gb):F1} GB";
         }
 
         public static string FormatSpeed(double bytesPerSec)

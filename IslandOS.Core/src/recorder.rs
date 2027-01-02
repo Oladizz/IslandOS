@@ -58,7 +58,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
-use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -677,10 +677,10 @@ unsafe fn wait_for_audio_or_stop(shared: &RecorderShared, audio_event: HANDLE) -
     }
     if let Some(stop_handle) = shared.stop_event_handle() {
         let handles = [stop_handle, audio_event];
-        let wait_res = WaitForMultipleObjects(&handles, false, INFINITE);
+        let wait_res = WaitForMultipleObjects(&handles, false, 20);
         wait_res == WAIT_OBJECT_0 || shared.stop_requested.load(Ordering::Acquire)
     } else {
-        let _ = WaitForSingleObject(audio_event, 50);
+        let _ = WaitForSingleObject(audio_event, 20);
         shared.stop_requested.load(Ordering::Acquire)
     }
 }
@@ -908,16 +908,109 @@ pub(crate) unsafe fn open_default_mic_capture_pub() -> Result<OpenedMicCapture, 
     open_default_mic_capture()
 }
 
-unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
-    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        .map_err(|e| format!("Audio enumerator error: {e}"))?;
-    let device: IMMDevice = enumerator
-        .GetDefaultAudioEndpoint(eCapture, eConsole)
-        .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
-        .map_err(|e| format!("No default microphone found: {e}"))?;
+unsafe fn try_open_mic_device(device: &IMMDevice) -> Result<OpenedMicCapture, String> {
+    let mut last_err = String::new();
 
-    // Path 1 (Preferred): Ask Windows WASAPI audio engine to auto-convert & downmix any mic
-    // (1ch/2ch/4ch laptop mic array, Bluetooth HFP, USB mic) into clean 48 kHz mono 16-bit PCM.
+    // Path 1 (Preferred): Native mix format + event-driven capture (avoids Win11 24H2
+    // WASAPI AUTOCONVERTPCM silent zero-buffer bug; our Rust DSP converts & resamples).
+    match device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
+        Ok(audio_client) => match audio_client.GetMixFormat() {
+            Ok(mix_ptr) if !mix_ptr.is_null() => {
+                let wf = std::ptr::read_unaligned(mix_ptr);
+                let channels = (wf.nChannels as usize).max(1);
+                let sample_rate = wf.nSamplesPerSec.max(8_000);
+                let block_align = (wf.nBlockAlign as usize).max(channels * 2);
+                let format = detect_mic_sample_format(mix_ptr, &wf);
+
+                let init_res = audio_client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    1_000_000, // 100 ms buffer
+                    0,
+                    mix_ptr,
+                    None,
+                );
+                CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
+
+                match init_res {
+                    Ok(()) => {
+                        if let Ok(sample_ready_event) = WinEvent::new(false) {
+                            if audio_client.SetEventHandle(sample_ready_event.handle()).is_ok() {
+                                if let Ok(capture_client) =
+                                    audio_client.GetService::<IAudioCaptureClient>()
+                                {
+                                    if audio_client.Start().is_ok() {
+                                        return Ok(OpenedMicCapture {
+                                            capture_client,
+                                            audio_client,
+                                            sample_ready_event,
+                                            channels,
+                                            sample_rate,
+                                            block_align,
+                                            format,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => last_err = format!("Mic native event init error: {e}"),
+                }
+            }
+            Ok(_) => last_err = "Mic returned null mix format.".to_string(),
+            Err(e) => last_err = format!("Mic GetMixFormat error: {e}"),
+        },
+        Err(e) => last_err = format!("Mic activation error: {e}"),
+    }
+
+    // Path 2 (Fallback): Native mix format with polling (flags = 0) for drivers whose
+    // event-driven capture init fails. Bounded 20 ms waits poll GetNextPacketSize().
+    if let Ok(audio_client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) {
+        if let Ok(mix_ptr) = audio_client.GetMixFormat() {
+            if !mix_ptr.is_null() {
+                let wf = std::ptr::read_unaligned(mix_ptr);
+                let channels = (wf.nChannels as usize).max(1);
+                let sample_rate = wf.nSamplesPerSec.max(8_000);
+                let block_align = (wf.nBlockAlign as usize).max(channels * 2);
+                let format = detect_mic_sample_format(mix_ptr, &wf);
+
+                let init_res = audio_client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    0,
+                    1_000_000, // 100 ms buffer
+                    0,
+                    mix_ptr,
+                    None,
+                );
+                CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
+
+                if init_res.is_ok() {
+                    if let Ok(sample_ready_event) = WinEvent::new(false) {
+                        if let Ok(capture_client) =
+                            audio_client.GetService::<IAudioCaptureClient>()
+                        {
+                            if audio_client.Start().is_ok() {
+                                return Ok(OpenedMicCapture {
+                                    capture_client,
+                                    audio_client,
+                                    sample_ready_event,
+                                    channels,
+                                    sample_rate,
+                                    block_align,
+                                    format,
+                                });
+                            }
+                        }
+                    }
+                } else if let Err(e) = init_res {
+                    last_err = format!("Mic native poll init error: {e}");
+                }
+            }
+        }
+    }
+
+    // Path 3 (Last resort): Ask Windows WASAPI audio engine to auto-convert & downmix
+    // into 48 kHz mono 16-bit PCM only if both native paths failed.
     let pcm_fmt = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: 1,
@@ -963,56 +1056,32 @@ unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
         }
     }
 
-    // Path 2 (Fallback): Activate a fresh IAudioClient and open with the device's native mix format.
-    let audio_client: IAudioClient = device
-        .Activate(CLSCTX_ALL, None)
-        .map_err(|e| format!("Mic activation error: {e}"))?;
+    Err(if last_err.is_empty() {
+        "Mic initialize failed on native and auto-convert paths.".to_string()
+    } else {
+        last_err
+    })
+}
 
-    let mix_ptr = audio_client
-        .GetMixFormat()
-        .map_err(|e| format!("Mic GetMixFormat error: {e}"))?;
-    if mix_ptr.is_null() {
-        return Err("Mic returned null mix format.".to_string());
+unsafe fn open_default_mic_capture() -> Result<OpenedMicCapture, String> {
+    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        .map_err(|e| format!("Audio enumerator error: {e}"))?;
+
+    let mut last_err = String::new();
+    for role in [eConsole, eCommunications] {
+        match enumerator.GetDefaultAudioEndpoint(eCapture, role) {
+            Ok(device) => match try_open_mic_device(&device) {
+                Ok(opened) => return Ok(opened),
+                Err(e) => last_err = e,
+            },
+            Err(e) => last_err = format!("No default microphone found: {e}"),
+        }
     }
 
-    let wf = std::ptr::read_unaligned(mix_ptr);
-    let channels = (wf.nChannels as usize).max(1);
-    let sample_rate = wf.nSamplesPerSec.max(8_000);
-    let block_align = (wf.nBlockAlign as usize).max(channels * 2);
-    let format = detect_mic_sample_format(mix_ptr, &wf);
-
-    let init_res = audio_client.Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        1_000_000, // 100 ms buffer
-        0,
-        mix_ptr,
-        None,
-    );
-    CoTaskMemFree(Some(mix_ptr as *const core::ffi::c_void));
-    init_res.map_err(|e| format!("Mic initialize error: {e}"))?;
-
-    let sample_ready_event = WinEvent::new(false)
-        .map_err(|e| format!("Mic event creation error: {e}"))?;
-    audio_client
-        .SetEventHandle(sample_ready_event.handle())
-        .map_err(|e| format!("Mic SetEventHandle error: {e}"))?;
-
-    let capture_client: IAudioCaptureClient = audio_client
-        .GetService()
-        .map_err(|e| format!("Mic capture service error: {e}"))?;
-    audio_client
-        .Start()
-        .map_err(|e| format!("Mic start error: {e}"))?;
-
-    Ok(OpenedMicCapture {
-        capture_client,
-        audio_client,
-        sample_ready_event,
-        channels,
-        sample_rate,
-        block_align,
-        format,
+    Err(if last_err.is_empty() {
+        "No default microphone found.".to_string()
+    } else {
+        last_err
     })
 }
 
@@ -1936,10 +2005,11 @@ pub extern "C" fn islandos_recorder_test_mic(
                     };
                     if packet_len == 0 {
                         let remaining = deadline.saturating_duration_since(Instant::now());
-                        let wait_ms = u32::try_from(remaining.as_millis()).unwrap_or(100);
-                        if wait_ms == 0 {
+                        let rem_ms = u32::try_from(remaining.as_millis()).unwrap_or(20);
+                        if rem_ms == 0 {
                             break;
                         }
+                        let wait_ms = rem_ms.clamp(1, 20);
                         let _ = WaitForSingleObject(mic.sample_ready_event.handle(), wait_ms);
                         continue;
                     }
@@ -1965,6 +2035,7 @@ pub extern "C" fn islandos_recorder_test_mic(
                             || data_ptr.is_null();
 
                         chunk_out.clear();
+                        let mut raw_lvl = 0.0f32;
                         if silent {
                             let out_48k_frames =
                                 (((frame_count as u64) * (RECORDER_SAMPLE_RATE as u64))
@@ -1984,16 +2055,27 @@ pub extern "C" fn islandos_recorder_test_mic(
                                     &mut scratch_mono,
                                     &mut mono_48k,
                                 );
+                                raw_lvl = mono_48k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
                                 denoiser.process_chunk(&mono_48k, use_nc, &mut chunk_out);
                             }
                         }
 
                         if !chunk_out.is_empty() {
-                            let lvl = update_live_mic_level(&chunk_out);
-                            if lvl > max_level {
-                                max_level = lvl;
+                            let denoised_lvl = update_live_mic_level(&chunk_out);
+                            let effective_lvl = if raw_lvl > denoised_lvl && denoised_lvl < 0.01 {
+                                raw_lvl
+                            } else {
+                                denoised_lvl
+                            };
+                            if raw_lvl > denoised_lvl && denoised_lvl < 0.01 {
+                                let _ = update_live_mic_level(&mono_48k);
+                            }
+                            if effective_lvl > max_level {
+                                max_level = effective_lvl;
                             }
                             recorded.extend_from_slice(&chunk_out);
+                        } else if raw_lvl > max_level {
+                            max_level = raw_lvl;
                         }
 
                         let _ = mic.capture_client.ReleaseBuffer(num_frames);

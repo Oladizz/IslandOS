@@ -227,13 +227,15 @@ namespace IslandOS.UI
 
         public const double ExpandedContentHorizontalMarginDip = 28; // ExpandedContent Margin="14,12,14,14"
         public const double TopNavTabButtonWidthDip = 30;
-        public const double TopNavSelectedTabExtraWidthDip = 64; // Extra width for the active tab's text label + horizontal padding
+        public const double TopNavSelectedTabExtraWidthDip = 56; // Extra width for the active tab's text label + horizontal padding
         public const double TopNavTabSpacingDip = 4;
+        public const double TopNavGroupDividerWidthDip = 9; // 1px hairline + 2px left/right margins + 4px stack spacing
         public const int TopNavPrimaryTabCount = 5;
         public const int TopNavAllTabCount = 10;
         public const double TopNavMoreButtonCollapsedWidthDip = 30;
         public const double TopNavMoreButtonActiveMaxWidthDip = 112;
         public const double TopNavRightControlsBaseWidthDip = 73; // 8 left margin + 30 Settings + 5 spacing + 30 Close
+        public const double TopNavCommandToggleExtraWidthDip = 33; // 28 command toggle + 5 spacing (hidden when Move badge shown)
         public const double TopNavDragUnlockBadgeExtraWidthDip = 69; // 64 Move badge + 5 spacing
         public const double TopNavSafetyBufferDip = 8;
 
@@ -295,11 +297,12 @@ namespace IslandOS.UI
             {
                 navStackWidth = (TopNavAllTabCount * TopNavTabButtonWidthDip)
                     + selectedTabExtraWidth
-                    + ((TopNavAllTabCount - 1) * TopNavTabSpacingDip);
+                    + ((TopNavAllTabCount - 1) * TopNavTabSpacingDip)
+                    + TopNavGroupDividerWidthDip;
             }
 
             double rightControlsWidth = TopNavRightControlsBaseWidthDip
-                + (isPositionUnlocked ? TopNavDragUnlockBadgeExtraWidthDip : 0);
+                + (isPositionUnlocked ? TopNavDragUnlockBadgeExtraWidthDip : TopNavCommandToggleExtraWidthDip);
 
             return ExpandedContentHorizontalMarginDip
                 + navStackWidth
@@ -314,13 +317,8 @@ namespace IslandOS.UI
         {
             double tierWidth = GetExpandedTabLogicalWidth(activeTab);
             bool hasSelectedNavTabLabel = !string.Equals(activeTab, "Settings", StringComparison.Ordinal);
-            double unfoldedNavMinWidth = ComputeTopNavMinLogicalWidth(
-                foldOverflowTabs: false,
-                isOverflowTabActive: false,
-                isPositionUnlocked: isPositionUnlocked,
-                hasSelectedNavTabLabel: hasSelectedNavTabLabel);
 
-            bool foldOverflowTabs = focusUiMode || unfoldedNavMinWidth > tierWidth;
+            bool foldOverflowTabs = focusUiMode;
             bool isOverflowTabActive = foldOverflowTabs && MoreTabsStateHelper.IsOverflowTabTag(activeTab);
             double minTopNavWidth = ComputeTopNavMinLogicalWidth(
                 foldOverflowTabs,

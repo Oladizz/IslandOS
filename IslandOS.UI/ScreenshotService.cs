@@ -10,6 +10,7 @@ using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Graphics.Imaging;
+using Windows.Security.Cryptography;
 using Windows.Storage.Streams;
 
 namespace IslandOS.UI
@@ -41,6 +42,88 @@ namespace IslandOS.UI
         private static readonly Guid IID_IGraphicsCaptureSession3 = new("f2cdd966-22ae-5ea1-9596-3a289344c3be");
 
         private const int WgcFrameTimeoutMs = 5000;
+        private const int SRCCOPY = 0x00CC0020;
+        private const int CAPTUREBLT = 0x40000000;
+        private const uint BI_RGB = 0;
+        private const uint DIB_RGB_COLORS = 0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
+        }
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int nWidth, int nHeight);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool BitBlt(
+            IntPtr hdcDest,
+            int nXDest,
+            int nYDest,
+            int nWidth,
+            int nHeight,
+            IntPtr hdcSrc,
+            int nXSrc,
+            int nYSrc,
+            int dwRop);
+
+        [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int GetDIBits(
+            IntPtr hdc,
+            IntPtr hbmp,
+            uint uStartScan,
+            uint cScanLines,
+            [Out] byte[] lpvBits,
+            ref BITMAPINFO lpbi,
+            uint uUsage);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT
@@ -66,8 +149,6 @@ namespace IslandOS.UI
             public RECT rcWork;
             public uint dwFlags;
         }
-
-        private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
         [ComImport]
         [System.Runtime.InteropServices.Guid("3628e81b-3cac-4c60-b7f4-23ce0e0c3356")]
@@ -108,11 +189,6 @@ namespace IslandOS.UI
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
 
         [DllImport("d3d11.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -199,46 +275,61 @@ namespace IslandOS.UI
                 var monInfo = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
                 bool hasMonInfo = GetMonitorInfoW(hMonitor, ref monInfo);
 
-                using SoftwareBitmap bitmap = await CaptureMonitorSoftwareBitmapAsync(hMonitor).ConfigureAwait(false);
+                bool alreadyCropped = false;
+                SoftwareBitmap bitmap = await CaptureMonitorSoftwareBitmapAsync(hMonitor).ConfigureAwait(false);
                 if (bitmap == null)
                 {
-                    return (false, "", "Screen capture failed.");
+                    byte[] gdiBytes = CaptureBgraPixelsGdi(x, y, width, height);
+                    if (gdiBytes == null)
+                    {
+                        return (false, "", "Screen capture failed.");
+                    }
+                    bitmap = SoftwareBitmap.CreateCopyFromBuffer(
+                        CryptographicBuffer.CreateFromByteArray(gdiBytes),
+                        BitmapPixelFormat.Bgra8,
+                        width,
+                        height,
+                        BitmapAlphaMode.Ignore);
+                    alreadyCropped = true;
                 }
 
-                string dir = ScreenshotPathHelper.GetDefaultScreenshotsDirectory();
-                string filePath;
-                await using (var fs = ScreenshotPathHelper.CreateUniqueScreenshotFile(dir, DateTime.Now, out filePath))
-                using (var ras = fs.AsRandomAccessStream())
+                using (bitmap)
                 {
-                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, ras).AsTask().ConfigureAwait(false);
-                    encoder.SetSoftwareBitmap(bitmap);
-
-                    if (hasMonInfo)
+                    string dir = ScreenshotPathHelper.GetDefaultScreenshotsDirectory();
+                    string filePath;
+                    await using (var fs = ScreenshotPathHelper.CreateUniqueScreenshotFile(dir, DateTime.Now, out filePath))
+                    using (var ras = fs.AsRandomAccessStream())
                     {
-                        int monX = monInfo.rcMonitor.Left;
-                        int monY = monInfo.rcMonitor.Top;
-                        int relX = Math.Clamp(x - monX, 0, bitmap.PixelWidth);
-                        int relY = Math.Clamp(y - monY, 0, bitmap.PixelHeight);
-                        int cropW = Math.Clamp(width, 0, bitmap.PixelWidth - relX);
-                        int cropH = Math.Clamp(height, 0, bitmap.PixelHeight - relY);
+                        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, ras).AsTask().ConfigureAwait(false);
+                        encoder.SetSoftwareBitmap(bitmap);
 
-                        if (cropW > 0 && cropH > 0
-                            && (relX != 0 || relY != 0 || cropW != bitmap.PixelWidth || cropH != bitmap.PixelHeight))
+                        if (!alreadyCropped && hasMonInfo)
                         {
-                            encoder.BitmapTransform.Bounds = new BitmapBounds
+                            int monX = monInfo.rcMonitor.Left;
+                            int monY = monInfo.rcMonitor.Top;
+                            int relX = Math.Clamp(x - monX, 0, bitmap.PixelWidth);
+                            int relY = Math.Clamp(y - monY, 0, bitmap.PixelHeight);
+                            int cropW = Math.Clamp(width, 0, bitmap.PixelWidth - relX);
+                            int cropH = Math.Clamp(height, 0, bitmap.PixelHeight - relY);
+
+                            if (cropW > 0 && cropH > 0
+                                && (relX != 0 || relY != 0 || cropW != bitmap.PixelWidth || cropH != bitmap.PixelHeight))
                             {
-                                X = (uint)relX,
-                                Y = (uint)relY,
-                                Width = (uint)cropW,
-                                Height = (uint)cropH,
-                            };
+                                encoder.BitmapTransform.Bounds = new BitmapBounds
+                                {
+                                    X = (uint)relX,
+                                    Y = (uint)relY,
+                                    Width = (uint)cropW,
+                                    Height = (uint)cropH,
+                                };
+                            }
                         }
+
+                        await encoder.FlushAsync().AsTask().ConfigureAwait(false);
                     }
 
-                    await encoder.FlushAsync().AsTask().ConfigureAwait(false);
+                    return (true, filePath, "");
                 }
-
-                return (true, filePath, "");
             }
             catch (Exception ex)
             {
@@ -338,7 +429,7 @@ namespace IslandOS.UI
                     temporarilyExcluded = true;
                 }
 
-                byte[] pixels = await CaptureBgraPixelsAsync(x, y, width, height).ConfigureAwait(false);
+                byte[] pixels = await Task.Run(() => CaptureBgraPixelsGdi(x, y, width, height)).ConfigureAwait(false);
                 if (pixels == null)
                 {
                     return (false, null, "Screen capture failed.");
@@ -361,116 +452,72 @@ namespace IslandOS.UI
 
         internal static byte[] CaptureBgraPixels(int x, int y, int width, int height)
         {
+            return CaptureBgraPixelsGdi(x, y, width, height);
+        }
+
+        private static byte[] CaptureBgraPixelsGdi(int x, int y, int width, int height)
+        {
             if (!OperatingSystem.IsWindows() || width <= 0 || height <= 0) return null;
+
+            IntPtr screenDc = IntPtr.Zero;
+            IntPtr memDc = IntPtr.Zero;
+            IntPtr hBitmap = IntPtr.Zero;
+            IntPtr oldObj = IntPtr.Zero;
 
             try
             {
-                return CaptureBgraPixelsAsync(x, y, width, height).GetAwaiter().GetResult();
+                screenDc = GetDC(IntPtr.Zero);
+                if (screenDc == IntPtr.Zero) return null;
+
+                memDc = CreateCompatibleDC(screenDc);
+                if (memDc == IntPtr.Zero) return null;
+
+                hBitmap = CreateCompatibleBitmap(screenDc, width, height);
+                if (hBitmap == IntPtr.Zero) return null;
+
+                oldObj = SelectObject(memDc, hBitmap);
+                if (oldObj == IntPtr.Zero) return null;
+
+                if (!BitBlt(memDc, 0, 0, width, height, screenDc, x, y, SRCCOPY | CAPTUREBLT))
+                {
+                    if (!BitBlt(memDc, 0, 0, width, height, screenDc, x, y, SRCCOPY))
+                    {
+                        return null;
+                    }
+                }
+
+                // Restore bitmap before GetDIBits per Win32 contract.
+                SelectObject(memDc, oldObj);
+                oldObj = IntPtr.Zero;
+
+                var bmi = new BITMAPINFO
+                {
+                    bmiHeader = new BITMAPINFOHEADER
+                    {
+                        biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                        biWidth = width,
+                        biHeight = -height, // Top-down BGRA rows
+                        biPlanes = 1,
+                        biBitCount = 32,
+                        biCompression = BI_RGB
+                    }
+                };
+
+                byte[] pixels = new byte[checked(width * height * 4)];
+                int lines = GetDIBits(memDc, hBitmap, 0, (uint)height, pixels, ref bmi, DIB_RGB_COLORS);
+                return lines == height ? pixels : null;
             }
             catch
             {
                 return null;
             }
-        }
-
-        private static async Task<byte[]> CaptureBgraPixelsAsync(int x, int y, int width, int height)
-        {
-            if (!OperatingSystem.IsWindows() || width <= 0 || height <= 0) return null;
-
-            int dstByteCount = checked(width * height * 4);
-            byte[] dstBuffer = new byte[dstByteCount];
-            int dstStride = checked(width * 4);
-
-            var monitors = EnumerateMonitors();
-            if (monitors.Count == 0)
+            finally
             {
-                IntPtr fallbackMonitor = MonitorFromPoint(new POINT { X = x, Y = y }, MONITOR_DEFAULTTOPRIMARY);
-                if (fallbackMonitor == IntPtr.Zero) return null;
-                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-                if (GetMonitorInfoW(fallbackMonitor, ref info))
-                {
-                    monitors.Add((fallbackMonitor, info.rcMonitor));
-                }
-                else
-                {
-                    monitors.Add((fallbackMonitor, new RECT { Left = x, Top = y, Right = x + width, Bottom = y + height }));
-                }
+                if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
+                if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+                if (memDc != IntPtr.Zero) DeleteDC(memDc);
+                if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
             }
-
-            bool capturedAny = false;
-            int reqRight = x + width;
-            int reqBottom = y + height;
-
-            foreach (var (hMonitor, rect) in monitors)
-            {
-                int interLeft = Math.Max(x, rect.Left);
-                int interTop = Math.Max(y, rect.Top);
-                int interRight = Math.Min(reqRight, rect.Right);
-                int interBottom = Math.Min(reqBottom, rect.Bottom);
-
-                if (interRight <= interLeft || interBottom <= interTop)
-                {
-                    continue;
-                }
-
-                using SoftwareBitmap bitmap = await CaptureMonitorSoftwareBitmapAsync(hMonitor).ConfigureAwait(false);
-                if (bitmap == null || bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0)
-                {
-                    continue;
-                }
-
-                byte[] srcBytes = ExtractBgraBytes(bitmap);
-                int srcStride = checked(bitmap.PixelWidth * 4);
-
-                int srcX = Math.Clamp(interLeft - rect.Left, 0, bitmap.PixelWidth);
-                int srcY = Math.Clamp(interTop - rect.Top, 0, bitmap.PixelHeight);
-                int copyW = Math.Min(interRight - interLeft, bitmap.PixelWidth - srcX);
-                int copyH = Math.Min(interBottom - interTop, bitmap.PixelHeight - srcY);
-                if (copyW <= 0 || copyH <= 0)
-                {
-                    continue;
-                }
-
-                int dstX = interLeft - x;
-                int dstY = interTop - y;
-                int copyRowBytes = checked(copyW * 4);
-
-                for (int row = 0; row < copyH; row++)
-                {
-                    int srcOff = ((srcY + row) * srcStride) + (srcX * 4);
-                    int dstOff = ((dstY + row) * dstStride) + (dstX * 4);
-                    System.Buffer.BlockCopy(srcBytes, srcOff, dstBuffer, dstOff, copyRowBytes);
-                }
-
-                capturedAny = true;
-            }
-
-            return capturedAny ? dstBuffer : null;
-        }
-
-        private static List<(IntPtr Monitor, RECT Bounds)> EnumerateMonitors()
-        {
-            var result = new List<(IntPtr, RECT)>();
-            MonitorEnumProc callback = (IntPtr hMonitor, IntPtr _, ref RECT rc, IntPtr _) =>
-            {
-                result.Add((hMonitor, rc));
-                return true;
-            };
-            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
-            GC.KeepAlive(callback);
-            return result;
-        }
-
-        private static byte[] ExtractBgraBytes(SoftwareBitmap bitmap)
-        {
-            uint capacity = checked((uint)(bitmap.PixelWidth * bitmap.PixelHeight * 4));
-            var winrtBuffer = new Windows.Storage.Streams.Buffer(capacity);
-            bitmap.CopyToBuffer(winrtBuffer);
-
-            byte[] bytes = new byte[capacity];
-            using var reader = DataReader.FromBuffer(winrtBuffer);
-            reader.ReadBytes(bytes);
-            return bytes;
         }
 
         private static async Task<SoftwareBitmap> CaptureMonitorSoftwareBitmapAsync(IntPtr hMonitor)
@@ -550,7 +597,11 @@ namespace IslandOS.UI
 
                 session = framePool.CreateCaptureSession(item);
 
-                TryDisableCaptureBorder(session);
+                if (!TryDisableCaptureBorder(session))
+                {
+                    // Avoid flashing the yellow WGC capture border; caller falls back to borderless GDI capture.
+                    return null;
+                }
                 if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)
                     && ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "IsCursorCaptureEnabled"))
                 {
@@ -647,12 +698,12 @@ namespace IslandOS.UI
             }
         }
 
-        private static void TryDisableCaptureBorder(GraphicsCaptureSession session)
+        private static bool TryDisableCaptureBorder(GraphicsCaptureSession session)
         {
             if (session == null
                 || !ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired"))
             {
-                return;
+                return false;
             }
 
             IntPtr unk = IntPtr.Zero;
@@ -660,7 +711,7 @@ namespace IslandOS.UI
             try
             {
                 unk = WinRT.MarshalInspectable<GraphicsCaptureSession>.FromManaged(session);
-                if (unk == IntPtr.Zero) return;
+                if (unk == IntPtr.Zero) return false;
 
                 Guid iid = IID_IGraphicsCaptureSession3;
                 int hr = Marshal.QueryInterface(unk, ref iid, out session3Ptr);
@@ -668,17 +719,19 @@ namespace IslandOS.UI
                 {
                     var session3 = (IGraphicsCaptureSession3)Marshal.GetObjectForIUnknown(session3Ptr);
                     session3.put_IsBorderRequired(false);
+                    return true;
                 }
             }
             catch
             {
-                // Best-effort on Windows 11; ignore on older Windows 10 builds.
+                // Best-effort on Windows 11; caller falls back to borderless GDI on refusal.
             }
             finally
             {
                 if (session3Ptr != IntPtr.Zero) Marshal.Release(session3Ptr);
                 if (unk != IntPtr.Zero) Marshal.Release(unk);
             }
+            return false;
         }
     }
 }

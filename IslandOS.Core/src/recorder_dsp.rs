@@ -8,9 +8,9 @@ pub const RECORDER_CHANNELS: u16 = 2;
 const RNNOISE_SCALE: f32 = 32_768.0;
 const INV_RNNOISE_SCALE: f32 = 1.0 / 32_768.0;
 
-const VAD_SPEECH_THRESHOLD: f32 = 0.15;
+const VAD_SPEECH_THRESHOLD: f32 = 0.10;
 const VAD_HANGOVER_FRAMES: u32 = 25; // 250 ms smooth hangover so quiet speech & word endings stay natural
-const VAD_NOISE_FLOOR_GAIN: f32 = 0.12; // Gentle -18 dB floor during non-speech pauses
+const VAD_NOISE_FLOOR_GAIN: f32 = 0.22; // Gentle -13 dB floor during non-speech pauses so quiet mics remain audible
 
 /// Streaming 48 kHz mono neural noise suppressor backed by RNNoise (`nnnoiseless`)
 /// with a gentle VAD soft-gate to suppress steady fan/room hum between words.
@@ -966,6 +966,68 @@ mod tests {
             elapsed < Duration::from_millis(500),
             "Expected stalled worker join to return near timeout, took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn convert_and_resample_handles_multichannel_laptop_float32_arrays() {
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+
+        // 48 kHz stereo Float32 (L=0.4, R=0.2 -> mono=0.3)
+        let mut stereo_48k = Vec::with_capacity(480 * 2 * 4);
+        for _ in 0..480 {
+            stereo_48k.extend_from_slice(&0.4f32.to_le_bytes());
+            stereo_48k.extend_from_slice(&0.2f32.to_le_bytes());
+        }
+        convert_and_resample_to_48k_mono(
+            &stereo_48k,
+            480,
+            2,
+            48_000,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 480);
+        assert!((out[0] - 0.3).abs() < 1e-5);
+
+        // 44.1 kHz stereo Float32 (L=0.5, R=0.1 -> mono=0.3)
+        let mut stereo_44k = Vec::with_capacity(441 * 2 * 4);
+        for _ in 0..441 {
+            stereo_44k.extend_from_slice(&0.5f32.to_le_bytes());
+            stereo_44k.extend_from_slice(&0.1f32.to_le_bytes());
+        }
+        convert_and_resample_to_48k_mono(
+            &stereo_44k,
+            441,
+            2,
+            44_100,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 480);
+        assert!((out[240] - 0.3).abs() < 0.01);
+
+        // 48 kHz 4-channel laptop mic array Float32 (ch0=0.8, ch1=0.4, ch2=0.0, ch3=0.0 -> avg=0.3)
+        let mut quad_48k = Vec::with_capacity(480 * 4 * 4);
+        for _ in 0..480 {
+            quad_48k.extend_from_slice(&0.8f32.to_le_bytes());
+            quad_48k.extend_from_slice(&0.4f32.to_le_bytes());
+            quad_48k.extend_from_slice(&0.0f32.to_le_bytes());
+            quad_48k.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        convert_and_resample_to_48k_mono(
+            &quad_48k,
+            480,
+            4,
+            48_000,
+            MicSampleFormat::Float32,
+            &mut scratch,
+            &mut out,
+        );
+        assert_eq!(out.len(), 480);
+        assert!((out[10] - 0.3).abs() < 1e-5);
     }
 
     fn rms(samples: &[f32]) -> f32 {

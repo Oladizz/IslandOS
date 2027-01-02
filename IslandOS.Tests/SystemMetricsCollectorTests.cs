@@ -215,5 +215,50 @@ namespace IslandOS.Tests
         {
             Assert.Equal(expected, SystemMetricsCollector.FormatSpeed(bytesPerSec));
         }
+
+        [Fact]
+        public void Collect_PopulatesDiskMetricsAndLeavesUnavailableWhenAbsent()
+        {
+            var withDisk = new SystemMetricsCollector(
+                readRam: () => default,
+                readCpuTimes: () => null,
+                getTickCount64: () => 1000,
+                getNetworkInterfaces: () => Array.Empty<NetworkInterfaceSample>(),
+                readDisk: () => new DiskMetricsSnapshot
+                {
+                    Available = true,
+                    DriveLabel = "C:",
+                    FreeGb = 128.4,
+                    TotalGb = 512.0,
+                    UsedPercent = 75
+                });
+
+            var snap = withDisk.Collect();
+            Assert.True(snap.HasDiskMetrics);
+            Assert.Equal("C:", snap.DiskLabel);
+            Assert.Equal(128.4, snap.DiskFreeGb, 1);
+            Assert.Equal(512.0, snap.DiskTotalGb, 1);
+            Assert.Equal(75, snap.DiskUsedPercent);
+            Assert.False(snap.IsWifiConnected);
+            Assert.False(snap.IsEthernetConnected);
+
+            var withoutDisk = new SystemMetricsCollector(
+                readRam: () => default,
+                readCpuTimes: () => null,
+                getTickCount64: () => 1000,
+                getNetworkInterfaces: () => Array.Empty<NetworkInterfaceSample>(),
+                readDisk: () => default);
+
+            Assert.False(withoutDisk.Collect().HasDiskMetrics);
+        }
+
+        [Theory]
+        [InlineData(42.5, "42.5 GB")]
+        [InlineData(128.4, "128 GB")]
+        [InlineData(1536.0, "1.5 TB")]
+        public void FormatStorageGb_FormatsGigabytesAndTerabytes(double gb, string expected)
+        {
+            Assert.Equal(expected, SystemMetricsCollector.FormatStorageGb(gb));
+        }
     }
 }

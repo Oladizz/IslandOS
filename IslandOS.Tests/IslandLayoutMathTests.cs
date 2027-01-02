@@ -841,32 +841,35 @@ namespace IslandOS.Tests
 
             Assert.True(layout.FoldOverflowTabs);
             Assert.Equal(expectedWidthDip, layout.TierWidthDip);
-            Assert.Equal(expectedWidthDip, layout.ResolvedWidthDip);
+            Assert.Equal(Math.Max(expectedWidthDip, layout.MinTopNavWidthDip), layout.ResolvedWidthDip);
             Assert.True(layout.ResolvedWidthDip >= layout.MinTopNavWidthDip);
+            Assert.True(layout.ResolvedWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
         }
 
         [Theory]
-        [InlineData("Media", 392, true)]
-        [InlineData("Pomodoro", 392, true)]
-        [InlineData("Voice", 392, true)]
-        [InlineData("Clipboard", 456, true)]
-        [InlineData("Tasks", 456, true)]
-        [InlineData("Record", 456, true)]
-        [InlineData("System", 516, false)]
-        [InlineData("Calendar", 516, false)]
-        [InlineData("DataGuard", 516, false)]
-        [InlineData("Shelf", 516, false)]
-        [InlineData("Settings", 516, false)]
-        public void ResolveExpandedTabLayout_FocusUiOff_AutoFoldsCompactModulesAndKeepsWideTiersUnfolded(
+        [InlineData("Media", false)]
+        [InlineData("Pomodoro", false)]
+        [InlineData("Voice", false)]
+        [InlineData("Clipboard", false)]
+        [InlineData("Tasks", false)]
+        [InlineData("Record", false)]
+        [InlineData("System", false)]
+        [InlineData("Calendar", false)]
+        [InlineData("DataGuard", false)]
+        [InlineData("Shelf", false)]
+        [InlineData("Settings", false)]
+        [InlineData("Media", true)]
+        [InlineData("System", true)]
+        [InlineData("Settings", true)]
+        public void ResolveExpandedTabLayout_FocusUiOff_KeepsAllTenModulesVisibleWithinCanvas(
             string activeTab,
-            double expectedWidthDip,
-            bool expectedFoldOverflowTabs)
+            bool isPositionUnlocked)
         {
-            var layout = IslandLayoutMath.ResolveExpandedTabLayout(activeTab, focusUiMode: false, isPositionUnlocked: false);
+            var layout = IslandLayoutMath.ResolveExpandedTabLayout(activeTab, focusUiMode: false, isPositionUnlocked: isPositionUnlocked);
 
-            Assert.Equal(expectedFoldOverflowTabs, layout.FoldOverflowTabs);
-            Assert.Equal(expectedWidthDip, layout.ResolvedWidthDip);
+            Assert.False(layout.FoldOverflowTabs);
             Assert.True(layout.ResolvedWidthDip >= layout.MinTopNavWidthDip);
+            Assert.True(layout.ResolvedWidthDip <= IslandLayoutMath.DefaultCanvasLogicalWidth);
         }
 
         [Fact]

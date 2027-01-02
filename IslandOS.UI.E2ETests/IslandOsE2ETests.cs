@@ -102,8 +102,8 @@ namespace IslandOS.UI.E2ETests
 
                 AutomationElement closeButton = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "CloseButton", TimeSpan.FromSeconds(10));
-                AutomationElement commandBox = HumanInputHelper.WaitForAutomationId(
-                    automation, mainWindow, app.ProcessId, "VoiceAssistantCommandBox", TimeSpan.FromSeconds(10));
+                AutomationElement commandToggleBtn = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "TopCommandToggleBtn", TimeSpan.FromSeconds(10));
                 AutomationElement topNav = HumanInputHelper.WaitForAutomationId(
                     automation, mainWindow, app.ProcessId, "TopNav", TimeSpan.FromSeconds(10));
 
@@ -112,7 +112,9 @@ namespace IslandOS.UI.E2ETests
                 Assert.True(expandedNavRect.Width > collapsedRect.Width,
                     $"Expected expanded TopNav width ({expandedNavRect.Width}) to exceed collapsed width ({collapsedRect.Width}).");
                 Assert.True(HumanInputHelper.IsVisibleOnScreen(closeButton), "CloseButton should be visible when expanded.");
-                Assert.True(HumanInputHelper.IsVisibleOnScreen(commandBox), "VoiceAssistantCommandBox should be visible when expanded.");
+                Assert.True(HumanInputHelper.IsVisibleOnScreen(commandToggleBtn), "TopCommandToggleBtn should be visible when expanded.");
+                Assert.Null(HumanInputHelper.FindByAutomationId(
+                    automation, mainWindow, app.ProcessId, "VoiceAssistantCommandBox", requireVisible: true));
 
                 // -----------------------------------------------------------------
                 // 2. Cycle through all 11 tabs (primary 5 + overflow 5 + Settings)
@@ -186,8 +188,12 @@ namespace IslandOS.UI.E2ETests
                 // 3. Test Top Command Bar / calculator interaction
                 // -----------------------------------------------------------------
                 _output.WriteLine("Step 3: Testing Top Command Bar calculator interaction...");
-                commandBox = HumanInputHelper.WaitForAutomationId(
-                    automation, mainWindow, app.ProcessId, "VoiceAssistantCommandBox");
+                commandToggleBtn = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "TopCommandToggleBtn", TimeSpan.FromSeconds(5));
+                HumanInputHelper.HumanClick(commandToggleBtn, settleAfterMs: 350);
+                AutomationElement commandBox = HumanInputHelper.WaitForAutomationId(
+                    automation, mainWindow, app.ProcessId, "VoiceAssistantCommandBox", TimeSpan.FromSeconds(8));
+                Assert.True(HumanInputHelper.IsVisibleOnScreen(commandBox), "VoiceAssistantCommandBox should be visible after toggling TopCommandToggleBtn.");
                 HumanInputHelper.HumanTypeInto(commandBox, "25 * 4", clearExisting: true);
 
                 AutomationElement resultTextEl = HumanInputHelper.WaitForAutomationId(

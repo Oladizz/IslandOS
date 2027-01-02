@@ -24,7 +24,7 @@ namespace IslandOS.UI
         public bool WatchDownloadsFolder { get; set; } = true;
         public string PreferredMusicApp { get; set; } = "Spotify";
         public string CollapsedShellStyle { get; set; } = "FloatingPill";
-        public bool FocusUiMode { get; set; } = true;
+        public bool FocusUiMode { get; set; } = false;
         public string VoiceTriggerMode { get; set; } = "HotkeyOnly";
         public bool VoiceNoiseCancellationEnabled { get; set; } = true;
         public PersistedHotkeySettings Hotkeys { get; set; }

@@ -237,10 +237,10 @@ fn run_dictation_loop(
         update_live_mic_level,
     };
     use crate::recorder_dsp::convert_and_resample_to_48k_mono;
-    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT;
     use windows::Win32::System::Com::CoUninitialize;
-    use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject, INFINITE};
+    use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
 
     let com_ok = create_com_guard_pub();
     reset_live_mic_level();
@@ -273,7 +273,7 @@ fn run_dictation_loop(
                         break;
                     }
                     let remaining = SILENCE_AUTO_STOP.saturating_sub(elapsed);
-                    u32::try_from(remaining.as_millis()).unwrap_or(1800).max(1)
+                    u32::try_from(remaining.as_millis()).unwrap_or(20).clamp(1, 20)
                 } else if auto_stop_on_silence {
                     let elapsed = session_started.elapsed();
                     if elapsed >= NO_SPEECH_AUTO_STOP {
@@ -281,9 +281,9 @@ fn run_dictation_loop(
                         break;
                     }
                     let remaining = NO_SPEECH_AUTO_STOP.saturating_sub(elapsed);
-                    u32::try_from(remaining.as_millis()).unwrap_or(10_000).max(1)
+                    u32::try_from(remaining.as_millis()).unwrap_or(20).clamp(1, 20)
                 } else {
-                    INFINITE
+                    20
                 };
 
                 let wait_res = if let Some(ref stop_ev) = shared.stop_event {
@@ -297,7 +297,7 @@ fn run_dictation_loop(
                     // Stop event was signaled; exit immediately without sleeping.
                     break;
                 }
-                if wait_res == WAIT_TIMEOUT && auto_stop_on_silence {
+                if auto_stop_on_silence {
                     let timed_out = if heard_any_words {
                         last_activity.elapsed() >= SILENCE_AUTO_STOP
                     } else {
@@ -330,6 +330,7 @@ fn run_dictation_loop(
                     || data_ptr.is_null();
                 let nc_enabled = VOICE_NOISE_CANCELLATION.load(Ordering::Acquire);
 
+                let mut raw_peak = 0.0f32;
                 let pcm_16k = if silent {
                     let out_48k_frames = (((frame_count as u64) * 48_000u64)
                         / (mic.sample_rate as u64))
@@ -362,6 +363,7 @@ fn run_dictation_loop(
                             &mut scratch_mono,
                             &mut mono_48k,
                         );
+                        raw_peak = mono_48k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
                         denoise_and_resample_48k_to_16k(
                             &mut denoiser,
                             &mono_48k,
@@ -378,11 +380,23 @@ fn run_dictation_loop(
                 }
 
                 if pcm_16k.is_empty() {
+                    if raw_peak > 0.03 {
+                        let _ = update_live_mic_level(&mono_48k);
+                        if heard_any_words {
+                            last_activity = Instant::now();
+                        }
+                    }
                     packet_len = unsafe { mic.capture_client.GetNextPacketSize().unwrap_or(0) };
                     continue;
                 }
 
-                update_live_mic_level(&pcm_16k);
+                let denoised_lvl = update_live_mic_level(&pcm_16k);
+                if raw_peak > denoised_lvl && denoised_lvl < 0.01 {
+                    let _ = update_live_mic_level(&mono_48k);
+                }
+                if heard_any_words && (denoised_lvl > 0.05 || raw_peak > 0.03) {
+                    last_activity = Instant::now();
+                }
 
                 for ev in session.push(&pcm_16k) {
                     match ev {

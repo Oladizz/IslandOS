@@ -138,10 +138,13 @@ namespace IslandOS.UI.Tests
             Assert.NotNull(moreButton.Descendants().FirstOrDefault(e => e.Attribute(XamlNs + "Name")?.Value == "MoreTabsOverflowIcon"));
             Assert.NotNull(moreButton.Descendants().FirstOrDefault(e => e.Attribute(XamlNs + "Name")?.Value == "MoreTabsActivityDot"));
 
-            // MoreTabsFlyout uses ToggleMenuFlyoutItem for all 5 overflow modules
+            // MoreTabsFlyout uses compact presenter style and ToggleMenuFlyoutItem for all 5 overflow modules
             var flyout = moreButton.Descendants()
                 .FirstOrDefault(e => e.Attribute(XamlNs + "Name")?.Value == "MoreTabsFlyout");
             Assert.NotNull(flyout);
+            Assert.Equal(
+                "{StaticResource IslandCompactMenuFlyoutPresenterStyle}",
+                flyout.Attribute("MenuFlyoutPresenterStyle")?.Value);
 
             var toggleItems = flyout.Elements().Where(e => e.Name.LocalName == "ToggleMenuFlyoutItem").ToList();
             Assert.Equal(5, toggleItems.Count);
